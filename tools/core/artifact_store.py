@@ -1,4 +1,6 @@
 from __future__ import annotations
+from tools.core.polyglot_imports import (import_binding_admission_current,
+    QUALIFIED_IMPORT_CALLS_CURRENT, QUALIFIED_IMPORT_CALLS_PARTIAL)
 
 import logging
 import hashlib
@@ -19,7 +21,7 @@ from typing import Any, Iterator
 from tools.core.config import CONFIG_DIR, DYNAMIC_CONFIG, RAW_DIR, REPORTS_DIR, ROOT, save_json_atomic, save_text_atomic
 from tools.core.json_io import load_json_file, load_text_file
 from tools.core.persistence_limits import load_persistence_limits
-from tools.core.json_syntax import JSONSelectionLimitError, loads_json_strict, select_json_object_path, _unique_object_pairs
+from tools.core.json_syntax import JSONSelectionLimitError, loads_json_strict, select_json_object_path, select_json_object_paths, _unique_object_pairs
 from tools.core.db import SQLiteManager
 from tools.core.source_snapshot_integrity import snapshot_hash_algorithms, source_text_hash
 from tools.core.audit_finding_facts import (
@@ -49,6 +51,13 @@ _locks_mutex = threading.Lock()
 _PROFILED_ARTIFACTS = {"atlas", "genome", "fractal_map", "audit_report", "quality_gate", "state_flow"}
 _PROFILE_LOG_THRESHOLD_SECONDS = 0.25
 _SHADOW_LIFECYCLE_IDENTITY_LIMIT = 50
+
+
+def atlas_file_context_paths(project: str, rel_path: str) -> tuple[tuple[str, ...], ...]:
+    """One fixed Atlas roster shared by the SQLite and JSON context readers."""
+    if type(project) is not str or not project or type(rel_path) is not str or not rel_path:
+        raise ValueError('Exact project and ordinary file keys are required.')
+    return ((project, 'project'), (project, 'files', rel_path))
 
 
 class UnsafeScopedAtlasProjectionError(RuntimeError):
@@ -481,6 +490,18 @@ class ArtifactStore:
         self.atlas_staging_file_payload_limit_bytes = limits["atlas_staging_file_payload_limit_bytes"]
         self.atlas_staging_file_aggregate_limit_bytes = limits["atlas_staging_file_aggregate_limit_bytes"]
 
+    def atlas_carry_forward_manifest(self, policy):
+        from tools.core.atlas_transfer_primitives import atlas_group_manifest
+        return atlas_group_manifest(self, policy)
+
+    def import_atlas_carry_forward(self, source, policy, **admission):
+        from tools.core.atlas_transfer_primitives import import_atlas_group
+        return import_atlas_group(self, source, policy, **admission)
+
+    def read_primary_metadata(self, name):
+        from tools.core.atlas_transfer_primitives import read_small_state
+        return read_small_state(self, name)
+
     def initialize_schema(self) -> None:
         """Initialize SQLite database schema if enabled."""
         if self.use_sqlite:
@@ -602,61 +623,176 @@ class ArtifactStore:
     @contextmanager
     def _verified_atlas_stream(self):
         """One read snapshot owns the header, validated body and its identity."""
-        if not self.db_manager.db_path.is_file():
+        if not Path(native_filesystem_path(self.db_manager.db_path)).is_file():
             yield None
             return
         with self.db_manager.get_read_only_connection() as conn:
-            # Row, manifest and parts must belong to one SQLite read snapshot.
             conn.execute("BEGIN;")
-            columns = {row['name'] for row in conn.execute("PRAGMA table_info(state_payloads);")}
-            if not {'payload_sha', 'payload_bytes', 'storage_mode', 'generation_id'}.issubset(columns):
-                yield None  # Legacy storage remains orientation, not verified source evidence.
-                return
-            header = conn.execute("""
-                SELECT payload_sha, payload_bytes, storage_mode, generation_id,
-                       length(CAST(payload AS BLOB)) AS stored_bytes
-                FROM state_payloads WHERE name = 'atlas';
-                """).fetchone()
-            if header is None or not re.fullmatch(r"[0-9a-f]{64}", str(header["payload_sha"] or "")):
-                yield None
-                return
-            if int(header["payload_bytes"] or 0) < 1:
-                yield None
-                return
-            header_limit = (self.state_payload_inline_limit_bytes if header["storage_mode"] == "inline_json"
-                            else self.atlas_staging_file_payload_limit_bytes)
-            if int(header["stored_bytes"] or 0) > header_limit:
-                raise JSONSelectionLimitError("Atlas inline payload/manifest exceeds the current primary read budget.")
-            if header["storage_mode"] == "partitioned_json_v1":
-                largest = conn.execute("""
-                    SELECT MAX(length(payload)) FROM state_payload_parts
-                    WHERE name = 'atlas' AND generation_id = ?;
-                    """, (header["generation_id"],)).fetchone()[0]
-                if largest is not None and int(largest) > self.state_payload_part_size_bytes:
-                    raise JSONSelectionLimitError("Atlas part exceeds the current primary read budget.")
-            row = conn.execute("SELECT * FROM state_payloads WHERE name = 'atlas';").fetchone()
-            if header["storage_mode"] == "inline_json":
-                encoded = row["payload"].encode("utf-8")
-                if len(encoded) != int(row["payload_bytes"]) or _payload_sha(encoded) != row["payload_sha"]:
-                    raise CorruptPartitionedPayloadError("Inline Atlas payload identity mismatch.")
-            with self._state_payload_stream(conn, row) as stream:
-                yield stream, 'sqlite:' + header['payload_sha']
+            with self._verified_atlas_stream_on_connection(conn) as verified:
+                yield verified
+
+    @contextmanager
+    def _verified_atlas_stream_on_connection(self, conn):
+        """Shared verifier; the caller owns the existing read transaction."""
+        columns = {row['name'] for row in conn.execute("PRAGMA table_info(state_payloads);")}
+        if not {'payload_sha', 'payload_bytes', 'storage_mode', 'generation_id'}.issubset(columns):
+            yield None  # Legacy storage remains orientation, not verified source evidence.
+            return
+        header = conn.execute("""
+            SELECT payload_sha, payload_bytes, storage_mode, generation_id,
+                   length(CAST(payload AS BLOB)) AS stored_bytes
+            FROM state_payloads WHERE name = 'atlas';
+            """).fetchone()
+        if header is None or not re.fullmatch(r"[0-9a-f]{64}", str(header["payload_sha"] or "")):
+            yield None
+            return
+        if int(header["payload_bytes"] or 0) < 1:
+            yield None
+            return
+        header_limit = (self.state_payload_inline_limit_bytes if header["storage_mode"] == "inline_json"
+                        else self.atlas_staging_file_payload_limit_bytes)
+        if int(header["stored_bytes"] or 0) > header_limit:
+            raise JSONSelectionLimitError("Atlas inline payload/manifest exceeds the current primary read budget.")
+        if header["storage_mode"] == "partitioned_json_v1":
+            largest = conn.execute("""
+                SELECT MAX(length(payload)) FROM state_payload_parts
+                WHERE name = 'atlas' AND generation_id = ?;
+                """, (header["generation_id"],)).fetchone()[0]
+            if largest is not None and int(largest) > self.state_payload_part_size_bytes:
+                raise JSONSelectionLimitError("Atlas part exceeds the current primary read budget.")
+        row = conn.execute("SELECT * FROM state_payloads WHERE name = 'atlas';").fetchone()
+        if header["storage_mode"] == "inline_json":
+            encoded = row["payload"].encode("utf-8")
+            if len(encoded) != int(row["payload_bytes"]) or _payload_sha(encoded) != row["payload_sha"]:
+                raise CorruptPartitionedPayloadError("Inline Atlas payload identity mismatch.")
+        with self._state_payload_stream(conn, row) as stream:
+            yield stream, 'sqlite:' + header['payload_sha']
+
+    def _decode_atlas_stream(self, stream):
+        with io.TextIOWrapper(stream, encoding='utf-8', newline='') as text_stream:
+            payload = json.load(text_stream, object_pairs_hook=_unique_object_pairs)
+        if not isinstance(payload, dict):
+            raise ValueError('Verified Atlas root must be an object.')
+        return payload
 
     def load_sqlite_atlas_data_with_identity(self) -> tuple[dict[str, Any], str] | None:
-        """Materialize Atlas with the identity of the exact verified read body.
-
-        No fallback, self-heal or independent header lookup can certify this
-        result. A checksum proves storage integrity, not producer authenticity.
-        """
+        """Materialize the exact verified read body without recovery."""
         with self._verified_atlas_stream() as verified:
             if verified is None:
                 return None
             stream, identity = verified
-            with io.TextIOWrapper(stream, encoding='utf-8', newline='') as text_stream:
-                payload = json.load(text_stream, object_pairs_hook=_unique_object_pairs)
-            if not isinstance(payload, dict):
-                raise ValueError('Verified Atlas root must be an object.')
-            return payload, identity
+            return self._decode_atlas_stream(stream), identity
+
+    def _review_atlas_plan(self, conn, expected, maximum_bytes, document_limit, maximum_parts):
+        """Admit actual serialized sizes before any payload fetch or spool."""
+        columns = {row['name'] for row in conn.execute("PRAGMA table_info(state_payloads);")}
+        if not {'name', 'payload', 'payload_sha', 'payload_bytes', 'storage_mode',
+                'generation_id', 'part_count', 'updated_at'}.issubset(columns):
+            raise ValueError("atlas_review_schema_unsupported")
+        row = conn.execute("""
+            SELECT payload_sha, payload_bytes, storage_mode, generation_id,
+                   part_count, updated_at, length(CAST(payload AS BLOB)) AS stored_bytes
+            FROM state_payloads WHERE name = 'atlas';
+            """).fetchone()
+        if row is None:
+            raise ValueError("atlas_review_primary_unavailable")
+        if (type(row['payload_bytes']) is not int or row['payload_bytes'] < 1
+                or type(row['part_count']) is not int or row['part_count'] < 0
+                or type(row['stored_bytes']) is not int or row['stored_bytes'] < 1
+                or not re.fullmatch(r"[0-9a-f]{64}", str(row['payload_sha'] or ""))):
+            raise ValueError("atlas_review_metadata_invalid")
+        actual = dict(atlas_payload_sha256=row['payload_sha'],
+            atlas_payload_bytes=row['payload_bytes'], atlas_storage_mode=row['storage_mode'],
+            atlas_generation_id=str(row['generation_id'] or '') or None,
+            atlas_part_count=row['part_count'], atlas_updated_at=row['updated_at'])
+        if (not isinstance(expected, dict) or any(expected.get(k) != v for k, v in actual.items())
+                or type(expected.get('atlas_payload_bytes')) is not int
+                or type(expected.get('atlas_part_count')) is not int):
+            raise ValueError("atlas_review_generation_row_mismatch")
+        mode = row['storage_mode']
+        if mode not in {'inline_json', 'partitioned_json_v1'}:
+            raise ValueError("atlas_review_storage_unsupported")
+        if row['payload_bytes'] > maximum_bytes:
+            raise ValueError("atlas_review_body_budget", {'stage': 'atlas_metadata'})
+        overhead = 0
+        if mode == 'inline_json':
+            if (row['payload_bytes'] != row['stored_bytes'] or row['part_count'] != 0
+                    or actual['atlas_generation_id'] is not None):
+                raise ValueError("atlas_review_metadata_invalid")
+            if row['stored_bytes'] > self.state_payload_inline_limit_bytes:
+                raise ValueError("atlas_review_inline_budget")
+        else:
+            if (not actual['atlas_generation_id'] or not 1 <= row['part_count'] <= maximum_parts
+                    or row['stored_bytes'] > min(document_limit, self.atlas_staging_file_payload_limit_bytes)):
+                raise ValueError("atlas_review_partition_budget", {'stage': 'atlas_metadata'})
+            stats = conn.execute("""
+                SELECT COUNT(*), COALESCE(SUM(length(CAST(payload AS BLOB))), 0),
+                       COALESCE(MAX(length(CAST(payload AS BLOB))), 0)
+                FROM state_payload_parts WHERE name = 'atlas' AND generation_id = ?;
+                """, (row['generation_id'],)).fetchone()
+            if (stats[0] != row['part_count'] or stats[1] != row['payload_bytes']
+                    or stats[2] > self.state_payload_part_size_bytes):
+                raise ValueError("atlas_review_partition_metadata")
+            overhead = row['stored_bytes']
+        return actual, row['payload_bytes'] + overhead
+
+    def _review_commit_header(self, conn, name, maximum_bytes):
+        row = conn.execute("""
+            SELECT payload_sha, payload_bytes, storage_mode, generation_id, part_count,
+                   length(CAST(payload AS BLOB)) AS stored_bytes
+            FROM state_payloads WHERE name = ?;
+            """, (name,)).fetchone()
+        if row is None:
+            raise ValueError("atlas_review_commit_unavailable")
+        if (row['storage_mode'] != 'inline_json' or row['generation_id'] not in (None, '')
+                or type(row['part_count']) is not int or row['part_count'] != 0):
+            raise ValueError("atlas_review_commit_storage_unsupported")
+        if (type(row['payload_bytes']) is not int or row['payload_bytes'] < 1
+                or row['payload_bytes'] != row['stored_bytes']
+                or not re.fullmatch(r"[0-9a-f]{64}", str(row['payload_sha'] or ""))):
+            raise ValueError("atlas_review_commit_metadata")
+        if row['payload_bytes'] > min(maximum_bytes, self.state_payload_inline_limit_bytes):
+            raise ValueError("atlas_review_commit_budget", {'stage': 'commit_metadata'})
+        return row
+
+    def load_sqlite_atlas_review_context(self, *, expected_atlas, commit_name,
+            maximum_atlas_bytes, maximum_document_bytes, maximum_parts, remaining_bytes):
+        """Private opt-in full Atlas/inline commit, owned by one read snapshot.
+
+        Caps bound admitted serialized inputs, not heap, SQLite internal work,
+        canonicalization cost, source authenticity or global latestness.
+        """
+        limits = (maximum_atlas_bytes, maximum_document_bytes, maximum_parts, remaining_bytes)
+        if any(type(value) is not int or value < 1 for value in limits):
+            raise ValueError("atlas_review_limits_invalid")
+        if not Path(native_filesystem_path(self.db_manager.db_path)).is_file():
+            raise FileNotFoundError("atlas_review_database_unavailable")
+        with self.db_manager.get_read_only_connection() as conn:
+            conn.execute("BEGIN;")
+            row_identity, atlas_bytes = self._review_atlas_plan(conn, expected_atlas,
+                maximum_atlas_bytes, maximum_document_bytes, maximum_parts)
+            commit_header = self._review_commit_header(conn, commit_name, maximum_document_bytes)
+            total = atlas_bytes + commit_header['payload_bytes']
+            if total > remaining_bytes:
+                raise ValueError("atlas_review_total_budget", {'stage': 'context_metadata'})
+            with self._verified_atlas_stream_on_connection(conn) as verified:
+                if verified is None:
+                    raise ValueError("atlas_review_primary_unavailable")
+                stream, identity = verified
+                atlas = self._decode_atlas_stream(stream)
+            commit_row = conn.execute("SELECT payload FROM state_payloads WHERE name = ?;",
+                                      (commit_name,)).fetchone()
+            encoded = commit_row['payload'].encode('utf-8')
+            if (len(encoded) != commit_header['payload_bytes']
+                    or _payload_sha(encoded) != commit_header['payload_sha']):
+                raise ValueError("atlas_review_commit_integrity")
+            commit = loads_json_strict(encoded.decode('utf-8'))
+            if not isinstance(commit, dict):
+                raise ValueError("atlas_review_commit_type")
+            return atlas, commit, {'atlas_identity': identity,
+                'commit_identity': 'sqlite:' + commit_header['payload_sha'],
+                'atlas_row': row_identity, 'atlas_input_bytes': atlas_bytes,
+                'commit_input_bytes': len(encoded), 'total_input_bytes': total}
 
     def load_sqlite_atlas_file_metadata(self, project: str, rel_path: str) -> dict[str, Any] | None:
         """Read one exact file from canonical primary bytes, never a shadow.
@@ -665,17 +801,44 @@ class ArtifactStore:
         materialized. Reuse the same read snapshot and existing storage budgets.
         Missing or legacy unbound identity returns None; corruption/limits raise.
         """
+        selected = self.load_sqlite_atlas_file_metadata_with_identity(project, rel_path)
+        return selected[0] if selected is not None else None
+
+    def load_sqlite_atlas_file_metadata_with_identity(
+        self, project: str, rel_path: str,
+    ) -> tuple[dict[str, Any], str] | None:
+        """Select file metadata and retain the identity of that verified stream.
+
+        Only the selected object is materialized. Integrity verification can
+        still scan/spool the primary; this is not a live-source attestation.
+        """
         if not project or not rel_path:
             return None
         with self._verified_atlas_stream() as verified:
             if verified is None:
                 return None
-            stream, _ = verified
+            stream, identity = verified
             with io.TextIOWrapper(stream, encoding="utf-8", newline="") as text_stream:
                 value = select_json_object_path(text_stream, (project, "files", rel_path),
                     chunk_size=max(1, self.state_payload_part_size_bytes // 4),
                     max_value_bytes=self.atlas_staging_file_aggregate_limit_bytes)
-            return value if isinstance(value, dict) else None
+            return (value, identity) if isinstance(value, dict) else None
+
+    def load_sqlite_atlas_file_context_with_identity(self, project: str, rel_path: str) -> tuple[dict, str, int] | None:
+        """Select project/file metadata inside one existing verified snapshot."""
+        paths = atlas_file_context_paths(project, rel_path)
+        limit = self.atlas_staging_file_aggregate_limit_bytes
+        if type(limit) is not int or limit < 1:
+            raise JSONSelectionLimitError('Atlas context budget must be a positive integer.')
+        chunk = min(max(1, self.state_payload_part_size_bytes // 4), max(1, limit // 8))
+        with self._verified_atlas_stream() as verified:
+            if verified is None:
+                return None
+            stream, identity = verified
+            with io.TextIOWrapper(stream, encoding='utf-8', newline='') as text_stream:
+                values, selected_bytes = select_json_object_paths(text_stream, paths,
+                    chunk_size=chunk, max_value_bytes=limit)
+            return values, identity, selected_bytes
 
     def load_sqlite_atlas_declaration_metadata(self, project: str) -> tuple[Any, str] | None:
         return self._load_sqlite_atlas_project_plane(project, "declaration_contract_evidence")
@@ -1707,11 +1870,11 @@ class ArtifactStore:
         source_lines = str(sym_info.get("source_lines") or "").strip()
         if not source_lines and line:
             source_lines = f"L{line}-L{end_line or line}"
-        export_status = (
-            "exported"
-            if sym_info.get("export", False) or sym_info.get("exported", False) or sym_name != "default_export"
-            else "local"
-        )
+        export_flags = [sym_info[key] for key in ("exported", "export") if key in sym_info]
+        export_status = "unknown"
+        if (export_flags and all(type(flag) is bool for flag in export_flags)
+                and all(flag == export_flags[0] for flag in export_flags)):
+            export_status = "exported" if export_flags[0] else "local"
         conn.execute(
             """
             INSERT INTO symbols (file_id, name, type, line, char, end_line, source_lines, export_status)
@@ -1963,7 +2126,7 @@ class ArtifactStore:
                     if caller.get("type") not in {"Function", "Arrow", "Hook", "Component"}:
                         continue
                     evidence = caller.get("import_call_evidence")
-                    if (not isinstance(evidence, dict) or evidence.get("status") != "observed"
+                    if (not import_binding_admission_current(evidence) or evidence.get("status") != "observed"
                             or evidence.get("binding_scope") != "single_file_lexical_import"
                             or not isinstance(evidence.get("calls"), list)):
                         partial = True
@@ -1986,7 +2149,7 @@ class ArtifactStore:
                         project_call(call, caller_name, caller_line, caller_end,
                                      "indexed_top_level_callable")
                 root_evidence = file_info.get("module_root_import_call_evidence")
-                if (not isinstance(root_evidence, dict)
+                if (not import_binding_admission_current(root_evidence)
                         or root_evidence.get("status") != "observed"
                         or root_evidence.get("binding_scope") != "single_file_lexical_import"
                         or root_evidence.get("callsite_scope") != "module_root"
@@ -2008,8 +2171,7 @@ class ArtifactStore:
                             partial = True
                             continue
                         project_call(call, "<module-root>", 1, file_loc, "module_root")
-                status = ("partial_recorded_qualified_calls" if partial
-                          else "recorded_qualified_calls")
+                status = QUALIFIED_IMPORT_CALLS_PARTIAL if partial else QUALIFIED_IMPORT_CALLS_CURRENT
         conn.execute(
             "UPDATE files SET qualified_import_call_search_status = ? WHERE file_id = ?;",
             (status, file_id),

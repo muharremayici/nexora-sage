@@ -12,6 +12,7 @@ if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
 from tools.core.config import RAW_DIR, REPORTS_DIR, save_json_atomic, save_text_atomic
+from tools.core.polyglot_imports import IMPORT_BINDING_ADMISSION_VERSION
 from tools.core.state_flow import TRANSITIVE_HOOK_COVERAGE
 from tools.engines.state_flow_scanner import build_state_flow_results
 
@@ -28,6 +29,7 @@ def _called_symbol(name: str, hook: str, source: str) -> dict[str, Any]:
     return {
         "name": name, "type": "Function", "exported": True, "line": 2, "end_line": 5,
         "import_call_evidence": {
+            "binding_admission_version": IMPORT_BINDING_ADMISSION_VERSION,
             "status": "observed", "binding_scope": "single_file_lexical_import",
             "runtime_execution": "not_established",
             "calls": [{

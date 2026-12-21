@@ -49,6 +49,89 @@ def test_runtime_installation_exclusion_is_resolved_path_based(tmp_path):
     )
 
 
+
+
+def test_embedded_runtime_excludes_only_its_sage_hosts_output(tmp_path, monkeypatch):
+    from tools.core.target_inventory import source_inventory, target_observation_identity
+
+    target = tmp_path / "target"
+    host = target / "renamed-host"
+    runtime = host / ".tmp" / "active"
+    runtime.mkdir(parents=True)
+    (host / "sage.py").touch()
+    (host / "codemaps.py").touch()
+    (host / "pyproject.toml").write_text(
+        '[project]\nname = "nexora-sage"\n[tool.nexora_sage.distribution]\nmode = "source_checkout"\n',
+        encoding="utf-8",
+    )
+    ordinary = target / "normal" / "output" / "keep.ts"
+    host_source = host / "tools" / "keep.py"
+    host_output = host / "output"
+    copied_source = host_output / ".runtime" / "pytest" / "release-proof" / "fixture.ts"
+    runtime_source = runtime / "private.py"
+    for source in (ordinary, host_source, copied_source, runtime_source):
+        source.parent.mkdir(parents=True, exist_ok=True)
+        source.touch()
+    excluded = runtime_installation_excluded_roots(target, runtime)
+    assert excluded == {runtime.resolve(), host_output.resolve()}
+    original = Path.iterdir
+    opened = []
+
+    def admitted(directory):
+        assert not any(directory.is_relative_to(path) for path in excluded)
+        opened.append(directory)
+        return original(directory)
+
+    monkeypatch.setattr(Path, "iterdir", admitted)
+    identity = {}
+    seen = []
+    result = source_inventory(
+        target, {"root_only_skip_dirs": ["output"]}, [], {}, {},
+        excluded_roots=excluded, observation_state=identity, file_observer=seen.append,
+    )
+    assert identity["status"] == "complete" and not result[1]
+    assert ordinary in seen and host_source in seen
+    assert runtime_source not in seen and copied_source not in seen
+    assert len(opened) == len(set(opened))
+    copied_source.write_text("changed generated contents", encoding="utf-8")
+    refreshed = target_observation_identity(target, {"root_only_skip_dirs": ["output"]}, [], {},
+                                            excluded_roots=excluded)
+    assert refreshed == identity
+
+    def denied_source(directory):
+        if directory == host_source.parent:
+            raise PermissionError("admitted source cannot be listed")
+        return admitted(directory)
+
+    monkeypatch.setattr(Path, "iterdir", denied_source)
+    refused = target_observation_identity(target, {}, [], {}, excluded_roots=excluded)
+    assert refused["status"] == "incomplete" and "PermissionError" in refused["error"]
+    (host / "sage.py").unlink()
+    assert runtime_installation_excluded_roots(target, runtime) == {runtime.resolve()}
+
+
+def test_host_output_alias_cannot_exclude_real_source(tmp_path):
+    import os
+
+    host = tmp_path / "host"
+    runtime = host / ".tmp" / "active"
+    runtime.mkdir(parents=True)
+    (host / "sage.py").touch()
+    (host / "codemaps.py").touch()
+    (host / "pyproject.toml").write_text(
+        '[project]\nname = "nexora-sage"\n[tool.nexora_sage.distribution]\n',
+        encoding="utf-8",
+    )
+    real_source = host / "src"
+    real_source.mkdir()
+    if os.name == "nt":
+        from _winapi import CreateJunction
+        CreateJunction(str(real_source), str(host / "output"))
+    else:
+        (host / "output").symlink_to(real_source, target_is_directory=True)
+    assert runtime_installation_excluded_roots(tmp_path, runtime) == {runtime.resolve()}
+
+
 def test_sage_installation_identity_uses_package_metadata_not_directory_name(tmp_path):
     renamed_installation = tmp_path / "Kurulum-Özel-7f3"
     renamed_installation.mkdir()

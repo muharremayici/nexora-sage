@@ -1,0 +1,515 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "parent_view_sha256",
+    "image_sha256",
+    "envelope_sha256",
+    "package_read_receipt_sha256",
+    "query_config_receipt_sha256",
+    "provider_symbol_receipt_sha256",
+    "package_policy_sha256",
+    "inventory_sha256",
+    "provider_observation",
+    "source_files",
+    "package_files",
+    "selected_base_rows",
+    "uri_status",
+    "uri_receipt_sha256"
+  ],
+  "properties": {
+    "version": {
+      "type": "string",
+      "const": "v1-private-provider-context-carrier"
+    },
+    "parent_view_sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "image_sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "envelope_sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "package_read_receipt_sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "query_config_receipt_sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "provider_symbol_receipt_sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "package_policy_sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "inventory_sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "provider_observation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "status",
+        "policy_sha256",
+        "provider_symbol_binding_sha256",
+        "diagnostic_snapshot_phase",
+        "selection",
+        "rows",
+        "counters",
+        "coverage_limits",
+        "production_enabled",
+        "semantic_lineage",
+        "native_project_equivalent",
+        "cache_eligible"
+      ],
+      "properties": {
+        "version": {
+          "type": "string",
+          "const": "v1-private-provider-symbol-observation"
+        },
+        "status": {
+          "type": "string",
+          "const": "PRIVATE_SYMBOL_BINDING_NOT_ADMITTED"
+        },
+        "policy_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "provider_symbol_binding_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "diagnostic_snapshot_phase": {
+          "type": "string",
+          "const": "before_provider_symbol_observation"
+        },
+        "selection": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "selected",
+            "omitted"
+          ],
+          "properties": {
+            "selected": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "omitted": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "source_path_sha256",
+              "source_raw_sha256",
+              "source_host_sha256",
+              "module_name_sha256",
+              "reference_kind",
+              "literal_span_utf16",
+              "native_mode",
+              "base_resolution_row_sha256",
+              "symbol_query_state",
+              "declaration_evidence",
+              "declarations"
+            ],
+            "properties": {
+              "source_path_sha256": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "source_raw_sha256": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "source_host_sha256": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "module_name_sha256": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "reference_kind": {
+                "type": "string",
+                "enum": [
+                  "import",
+                  "side_effect_import",
+                  "export"
+                ]
+              },
+              "literal_span_utf16": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "start",
+                  "end"
+                ],
+                "properties": {
+                  "start": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "end": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                }
+              },
+              "native_mode": {
+                "type": "string",
+                "enum": [
+                  "import",
+                  "require",
+                  "unspecified"
+                ]
+              },
+              "base_resolution_row_sha256": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "symbol_query_state": {
+                "type": "string",
+                "enum": [
+                  "unavailable",
+                  "present_module",
+                  "present_non_module",
+                  "alias_unfollowed",
+                  "source_parse_unavailable"
+                ]
+              },
+              "declaration_evidence": {
+                "type": "string",
+                "enum": [
+                  "none_reported",
+                  "owned_declarations"
+                ]
+              },
+              "declarations": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "source_path_sha256",
+                    "source_raw_sha256",
+                    "source_host_sha256",
+                    "source_role",
+                    "declaration_span_utf16",
+                    "declaration_form",
+                    "source_file_external_module"
+                  ],
+                  "properties": {
+                    "source_path_sha256": {
+                      "type": "string",
+                      "pattern": "^[a-f0-9]{64}$"
+                    },
+                    "source_raw_sha256": {
+                      "type": "string",
+                      "pattern": "^[a-f0-9]{64}$"
+                    },
+                    "source_host_sha256": {
+                      "type": "string",
+                      "pattern": "^[a-f0-9]{64}$"
+                    },
+                    "source_role": {
+                      "type": "string",
+                      "enum": [
+                        "source",
+                        "auxiliary",
+                        "compiler"
+                      ]
+                    },
+                    "declaration_span_utf16": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "start",
+                        "end"
+                      ],
+                      "properties": {
+                        "start": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "end": {
+                          "type": "integer",
+                          "minimum": 0
+                        }
+                      }
+                    },
+                    "declaration_form": {
+                      "type": "string",
+                      "enum": [
+                        "source_file",
+                        "module_declaration",
+                        "other_owned_node"
+                      ]
+                    },
+                    "source_file_external_module": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "counters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "reference_rows_seen",
+            "eligible_literal_rows",
+            "checker_accessor_calls",
+            "symbol_queries_attempted",
+            "symbol_queries_completed",
+            "unavailable_rows",
+            "declaration_nodes_inspected",
+            "owned_declaration_rows",
+            "source_files_validated",
+            "source_stability_checks"
+          ],
+          "properties": {
+            "reference_rows_seen": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "eligible_literal_rows": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "checker_accessor_calls": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "symbol_queries_attempted": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "symbol_queries_completed": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "unavailable_rows": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "declaration_nodes_inspected": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "owned_declaration_rows": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "source_files_validated": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "source_stability_checks": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "coverage_limits": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "count"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string"
+              },
+              "count": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          }
+        },
+        "production_enabled": {
+          "type": "boolean",
+          "const": false
+        },
+        "semantic_lineage": {
+          "type": "boolean",
+          "const": false
+        },
+        "native_project_equivalent": {
+          "type": "boolean",
+          "const": false
+        },
+        "cache_eligible": {
+          "type": "boolean",
+          "const": false
+        }
+      }
+    },
+    "source_files": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "path_sha256",
+          "text_sha256"
+        ],
+        "properties": {
+          "path_sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "text_sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          }
+        }
+      }
+    },
+    "package_files": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "path_sha256",
+          "raw_sha256",
+          "host_sha256",
+          "read_count",
+          "reported_source_file",
+          "role"
+        ],
+        "properties": {
+          "path_sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "raw_sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "host_sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "read_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "reported_source_file": {
+            "type": "boolean"
+          },
+          "role": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "selected_base_rows": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "source_path_sha256",
+          "source_raw_sha256",
+          "source_host_sha256",
+          "module_name_sha256",
+          "kind",
+          "mode",
+          "start_utf16",
+          "end_utf16",
+          "status",
+          "target"
+        ],
+        "properties": {
+          "source_path_sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "source_raw_sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "source_host_sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "module_name_sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "import",
+              "side_effect_import",
+              "export"
+            ]
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "import",
+              "require",
+              "unspecified"
+            ]
+          },
+          "start_utf16": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "end_utf16": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "status": {
+            "type": "string",
+            "const": "no_file_resolution"
+          },
+          "target": {
+            "type": "null"
+          }
+        }
+      }
+    },
+    "uri_status": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "minLength": 1
+    },
+    "uri_receipt_sha256": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[a-f0-9]{64}$"
+    }
+  }
+}

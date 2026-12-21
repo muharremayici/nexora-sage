@@ -22,6 +22,23 @@ LEDGER_PATH = CONFIG_DIR / "sage_active_work_package.json"
 LOOP_CONTRACT_PATH = CONFIG_DIR / "sage_development_loop_contract.json"
 
 
+def scope_warning_is_valid(scope: dict[str, Any], policy: dict[str, Any]) -> bool:
+    """Carryover work and policy-selected roadmap scopes need a human-readable boundary."""
+    mode = scope.get("mode")
+    required = mode is not None and (
+        mode == policy.get("published_carryover_development_mode")
+        or (mode == policy.get("roadmap_delivery_mode") and "operator_warning" in policy.get("future_scope_requires", []))
+    )
+    warning = scope.get("operator_warning")
+    return not required or (isinstance(warning, str) and bool(warning.strip()))
+
+
+def pending_validations_are_explicit(pending: Any, prefix: Any) -> bool:
+    return (isinstance(prefix, str) and bool(prefix) and isinstance(pending, list)
+            and all(isinstance(path, str) and path.startswith(prefix) and len(path) > len(prefix)
+                    for path in pending))
+
+
 def load_ledger(path: Path = LEDGER_PATH) -> dict[str, Any]:
     return load_json_object_strict(path, label="SAGE active work package ledger")
 
@@ -35,6 +52,116 @@ def package_from_ledger(ledger: dict[str, Any]) -> dict[str, Any]:
 
 def active_work_package(*, ledger_path: Path = LEDGER_PATH) -> dict[str, Any]:
     return package_from_ledger(load_ledger(ledger_path))
+
+
+def work_package_evidence_applicability(
+    package: dict[str, Any], receipt_contract: dict[str, Any]
+) -> dict[str, Any]:
+    """Project the existing closeout applicability policy without I/O or authority."""
+    closeout_policy = (
+        receipt_contract.get("closeout_policy")
+        if isinstance(receipt_contract.get("closeout_policy"), dict)
+        else {}
+    )
+    closure_records = package.get("closure", {}).get("evidence", {})
+    closure_records = closure_records if isinstance(closure_records, dict) else {}
+    release_scope = package.get("release_scope") if isinstance(package.get("release_scope"), dict) else {}
+    release_mode = str(release_scope.get("mode") or "")
+    applicability_profiles = (
+        closeout_policy.get("evidence_applicability_by_release_mode")
+        if isinstance(closeout_policy.get("evidence_applicability_by_release_mode"), dict)
+        else {}
+    )
+    applicability_profile = applicability_profiles.get(release_mode)
+    applicability_errors: list[str] = []
+    applicability_profile_known = isinstance(applicability_profile, dict)
+    if not applicability_profile_known:
+        applicability_profile = {}
+        applicability_errors.append(f"unknown_release_mode:{release_mode or '<missing>'}")
+    all_machine_groups = {
+        str(item) for item in receipt_contract.get("evidence_requirements", {}) if str(item)
+    }
+    required_machine_groups = sorted(
+        str(item)
+        for item in applicability_profile.get("required_evidence_groups", [])
+        if str(item)
+    )
+    not_applicable_reasons = (
+        applicability_profile.get("not_applicable_evidence_groups")
+        if isinstance(applicability_profile.get("not_applicable_evidence_groups"), dict)
+        else {}
+    )
+    not_applicable_groups = {
+        str(evidence_id): str(reason)
+        for evidence_id, reason in not_applicable_reasons.items()
+        if str(evidence_id) and str(reason)
+    }
+    if applicability_profile_known and set(required_machine_groups) & set(not_applicable_groups):
+        applicability_errors.append("evidence_group_is_both_required_and_not_applicable")
+    if applicability_profile_known and set(required_machine_groups) | set(not_applicable_groups) != all_machine_groups:
+        applicability_errors.append("release_mode_does_not_classify_every_machine_group")
+    expected_not_applicable = str(
+        closeout_policy.get("explicit_not_applicable_closure_status") or ""
+    )
+    for evidence_id in sorted(not_applicable_groups):
+        record = closure_records.get(evidence_id)
+        status = str(record.get("status") or "") if isinstance(record, dict) else ""
+        if not expected_not_applicable or status != expected_not_applicable:
+            applicability_errors.append(
+                f"explicit_not_applicable_closure_status_missing:{evidence_id}"
+            )
+    return {
+        "release_mode": release_mode or None,
+        "status": "VALID" if not applicability_errors else "BLOCKED",
+        "errors": sorted(set(applicability_errors)),
+        "required_machine_groups": required_machine_groups,
+        "not_applicable_machine_groups": not_applicable_groups,
+    }
+
+
+def project_work_package_operation_plan(
+    package: dict[str, Any],
+    receipt_contract: dict[str, Any],
+    observed_operations: dict[str, dict[str, Any]],
+    mutation_preflight: dict[str, Any],
+) -> dict[str, Any]:
+    """Inventory required receipt evidence, including groups with no matching receipt."""
+    applicability = work_package_evidence_applicability(package, receipt_contract)
+    requirements = receipt_contract.get("evidence_requirements", {})
+    groups = {}
+    for evidence_id in applicability["required_machine_groups"]:
+        raw_required = requirements.get(evidence_id)
+        required = [str(item) for item in raw_required if str(item)] if isinstance(raw_required, list) else []
+        observed = [item for item in required if item in observed_operations]
+        groups[evidence_id] = {
+            "required_operations": required,
+            "matching_operations": observed,
+            "missing_receipt_operations": [item for item in required if item not in observed_operations],
+            "references": [deepcopy(observed_operations[item]) for item in observed],
+        }
+    required = sorted({item for row in groups.values() for item in row["required_operations"]})
+    matching = [item for item in required if item in observed_operations]
+    missing = [item for item in required if item not in observed_operations]
+    return {
+        "version": "v1",
+        "status": ("BLOCKED" if applicability["errors"] else
+                   "REQUIREMENTS_RESOLVED" if missing else "EVIDENCE_MATCHED_REVIEW_REQUIRED"),
+        "applicability": applicability,
+        "groups": groups,
+        "required_operations": required,
+        "matching_operations": matching,
+        "missing_receipt_operations": missing,
+        "mutation_preflight": deepcopy(mutation_preflight),
+        "may_execute": False,
+        "may_skip_tests": False,
+        "may_mutate_closure": False,
+        "publication_authority": False,
+        "claim_boundary": (
+            "Current receipt-evidence inventory only, not a complete risk-scaled test plan. "
+            "Missing receipts do not prove non-execution and do not order a rerun. "
+            "Matching receipts remain source/artifact-bound observations, not closure, approval or seal."
+        ),
+    }
 
 
 def _inherited_dirty_source_path(relative: str, root: Path) -> Path:

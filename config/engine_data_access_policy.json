@@ -35,7 +35,8 @@
         "read_bytes",
         "load_json_file",
         "load_json_object_strict",
-        "ast.parse"
+        "ast.parse",
+        "capture_unmanaged_json_text"
       ],
       "minimum_occurrences": 2,
       "freshness_boundary": "enclosing_function",
@@ -245,6 +246,11 @@
       "class": "source_governance_inventory",
       "status": "accepted_bounded",
       "reason": "Enumerates only the centrally declared distribution-test glob under a caller-supplied distribution root for exact authority classification and deterministic family selection. No target analysis, Atlas fallback, test import, execution or reuse admission."
+    },
+    "tools/core/release_test_runtime_inputs.py": {
+      "class": "bootstrap_sensor",
+      "status": "accepted_bounded",
+      "reason": "Enumerates installed .pth startup inputs and declared runtime/dependency trees only under resolved Python, Node and Git installation roots, with explicit file/entry/byte caps and read leases; not target analysis, Atlas fallback or test/release authority."
     }
   },
   "atlas_bound_source_adapter": "tools/core/source_evidence.py"

@@ -186,6 +186,13 @@
         "unknown_result_state": "INCOMPLETE_EVIDENCE"
       }
     },
+    "get_native_observation_context": {
+      "role": "supporting_context",
+      "audience": "target_repo_agent",
+      "default_use": "intentionally review captured ESLint observations for one explicit target/project; full Atlas read may be required",
+      "mutates": false,
+      "heavy": true
+    },
     "get_operator_packet": {
       "role": "supporting_context",
       "audience": "target_repo_agent",
@@ -196,7 +203,7 @@
     "get_state_flow": {
       "role": "supporting_context",
       "audience": "target_repo_agent",
-      "default_use": "read bounded state-flow summary or exact file/symbol orientation",
+      "default_use": "read bounded state-flow summary or exact file/symbol orientation; optional source_caller constrains one depth-two workspace source question without complete-caller or runtime claims; exact-caller machine output separates qualification/retention and uses record-local source_bases/basis_ref without runtime or complete-graph authority; explicit depth-two source_paths navigate retained impact-root and parameter-use references with separate source evidence kinds and unknown completeness; outgoing_source_paths retain nested const-arrow ownership and source-call candidate references separately from outer invocation; opt-in source_view=outgoing_navigation selects an exact depth-two brief root and whole outgoing-call parent view; unselected ordinary/parameter neighborhoods and details are deferred, not absent",
       "mutates": false,
       "heavy": false
     },

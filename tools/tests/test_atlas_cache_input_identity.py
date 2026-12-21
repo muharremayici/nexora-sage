@@ -75,6 +75,9 @@ def test_cache_uses_one_walk_and_does_not_fingerprint_skipped_outputs(tmp_path, 
 @pytest.fixture
 def atlas_run(tmp_path, monkeypatch):
     from tools.core import artifact_store, config
+    from tools.core.source_direct_call_contract import CALLABLE_INDEX_VERSION, CALLABLE_INDEX_SCOPE
+    from tools.core.returned_callable_source_contract import VERSION as RETURNED_VERSION, COVERAGE
+    from tools.core.polyglot_imports import IMPORT_BINDING_ADMISSION_VERSION
 
     root, raw = tmp_path / "repo", tmp_path / ".raw"
     root.mkdir()
@@ -110,6 +113,15 @@ def atlas_run(tmp_path, monkeypatch):
                 "parserStatus": "observed", "parserKind": "typescript_compiler_api",
                 "semanticDepth": "ast_normalized",
                 "features": ["Hash:" + hashlib.sha256(content).hexdigest()],
+                # Authored parser mock: complete empty source-scope observations.
+                "callableIndexCoverage": {"version": CALLABLE_INDEX_VERSION, "scope": CALLABLE_INDEX_SCOPE,
+                    "status": "observed", "source_hash": hashlib.sha256(content).hexdigest()},
+                "returnedCallableCoverage": {"version": RETURNED_VERSION, "scope": COVERAGE,
+                    "status": "observed", "source_hash": hashlib.sha256(content).hexdigest()},
+                "moduleRootImportCallEvidence": {"status": "observed", "calls": [], "omitted": 0,
+                    "binding_admission_version": IMPORT_BINDING_ADMISSION_VERSION,
+                    "binding_scope": "single_file_lexical_import", "callsite_scope": "module_root",
+                    "runtime_execution": "not_established", "limitations": []},
             }]},
         })), 0.01
     monkeypatch.setattr(generator, "run_observed_subprocess", sequence)
@@ -322,6 +334,7 @@ def completed_atlas_cache(atlas_run, monkeypatch):
     context = cache_manager.cache_execution_context()
     run()
     completion = cache_manager.completed_atlas_identity()
+    _bind_completed_cache_primary(monkeypatch)
     def complete(**kwargs):
         identity = kwargs.pop("atlas_completion", completion)
         return cache_manager.update_cache(atlas_completion=identity, execution_context=context, **kwargs)
@@ -337,10 +350,9 @@ def test_completion_binds_real_sqlite_atlas_in_one_existing_walk(completed_atlas
     monkeypatch.setattr(cache_manager.os, "walk", observed)
     assert complete() is True
     assert len(walks) == 1
-    cache = json.loads(cache_manager.CACHE_FILE.read_text())
+    cache = _assert_current_cache_baseline()
     assert cache["completion_authority"] == "committed_atlas_inputs_v1"
     assert cache["verified_atlas_snapshot_id"]
-    assert cache_manager.get_stale_projects() == []
     source = root / "a.ts"
     before = source.stat().st_mtime_ns
     source.write_text("export const x = 2;")
@@ -354,7 +366,7 @@ def test_completion_binds_real_sqlite_atlas_in_one_existing_walk(completed_atlas
 def test_completion_cannot_bless_edits_after_atlas_generation(completed_atlas_cache, mutation):
     root, complete = completed_atlas_cache
     assert complete() is True
-    previous = cache_manager.CACHE_FILE.read_bytes()
+    previous = _assert_current_cache_baseline()
     source = root / ("a.ts" if mutation.startswith("source") else "tsconfig.json")
     if mutation.endswith("add"):
         (root / ("b.ts" if mutation.startswith("source") else "base.json")).write_text("{}")
@@ -365,17 +377,19 @@ def test_completion_cannot_bless_edits_after_atlas_generation(completed_atlas_ca
         source.write_text("changed")
         os.utime(source, ns=(before, before))
     assert complete() is False
-    assert cache_manager.CACHE_FILE.read_bytes() == previous
+    assert cache_manager._read_cache_record() == previous
     assert cache_manager.get_stale_projects() == ["MAIN"]
 
 
 def test_failed_step_preserves_baseline_without_walking(completed_atlas_cache, monkeypatch):
     _, complete = completed_atlas_cache
+    assert complete() is True
+    previous = _assert_current_cache_baseline()
     def forbidden(*args, **kwargs):
         pytest.fail("A failed run must not refresh the cache")
     monkeypatch.setattr(cache_manager, "get_project_source_fingerprints", forbidden)
     assert complete(failed_steps={"Audit"}) is False
-    assert not cache_manager.CACHE_FILE.exists()
+    assert cache_manager._read_cache_record() == previous
 
 
 @pytest.mark.parametrize("phase", ["before_verification", "during_verification"])
@@ -391,7 +405,7 @@ def test_completion_rejects_producer_config_change(completed_atlas_cache, monkey
             return result
         monkeypatch.setattr(cache_manager, "get_project_source_fingerprints", changed)
     assert complete() is False
-    assert not cache_manager.CACHE_FILE.exists()
+    assert cache_manager._read_cache_record() is None
 
 
 def test_completion_rejects_replaced_commit(completed_atlas_cache, monkeypatch):
@@ -406,7 +420,7 @@ def test_completion_rejects_replaced_commit(completed_atlas_cache, monkeypatch):
         return result
     monkeypatch.setattr(cache_manager, "load_raw_artifact_path", replaced)
     assert complete() is False
-    assert not cache_manager.CACHE_FILE.exists()
+    assert cache_manager._read_cache_record() is None
 
 
 @pytest.mark.parametrize("failure", ["missing", "wrong_hash", "incomplete", "wrong_kind", "wrong_config"])
@@ -425,7 +439,7 @@ def test_completion_rejects_invalid_commit(completed_atlas_cache, monkeypatch, f
         commit["configuration_fingerprint"] = "changed"
     monkeypatch.setattr(cache_manager, "load_raw_artifact_path", lambda *a: commit)
     assert complete() is False
-    assert not cache_manager.CACHE_FILE.exists()
+    assert cache_manager._read_cache_record() is None
 
 
 @pytest.mark.parametrize("failure", ["source", "walk"])
@@ -445,13 +459,13 @@ def test_read_failure_never_becomes_stable_cache_evidence(completed_atlas_cache,
             return iter(())
         monkeypatch.setattr(cache_manager.os, "walk", denied_walk)
     assert complete() is False
-    assert not cache_manager.CACHE_FILE.exists()
+    assert cache_manager._read_cache_record() is None
 
 
 def test_changed_commit_invalidates_previously_current_baseline(completed_atlas_cache, monkeypatch):
     _, complete = completed_atlas_cache
     assert complete() is True
-    assert cache_manager.get_stale_projects() == []
+    _assert_current_cache_baseline()
     commit = cache_manager.load_raw_artifact_path(cache_manager.RAW_DIR / "atlas_commit.json", {})
     monkeypatch.setattr(cache_manager, "load_raw_artifact_path", lambda *a: dict(commit, snapshot_id="different"))
     assert cache_manager.get_stale_projects() == ["MAIN"]
@@ -460,6 +474,7 @@ def test_changed_commit_invalidates_previously_current_baseline(completed_atlas_
 def test_same_mtime_changed_sage_config_invalidates_baseline(completed_atlas_cache, monkeypatch):
     _, complete = completed_atlas_cache
     assert complete() is True
+    _assert_current_cache_baseline()
     monkeypatch.setattr(cache_manager, "configuration_fingerprint", lambda: "changed")
     assert cache_manager.get_stale_projects() == ["MAIN"]
 
@@ -682,7 +697,7 @@ def test_scoped_completion_carries_only_unchanged_atlas_evidence(completed_atlas
     persist()
     monkeypatch.setattr(cache_manager.runtime_config, "PROJECT_FILTER", [])
     assert complete(atlas_completion=cache_manager.completed_atlas_identity()) is True
-    assert cache_manager.get_stale_projects() == []
+    _assert_current_cache_baseline()
     monkeypatch.setattr(cache_manager.runtime_config, "PROJECT_FILTER", ["MAIN"])
     if unselected == "changed_atlas":
         config.write_text('{"changed":true}')
@@ -692,7 +707,7 @@ def test_scoped_completion_carries_only_unchanged_atlas_evidence(completed_atlas
         atlas.pop("OTHER")
     persist()
     assert complete(atlas_completion=cache_manager.completed_atlas_identity()) is True
-    cache = json.loads(cache_manager.CACHE_FILE.read_text())
+    cache = cache_manager._read_cache_record()
     assert cache["verified_projects"] == ["MAIN"]
     assert ("OTHER" in cache["project_source_fingerprints"]) is (unselected == "unchanged")
     monkeypatch.setattr(cache_manager.runtime_config, "PROJECT_FILTER", [])
@@ -702,6 +717,7 @@ def test_scoped_completion_carries_only_unchanged_atlas_evidence(completed_atlas
 def test_generator_change_invalidates_authorized_baseline(completed_atlas_cache, monkeypatch):
     _, complete = completed_atlas_cache
     assert complete() is True
+    _assert_current_cache_baseline()
     monkeypatch.setattr(cache_manager, "atlas_generator_fingerprint", lambda: "new-producer")
     assert cache_manager.get_stale_projects() == ["MAIN"]
 
@@ -720,13 +736,107 @@ def test_completion_rejects_commit_replaced_before_verification(completed_atlas_
     commit = cache_manager.load_raw_artifact_path(cache_manager.RAW_DIR / "atlas_commit.json", {})
     monkeypatch.setattr(cache_manager, "load_raw_artifact_path", lambda *a: dict(commit, snapshot_id="another-run"))
     assert complete() is False
-    assert not cache_manager.CACHE_FILE.exists()
+    assert cache_manager._read_cache_record() is None
 
 
 def test_legacy_cache_requires_migration(completed_atlas_cache):
     _, complete = completed_atlas_cache
     assert complete() is True
-    cache = json.loads(cache_manager.CACHE_FILE.read_text())
+    cache = _assert_current_cache_baseline()
     cache.pop("completion_authority")
-    cache_manager.CACHE_FILE.write_text(json.dumps(cache))
+    cache_manager.save_json_atomic(cache_manager.CACHE_FILE, cache)
     assert cache_manager.get_stale_projects() == ["MAIN"]
+
+
+def _bind_completed_cache_primary(monkeypatch):
+    from tools.core.artifact_store import ArtifactStore, STORE
+    # atlas_run deliberately forces tiny partitions. Ordinary cache metadata
+    # uses the installed small-state limit, independently of that Atlas fixture.
+    limit = ArtifactStore(raw_dir=STORE._raw_dir).state_payload_inline_limit_bytes
+    monkeypatch.setattr(STORE, "state_payload_inline_limit_bytes", limit)
+    # Match the existing SQLite-first cache reader's primary, not a JSON shadow.
+    monkeypatch.setattr(cache_manager, "save_json_atomic",
+                        lambda path, payload, **kw: STORE.save_raw(Path(path).stem, payload, **kw))
+    return STORE
+
+
+def _assert_current_cache_baseline():
+    cache = cache_manager._read_cache_record()
+    assert isinstance(cache, dict), "A missing primary cannot prove invalidation"
+    assert cache["completion_authority"] == cache_manager.CACHE_COMPLETION_AUTHORITY
+    assert cache_manager.get_stale_projects() == []
+    return cache
+
+
+@pytest.mark.parametrize("shadow", ["stale", "corrupt"])
+def test_completed_cache_fixture_keeps_primary_authority(completed_atlas_cache, shadow):
+    _, complete = completed_atlas_cache
+    assert complete() is True
+    baseline = _assert_current_cache_baseline()
+    cache_manager.CACHE_FILE.write_text('{"wrong":"shadow"}' if shadow == "stale" else "{")
+    assert cache_manager._read_cache_record() == baseline
+    assert cache_manager.get_stale_projects() == []
+
+
+def test_completed_cache_fixture_missing_primary_never_uses_valid_shadow(completed_atlas_cache):
+    from tools.core.artifact_store import STORE
+    _, complete = completed_atlas_cache
+    assert complete() is True
+    baseline = _assert_current_cache_baseline()
+    cache_manager.CACHE_FILE.write_text(json.dumps(baseline))
+    with STORE.db_manager.get_connection() as conn:
+        conn.execute("DELETE FROM state_payloads WHERE name = ?", (".pipeline_cache",))
+        conn.commit()
+    assert cache_manager._read_cache_record() is None
+    assert cache_manager.get_stale_projects() == ["MAIN"]
+
+
+@pytest.mark.parametrize("change", ["brief", "producer", "malformed", "legacy"])
+def test_owned_policy_identity_reaches_ordinary_cache(completed_atlas_cache, monkeypatch, change):
+    _, complete = completed_atlas_cache
+    assert complete() is True
+    _assert_current_cache_baseline()
+    original = Path.read_bytes
+    path = generator.CODE_MAPS_DIR / "config/agent_surface_contract.json"
+    from tools.core.unmanaged_atomic_io import native_filesystem_path
+    document = json.loads(original(Path(native_filesystem_path(path.resolve()))))
+    if change == "legacy":
+        cache = cache_manager._read_cache_record()
+        cache["atlas_generator_fingerprint"] = "legacy-full-file-producer"
+        cache_manager.save_json_atomic(cache_manager.CACHE_FILE, cache)
+    else:
+        if change == "brief":
+            document["state_flow_brief_policy"]["focused_relation_brief_projection"]["mode"] = "query-only"
+        elif change == "producer":
+            document["audit_import_subject_evidence"]["occurrences"]["max_projection_rows"] += 1
+        raw = b"{" if change == "malformed" else json.dumps(document).encode()
+
+        def changed(candidate):
+            return raw if candidate.name == path.name else original(candidate)
+
+        monkeypatch.setattr(Path, "read_bytes", changed)
+    assert cache_manager.get_stale_projects() == ([] if change == "brief" else ["MAIN"])
+
+
+@pytest.mark.parametrize("phase", ["before_verification", "during_verification"])
+def test_policy_change_cannot_bless_completed_atlas(completed_atlas_cache, monkeypatch, phase):
+    _, complete = completed_atlas_cache
+    from tools.core import atlas_integrity
+
+    def mutate():
+        monkeypatch.setattr(atlas_integrity, "atlas_producer_policy_identity",
+                            lambda *a: {"model": "atlas-producer-policy-v1", "status": "unavailable", "raw_sha256": "changed"})
+
+    if phase == "before_verification":
+        mutate()
+    else:
+        read = cache_manager.get_project_source_fingerprints
+
+        def changed(*args, **kwargs):
+            value = read(*args, **kwargs)
+            mutate()
+            return value
+
+        monkeypatch.setattr(cache_manager, "get_project_source_fingerprints", changed)
+    assert complete() is False
+    assert cache_manager._read_cache_record() is None

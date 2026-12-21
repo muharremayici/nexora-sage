@@ -29,12 +29,21 @@ def runtime_installation_excluded_roots(
     target_root: str | Path,
     installation_root: str | Path,
 ) -> set[Path]:
-    """Return the running installation root only when it is embedded in the target."""
+    """Exclude an embedded runtime and generated output of its SAGE host installations."""
 
     installation = Path(installation_root).resolve()
-    if installation_target_mode(target_root, installation) == EMBEDDED_TARGET_MODE:
-        return {installation}
-    return set()
+    target = Path(target_root).resolve()
+    if installation_target_mode(target, installation) != EMBEDDED_TARGET_MODE:
+        return set()
+    excluded = {installation}
+    for ancestor in installation.parents:
+        if ancestor == target:
+            break
+        output = ancestor / "output"
+        if (is_sage_installation_root(ancestor) and output.is_dir()
+                and output.resolve() == output.absolute()):
+            excluded.add(output.resolve())
+    return excluded
 
 
 def is_sage_installation_root(root: str | Path) -> bool:

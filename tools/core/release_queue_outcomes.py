@@ -435,7 +435,7 @@ def run_review_queue(root: Path, steps: dict, selected: list[str], manual_policy
                      queue_id: str | None = None, max_steps: int | None = None) -> dict:
     from tools.core.config import CODE_MAPS_DIR
     from tools.core.distribution_test_execution import build_execution_identity
-    from tools.core.release_candidate_preflight import SourceReadinessQueue, SourceQueueRefusal
+    from tools.core.release_candidate_preflight import SourceReadinessQueue, SourceQueueRefusal, write_preparation_receipt
     from tools.core.source_state_identity import source_state_identity
 
     if root.resolve() != CODE_MAPS_DIR.resolve() or (max_steps is not None and (type(max_steps) is not int or max_steps < 1)):
@@ -494,11 +494,10 @@ def run_review_queue(root: Path, steps: dict, selected: list[str], manual_policy
                        "source_end": source_end, "observations": observations, "error_type": error,
                        "previously_completed": previous, "executed_this_attempt": len(observations) - previous,
                        "actual_test_cases": 0, "canonical_test_step_reuse": False, "publication_authority": False}
-            with queue.receipt_path.open("x", encoding="utf-8") as out:
-                json.dump(receipt, out, ensure_ascii=False, indent=2);out.write("\n");out.flush();os.fsync(out.fileno())
-            queue.finish(state, time.monotonic() - started)
+            write_preparation_receipt(queue.receipt_path, receipt)
+            receipt_sha = queue.finish(state, time.monotonic() - started)
             result = {"status": status, "queue_id": queue.id, "queue_state": state,
-                      "receipt": str(queue.receipt_path), "receipt_sha256": hashlib.sha256(queue.receipt_path.read_bytes()).hexdigest(),
+                      "receipt": str(queue.receipt_path), "receipt_sha256": receipt_sha,
                       "previously_completed": previous, "executed_this_attempt": len(observations) - previous,
                       "actual_test_cases": 0, "authority": QUEUE_AUTHORITY,
                       "canonical_test_step_reuse": False, "publication_authority": False}

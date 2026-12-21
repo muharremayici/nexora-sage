@@ -1,11 +1,16 @@
 from __future__ import annotations
+from tools.core.bounded_json_io import (
+    BoundedJSONObjectRead, load_json_object_bounded_with_identity, load_unmanaged_json_strict,
+)
 
 import json
 import hashlib
 import sqlite3
 import threading
+import sys
 from collections.abc import Callable
-from contextlib import closing
+from contextlib import closing, contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from tools.core.json_syntax import DuplicateJSONKeyError, loads_json_strict
@@ -25,6 +30,50 @@ _JSON_CONTENT_CACHE_LOCK = threading.RLock()
 def _content_snapshot(path: Path) -> tuple[bytes, str]:
     content = Path(native_filesystem_path(path)).read_bytes()
     return content, hashlib.sha256(content).hexdigest()
+
+
+@dataclass(frozen=True)
+class JSONTextCapture:
+    """One ordinary input's projections; digest binds bytes, not later data edits."""
+    text: str
+    data: Any
+    content_sha256: str | None
+    byte_count: int
+    parse_status: str
+
+
+def capture_unmanaged_json_text(
+    path: str | Path, default: Any = None, *, required_text: bool = False,
+) -> JSONTextCapture:
+    """Acquire ordinary policy bytes once without a proxy or shared value cache.
+
+    Text retains read_text's replacement decoding and universal newlines. JSON
+    uses strict UTF-8 and the existing parser/default behavior. Missing optional
+    input has no content identity; other acquisition errors remain visible.
+    This is not a cross-file snapshot, storage-origin or adversarial-FS proof.
+    """
+    if type(required_text) is not bool:
+        raise ValueError("json_text_required_flag_invalid")
+    source = Path(path)
+    if is_raw_artifact_path(source) or is_raw_artifact_path(source.resolve()):
+        raise ValueError("json_text_managed_raw_artifact_refused")
+    try:
+        content, digest = _content_snapshot(source)
+    except FileNotFoundError:
+        if required_text:
+            raise
+        return JSONTextCapture("", default, None, 0, "missing")
+    text = content.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+    try:
+        strict_text = content.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+        data = loads_json_strict(strict_text)
+    except (UnicodeError, ValueError, RecursionError):
+        return JSONTextCapture(text, default, digest, len(content), "invalid")
+    return JSONTextCapture(text, data, digest, len(content), "parsed")
+
+
+
+
 
 
 def _is_managed_raw_artifact(path: Path) -> bool:
@@ -78,7 +127,7 @@ def load_json_strict(path: str | Path, bypass_proxy: bool = False) -> Any:
     if not bypass_proxy and _is_managed_raw_artifact(path):
         from tools.core.artifact_store import STORE
         return STORE.load_raw(path.stem)
-    return loads_json_strict(Path(native_filesystem_path(path)).read_text(encoding="utf-8"))
+    return load_unmanaged_json_strict(path)
 
 
 def load_json_object_strict(path: str | Path, *, label: str = "JSON contract", bypass_proxy: bool = False) -> dict[str, Any]:
@@ -153,6 +202,30 @@ def _raw_state_connection(json_path: Path) -> sqlite3.Connection | None:
         uri=True,
         timeout=float(sqlite_read_timeout_seconds()),
     )
+
+
+@contextmanager
+def raw_artifact_primary_presence_snapshot(path: str | Path):
+    """Observe presence only while owning one fresh native read-only snapshot.
+
+    A missing/unreadable DB or table is not absence. No payload/parts, fallback,
+    initialization or ambient write connection is used. This bounds delivered
+    result metadata, not SQLite internal work or global latestness.
+    """
+    json_path = Path(path)
+    if not is_raw_artifact_path(json_path):
+        raise ValueError("raw_presence_scope_invalid")
+    connection = _raw_state_connection(json_path)
+    if connection is None:
+        raise FileNotFoundError("raw_presence_database_unavailable")
+    with closing(connection) as conn:
+        conn.execute("BEGIN")
+        with closing(conn.execute(
+            "SELECT 1 FROM state_payloads WHERE name = ? LIMIT 1;",
+            (json_path.stem,),
+        )) as cursor:
+            present = cursor.fetchone() is not None
+        yield present
 
 
 def _raw_state_payload_row(json_path: Path) -> tuple[str, str | None] | None:

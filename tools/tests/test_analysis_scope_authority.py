@@ -607,23 +607,45 @@ def test_audit_lineage_binds_the_exact_shared_scope_artifact() -> None:
 
 
 def test_only_orchestrator_produces_runtime_scope_authority() -> None:
-    tools_root = Path(__file__).resolve().parents[1]
-    callers: list[str] = []
-    for path in tools_root.rglob("*.py"):
-        if "tests" in path.parts or path.name == "analysis_scope_authority.py":
-            continue
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    root = Path(__file__).resolve().parents[2]
+    lineage = json.loads((root / "config/analysis_snapshot_lineage_contract.json").read_text(encoding="utf-8"))
+    owner = lineage["artifacts"]["analysis_scope_authority"]["producer"]
+    artifacts = json.loads((root / "config/artifact_registry.json").read_text(encoding="utf-8"))["artifacts"]
+    artifact = next(row for row in artifacts if row["id"] == "analysis_scope_authority")
+    artifact_name = Path(artifact["path"]).name
+    owner_path = owner.replace(".", "/") + ".py"
+
+    def publications(tree, path):
+        found = []
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call):
                 continue
-            function = node.func
-            name = function.id if isinstance(function, ast.Name) else (
-                function.attr if isinstance(function, ast.Attribute) else ""
-            )
-            if name == "runtime_scope_authority":
-                callers.append(path.relative_to(tools_root.parent).as_posix())
+            name = node.func.id if isinstance(node.func, ast.Name) else (
+                node.func.attr if isinstance(node.func, ast.Attribute) else "")
+            if name == "save_json_atomic" and node.args and any(
+                    isinstance(part, ast.Constant) and part.value in {artifact_name, "analysis_scope_authority"}
+                    for part in ast.walk(node.args[0])):
+                found.append((path, "payload", None))
+            if name == "write_current_atlas_lineage":
+                values = {k.arg: k.value.value for k in node.keywords if isinstance(k.value, ast.Constant)}
+                if values.get("artifact_id") == "analysis_scope_authority":
+                    found.append((path, "lineage", values.get("producer")))
+        return found
 
-    assert callers == ["tools/orchestrators/orchestrator.py"]
+    def accepts(rows):
+        return len(rows) == 2 and set(rows) == {(owner_path, "payload", None), (owner_path, "lineage", owner)}
+
+    writers = []
+    for path in (root / "tools").rglob("*.py"):
+        if "tests" not in path.relative_to(root).parts:
+            writers.extend(publications(ast.parse(path.read_text(encoding="utf-8")),
+                                        path.relative_to(root).as_posix()))
+    assert accepts(writers)
+    # A shared bounded computation does not publish the canonical artifact.
+    assert publications(ast.parse("runtime_scope_authority()"), "consumer.py") == []
+    forged = publications(ast.parse('save_json_atomic(RAW_DIR / "analysis_scope_authority.json", {})'), "consumer.py")
+    assert forged and not accepts(writers + forged)
+    assert not accepts([(owner_path, "payload", None), (owner_path, "lineage", "other.producer")])
 
 
 def test_orchestrator_main_does_not_shadow_global_scope_writer() -> None:

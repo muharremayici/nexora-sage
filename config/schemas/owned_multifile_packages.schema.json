@@ -1,0 +1,116 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "schema",
+    "default_enabled",
+    "production_enabled",
+    "semantic_lineage",
+    "pins",
+    "inventory_sha256",
+    "max_files",
+    "max_bytes",
+    "max_file_bytes",
+    "required_program_paths",
+    "claim_boundary",
+    "max_requirements",
+    "required_resolutions"
+  ],
+  "properties": {
+    "version": {
+      "type": "string",
+      "const": "v3-private-multifile-declaration-packages"
+    },
+    "schema": {
+      "type": "string",
+      "const": "config/schemas/owned_multifile_packages.schema.json"
+    },
+    "default_enabled": {
+      "type": "boolean",
+      "const": false
+    },
+    "production_enabled": {
+      "type": "boolean",
+      "const": false
+    },
+    "semantic_lineage": {
+      "type": "boolean",
+      "const": false
+    },
+    "pins": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sample-main",
+        "sample-value"
+      ],
+      "properties": {
+        "sample-main": {
+          "type": "string",
+          "const": "1.0.0"
+        },
+        "sample-value": {
+          "type": "string",
+          "const": "1.0.0"
+        }
+      }
+    },
+    "inventory_sha256": {
+      "type": "string",
+      "const": "c2e079df8d7a39ddb3de6828d90c51a8ef4ee91263c694c7cb7923bb56614a28"
+    },
+    "max_files": {
+      "type": "integer",
+      "const": 8
+    },
+    "max_bytes": {
+      "type": "integer",
+      "const": 550
+    },
+    "max_file_bytes": {
+      "type": "integer",
+      "const": 146
+    },
+    "required_program_paths": {
+      "type": "array",
+      "const": [
+        "node_modules/sample-main/index.d.ts",
+        "node_modules/sample-main/globals.d.cts",
+        "node_modules/sample-main/value.d.ts",
+        "node_modules/sample-value/index.d.ts"
+      ]
+    },
+    "claim_boundary": {
+      "type": "string",
+      "const": "Disabled authored synthetic multi-file namespace only. Held, read, required and unresolved members remain distinct; no real project, signature, runtime, production, semantic, cache or release admission."
+    },
+    "max_requirements": {
+      "type": "integer",
+      "const": 64
+    },
+    "required_resolutions": {
+      "type": "array",
+      "const": [
+        {
+          "source": "tests/query.ts",
+          "module": "sample-main",
+          "target": "node_modules/sample-main/index.d.ts",
+          "mode": "import"
+        },
+        {
+          "source": "node_modules/sample-main/index.d.ts",
+          "module": "./globals.cjs",
+          "target": "node_modules/sample-main/globals.d.cts",
+          "mode": "import"
+        },
+        {
+          "source": "node_modules/sample-main/value.d.ts",
+          "module": "sample-value",
+          "target": "node_modules/sample-value/index.d.ts",
+          "mode": "import"
+        }
+      ]
+    }
+  }
+}

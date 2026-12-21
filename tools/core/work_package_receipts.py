@@ -7,6 +7,7 @@ import json
 import sqlite3
 import sys
 import time
+from copy import deepcopy
 from contextlib import closing
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -20,7 +21,11 @@ from tools.core.json_io import (
     raw_artifact_primary_content_fingerprint,
 )
 from tools.core.work_package_state import active_work_package, inherited_dirty_file_identity, _inherited_dirty_source_path
-from tools.core.work_package_state import _build_scope_amendment_snapshot
+from tools.core.work_package_state import (
+    _build_scope_amendment_snapshot,
+    work_package_evidence_applicability,
+    project_work_package_operation_plan,
+)
 from tools.core.source_layer_classifier import classify_source_layer
 
 
@@ -355,7 +360,7 @@ def propose_work_package_evidence(*, db_path: Path | None = None) -> dict[str, A
     }
     return {
         "meta": {"kind": "work_package_evidence_proposal", "version": "v1"},
-        "package": {"id": package.get("id"), "status": package.get("status"), "identity": package_fp, "source_identity": source_fp},
+        "package": {"id": package.get("id"), "status": package.get("status"), "identity": package_fp, "source_identity": source_fp, "affected_contracts": deepcopy(package.get("affected_contracts", [])), "state_identity": fingerprint(package)},
         "authority": {
             "mode": receipt_contract.get("authority"),
             "closure_mutation_allowed": bool(receipt_contract.get("closure_mutation_allowed")),
@@ -363,6 +368,7 @@ def propose_work_package_evidence(*, db_path: Path | None = None) -> dict[str, A
         },
         "summary": {"matching_receipts": len(rows), "evidence_groups": len(proposals), "complete_receipt_groups": sum(1 for row in proposals.values() if row.get("readiness") == "receipt_group_complete_review_required"), "stale_or_mismatched_receipts": stale_or_mismatched_receipts},
         "mutation_preflight": mutation_preflight,
+        "operation_plan": project_work_package_operation_plan(package, receipt_contract, observed_operations, mutation_preflight),
         "proposals": proposals,
     }
 
@@ -545,51 +551,10 @@ def build_work_package_closeout_proposal(
     )
     closure_records = package.get("closure", {}).get("evidence", {})
     closure_records = closure_records if isinstance(closure_records, dict) else {}
-    release_scope = package.get("release_scope") if isinstance(package.get("release_scope"), dict) else {}
-    release_mode = str(release_scope.get("mode") or "")
-    applicability_profiles = (
-        closeout_policy.get("evidence_applicability_by_release_mode")
-        if isinstance(closeout_policy.get("evidence_applicability_by_release_mode"), dict)
-        else {}
-    )
-    applicability_profile = applicability_profiles.get(release_mode)
-    applicability_errors: list[str] = []
-    applicability_profile_known = isinstance(applicability_profile, dict)
-    if not applicability_profile_known:
-        applicability_profile = {}
-        applicability_errors.append(f"unknown_release_mode:{release_mode or '<missing>'}")
-    all_machine_groups = {
-        str(item) for item in receipt_contract.get("evidence_requirements", {}) if str(item)
-    }
-    required_machine_groups = sorted(
-        str(item)
-        for item in applicability_profile.get("required_evidence_groups", [])
-        if str(item)
-    )
-    not_applicable_reasons = (
-        applicability_profile.get("not_applicable_evidence_groups")
-        if isinstance(applicability_profile.get("not_applicable_evidence_groups"), dict)
-        else {}
-    )
-    not_applicable_groups = {
-        str(evidence_id): str(reason)
-        for evidence_id, reason in not_applicable_reasons.items()
-        if str(evidence_id) and str(reason)
-    }
-    if applicability_profile_known and set(required_machine_groups) & set(not_applicable_groups):
-        applicability_errors.append("evidence_group_is_both_required_and_not_applicable")
-    if applicability_profile_known and set(required_machine_groups) | set(not_applicable_groups) != all_machine_groups:
-        applicability_errors.append("release_mode_does_not_classify_every_machine_group")
-    expected_not_applicable = str(
-        closeout_policy.get("explicit_not_applicable_closure_status") or ""
-    )
-    for evidence_id in sorted(not_applicable_groups):
-        record = closure_records.get(evidence_id)
-        status = str(record.get("status") or "") if isinstance(record, dict) else ""
-        if not expected_not_applicable or status != expected_not_applicable:
-            applicability_errors.append(
-                f"explicit_not_applicable_closure_status_missing:{evidence_id}"
-            )
+    applicability = work_package_evidence_applicability(package, receipt_contract)
+    applicability_errors = applicability["errors"]
+    required_machine_groups = applicability["required_machine_groups"]
+    all_machine_groups = {str(item) for item in receipt_contract.get("evidence_requirements", {}) if str(item)}
     incomplete_groups = sorted(
         evidence_id
         for evidence_id in required_machine_groups
@@ -652,7 +617,7 @@ def build_work_package_closeout_proposal(
         },
         "machine_evidence": {
             "required_groups": required_machine_groups,
-            "not_applicable_groups": not_applicable_groups,
+            "not_applicable_groups": applicability["not_applicable_machine_groups"],
             "missing_groups": missing_groups,
             "incomplete_groups": incomplete_groups,
             "stale_or_mismatched_receipts": stale_receipts,
@@ -662,13 +627,7 @@ def build_work_package_closeout_proposal(
                 if isinstance(row, dict) and row.get("readiness") == "receipt_group_complete_review_required"
             },
         },
-        "applicability": {
-            "release_mode": release_mode or None,
-            "status": "VALID" if not applicability_errors else "BLOCKED",
-            "errors": sorted(set(applicability_errors)),
-            "required_machine_groups": required_machine_groups,
-            "not_applicable_machine_groups": not_applicable_groups,
-        },
+        "applicability": applicability,
         "mutation_preflight": preflight,
         "closure_validation": closure_validation,
         "human_authority": {

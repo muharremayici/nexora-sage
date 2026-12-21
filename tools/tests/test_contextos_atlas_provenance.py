@@ -161,3 +161,40 @@ def test_mcp_legacy_upstream_fallback_forwards_selected_root(tmp_path, monkeypat
     assert 'error' not in result, result
     assert result['target_file_context']['repo_relative_path'] == 'apps/current/src/App.tsx'
     assert reads == [raw]
+
+
+@pytest.mark.parametrize(("source", "expected"), [
+    pytest.param('def generate_atlas(stale_projects=None, dry_run=False, surgical_files=None):\n    pass\n\n# Atlas surgical file scope\n# Surgically updating atlas\n', {'signature_compatible': True, 'scope_marker_present': True, 'update_marker_present': True}, id='legacy'),
+    pytest.param("def generate_atlas(stale_projects=None, dry_run=False, surgical_files=None, *, atlas_parent_handoff=None, project_observation=None, observation_run_id=''):\n    pass\n\n# Atlas surgical file scope\n# Surgically updating atlas\n", {'signature_compatible': True, 'scope_marker_present': True, 'update_marker_present': True}, id='optional_keywords'),
+    pytest.param('def generate_atlas(\n stale_projects: object = None,\n dry_run: bool = False,\n surgical_files: object = None,\n) -> object:\n pass\n\n# Atlas surgical file scope\n# Surgically updating atlas\n', {'signature_compatible': True, 'scope_marker_present': True, 'update_marker_present': True}, id='formatted'),
+    pytest.param('def generate_atlas(stale_projects=None, dry_run=False, surgical_files=None, extension=None, *, option=None):\n pass\n\n# Atlas surgical file scope\n# Surgically updating atlas\n', {'signature_compatible': True, 'scope_marker_present': True, 'update_marker_present': True}, id='optional_positional'),
+    pytest.param('value = 1\n\n# Atlas surgical file scope\n# Surgically updating atlas\n', {'signature_compatible': False, 'scope_marker_present': True, 'update_marker_present': True}, id='missing'),
+    pytest.param('# def generate_atlas(stale_projects=None, dry_run=False, surgical_files=None):\n#     pass\n# \n# Atlas surgical file scope\n# Surgically updating atlas\n', {'signature_compatible': False, 'scope_marker_present': True, 'update_marker_present': True}, id='comment'),
+    pytest.param('def outer():\n def generate_atlas(stale_projects=None, dry_run=False, surgical_files=None):\n     pass\n \n# Atlas surgical file scope\n# Surgically updating atlas\n', {'signature_compatible': False, 'scope_marker_present': True, 'update_marker_present': True}, id='nested'),
+    pytest.param('def generate_atlas(:\n\n# Atlas surgical file scope\n# Surgically updating atlas\n', {'signature_compatible': False, 'scope_marker_present': True, 'update_marker_present': True}, id='malformed'),
+    pytest.param('def generate_atlas(stale_projects=None, dry_run=False, files=None):\n    pass\n\n# Atlas surgical file scope\n# Surgically updating atlas\n', {'signature_compatible': False, 'scope_marker_present': True, 'update_marker_present': True}, id='renamed'),
+    pytest.param('def generate_atlas(stale_projects, dry_run, surgical_files):\n pass\n\n# Atlas surgical file scope\n# Surgically updating atlas\n', {'signature_compatible': False, 'scope_marker_present': True, 'update_marker_present': True}, id='required_surgical'),
+    pytest.param('def generate_atlas(stale_projects=(), dry_run=False, surgical_files=None):\n    pass\n\n# Atlas surgical file scope\n# Surgically updating atlas\n', {'signature_compatible': False, 'scope_marker_present': True, 'update_marker_present': True}, id='stale_default'),
+    pytest.param('def generate_atlas(stale_projects=None, dry_run=0, surgical_files=None):\n    pass\n\n# Atlas surgical file scope\n# Surgically updating atlas\n', {'signature_compatible': False, 'scope_marker_present': True, 'update_marker_present': True}, id='false_lookalike'),
+    pytest.param('def generate_atlas(stale_projects=None, dry_run=False, surgical_files=None, /):\n pass\n\n# Atlas surgical file scope\n# Surgically updating atlas\n', {'signature_compatible': False, 'scope_marker_present': True, 'update_marker_present': True}, id='positional_only'),
+    pytest.param('def generate_atlas(stale_projects=None, dry_run=False, surgical_files=None, *, required):\n pass\n\n# Atlas surgical file scope\n# Surgically updating atlas\n', {'signature_compatible': False, 'scope_marker_present': True, 'update_marker_present': True}, id='required_keyword'),
+    pytest.param('def generate_atlas(stale_projects=None, dry_run=False, surgical_files=None):\n    pass\ndef generate_atlas(stale_projects=None, dry_run=False, surgical_files=None):\n    pass\n\n# Atlas surgical file scope\n# Surgically updating atlas\n', {'signature_compatible': False, 'scope_marker_present': True, 'update_marker_present': True}, id='duplicate'),
+    pytest.param('async def generate_atlas(stale_projects=None, dry_run=False, surgical_files=None):\n    pass\n\n# Atlas surgical file scope\n# Surgically updating atlas\n', {'signature_compatible': False, 'scope_marker_present': True, 'update_marker_present': True}, id='async'),
+    pytest.param('@wrapper\ndef generate_atlas(stale_projects=None, dry_run=False, surgical_files=None):\n    pass\n\n# Atlas surgical file scope\n# Surgically updating atlas\n', {'signature_compatible': False, 'scope_marker_present': True, 'update_marker_present': True}, id='decorated'),
+    pytest.param('def generate_atlas(stale_projects=None, dry_run=False, surgical_files=None):\n    pass\n\n# Surgically updating atlas\n', {'signature_compatible': True, 'scope_marker_present': False, 'update_marker_present': True}, id='missing_scope_marker'),
+    pytest.param('def generate_atlas(stale_projects=None, dry_run=False, surgical_files=None):\n    pass\n\n# Atlas surgical file scope\n', {'signature_compatible': True, 'scope_marker_present': True, 'update_marker_present': False}, id='missing_update_marker'),
+])
+def test_contextos_atlas_surgical_entry_contract(source, expected):
+    from tools.validate_contextos_contracts import _atlas_surgical_scope_contract
+
+    observed = _atlas_surgical_scope_contract(source)
+    assert observed == expected
+    assert all(observed.values()) is all(expected.values())
+
+
+def test_current_atlas_entry_satisfies_contextos_contract():
+    from tools.validate_contextos_contracts import _atlas_surgical_scope_contract
+
+    source = Path(__file__).resolve().parents[1] / "engines" / "generate_atlas.py"
+    observed = _atlas_surgical_scope_contract(source.read_text(encoding="utf-8"))
+    assert observed and all(observed.values()), observed

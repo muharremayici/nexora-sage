@@ -10,8 +10,7 @@ from unittest.mock import patch
 from tools.core.source_evidence import atlas_file_paths, read_atlas_bound_source
 from tools.core.doctrine_contract import require_doctrine_mapping
 from tools.doctrine_compiler import _validate_exclusive_contract_owners
-from tools.validate_engine_data_access import validate_engine_data_access
-from tools.validate_engine_data_access import POLICY_PATH
+from tools.validate_engine_data_access import POLICY_PATH, build_validation, validate_engine_data_access
 
 
 class SourceEvidenceTests(unittest.TestCase):
@@ -95,7 +94,7 @@ class SourceEvidenceTests(unittest.TestCase):
             )
 
     def test_repository_traversal_is_declared(self):
-        result = validate_engine_data_access()
+        result = build_validation()
         self.assertEqual(result["summary"]["status"], "PASS")
         self.assertEqual(result["summary"]["undeclared"], 0)
 

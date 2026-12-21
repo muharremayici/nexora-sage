@@ -1,0 +1,311 @@
+{
+  "type": "object",
+  "required": [
+    "version",
+    "profile",
+    "context_ref",
+    "records",
+    "production_enabled",
+    "semantic_lineage",
+    "native_project_equivalent",
+    "loaded_code_attested"
+  ],
+  "properties": {
+    "version": {
+      "const": "v1-private-property-signatures"
+    },
+    "profile": {
+      "const": "synthetic_owned_property_signature_inventory"
+    },
+    "context_ref": {
+      "type": "object",
+      "required": [
+        "atlas_snapshot_id",
+        "invocation_id",
+        "image_sha256",
+        "envelope_sha256",
+        "program_receipt_sha256",
+        "policy_sha256"
+      ],
+      "properties": {
+        "atlas_snapshot_id": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "invocation_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "image_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "envelope_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "program_receipt_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "policy_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        }
+      },
+      "additionalProperties": false
+    },
+    "records": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 8,
+      "items": {
+        "type": "object",
+        "required": [
+          "query",
+          "status",
+          "signature_count",
+          "declarations",
+          "blockers"
+        ],
+        "properties": {
+          "query": {
+            "$ref": "#/$defs/query"
+          },
+          "status": {
+            "enum": [
+              "available",
+              "withheld"
+            ]
+          },
+          "signature_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "declarations": {
+            "type": "array",
+            "maxItems": 12,
+            "items": {
+              "$ref": "#/$defs/span"
+            }
+          },
+          "blockers": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "additionalProperties": false,
+        "if": {
+          "type": "object",
+          "properties": {
+            "status": {
+              "const": "available"
+            }
+          }
+        },
+        "then": {
+          "type": "object",
+          "properties": {
+            "signature_count": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "declarations": {
+              "type": "array",
+              "minItems": 1
+            },
+            "blockers": {
+              "type": "array",
+              "maxItems": 0
+            }
+          }
+        },
+        "else": {
+          "type": "object",
+          "properties": {
+            "declarations": {
+              "type": "array",
+              "maxItems": 0
+            },
+            "blockers": {
+              "type": "array",
+              "minItems": 1
+            }
+          }
+        }
+      }
+    },
+    "production_enabled": {
+      "const": false
+    },
+    "semantic_lineage": {
+      "const": false
+    },
+    "native_project_equivalent": {
+      "const": false
+    },
+    "loaded_code_attested": {
+      "const": false
+    }
+  },
+  "additionalProperties": false,
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Private synthetic property signature declarations",
+  "$defs": {
+    "span": {
+      "type": "object",
+      "required": [
+        "input_ref",
+        "start_utf16",
+        "end_utf16",
+        "line",
+        "column",
+        "end_line",
+        "end_column"
+      ],
+      "properties": {
+        "input_ref": {
+          "type": "object",
+          "required": [
+            "file",
+            "source_sha256",
+            "host_sha256"
+          ],
+          "properties": {
+            "file": {
+              "type": "string",
+              "minLength": 1
+            },
+            "source_sha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "host_sha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            }
+          },
+          "additionalProperties": false
+        },
+        "start_utf16": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "end_utf16": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "line": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "column": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "end_line": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "end_column": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "query": {
+      "type": "object",
+      "required": [
+        "file",
+        "source_sha256",
+        "host_sha256",
+        "start_utf16",
+        "end_utf16",
+        "member",
+        "form"
+      ],
+      "properties": {
+        "file": {
+          "type": "string",
+          "pattern": "^(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\\.ts$"
+        },
+        "source_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "host_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "start_utf16": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "end_utf16": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "member": {
+          "type": "string",
+          "pattern": "^[A-Za-z_$][A-Za-z0-9_$]{0,127}$"
+        },
+        "form": {
+          "enum": [
+            "expression_property_access",
+            "qualified_type_query"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "policy": {
+      "type": "object",
+      "required": [
+        "version",
+        "schema",
+        "default_enabled",
+        "production_enabled",
+        "lineage_enabled",
+        "profile",
+        "max_queries",
+        "max_declarations"
+      ],
+      "properties": {
+        "version": {
+          "const": "v1-private-property-signatures"
+        },
+        "schema": {
+          "const": "config/schemas/private_signature_declarations.schema.json"
+        },
+        "default_enabled": {
+          "const": false
+        },
+        "production_enabled": {
+          "const": false
+        },
+        "lineage_enabled": {
+          "const": false
+        },
+        "profile": {
+          "const": "synthetic_owned_property_signature_inventory"
+        },
+        "max_queries": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 8
+        },
+        "max_declarations": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 12
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

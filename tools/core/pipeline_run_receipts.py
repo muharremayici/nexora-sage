@@ -122,7 +122,7 @@ def _database_path(db_path: Path | None = None) -> Path:
     return Path(db_path) if db_path is not None else RAW_DIR / "codemaps.db"
 
 
-def _query_events(*, run_id: str = "", db_path: Path | None = None) -> list[dict[str, Any]]:
+def _query_events(*, run_id: str = "", db_path: Path | None = None, scope_only: bool = False) -> list[dict[str, Any]]:
     database = _database_path(db_path)
     if not Path(native_filesystem_path(database)).is_file():
         return []
@@ -140,12 +140,15 @@ def _query_events(*, run_id: str = "", db_path: Path | None = None) -> list[dict
             if row is None:
                 return []
             selected_run_id = str(row["trace_id"])
+        # Scope admission needs the early pair even after >500 heartbeats.
+        clause = """AND instr(details_json, '"external_scope_stage"') > 0""" if scope_only else ""
+        ordering, limit = ("ASC", 3) if scope_only else ("DESC", 500)
         rows = conn.execute(
-            """
+            f"""
             SELECT * FROM (
                 SELECT * FROM governance_trace_events
-                WHERE event_type = 'pipeline_invocation' AND trace_id = ?
-                ORDER BY event_id DESC LIMIT 500
+                WHERE event_type = 'pipeline_invocation' AND trace_id = ? {clause}
+                ORDER BY event_id {ordering} LIMIT {limit}
             ) ORDER BY event_id ASC;
             """,
             (selected_run_id,),
@@ -188,6 +191,8 @@ def pipeline_run_status(
     details = latest.get("details") if isinstance(latest.get("details"), dict) else {}
     first_details = events[0].get("details") if isinstance(events[0].get("details"), dict) else {}
     run = str(latest.get("trace_id") or run_id)
+    from tools.core.external_execution_scope import project_scope_events
+    external_scope = project_scope_events(_query_events(run_id=run, db_path=db_path, scope_only=True))
     terminal_status = str(details.get("terminal_status") or "")
     pid = int(first_details.get("pid") or details.get("pid") or 0)
     heartbeat_seconds = max(1, int(first_details.get("heartbeat_seconds") or 15))
@@ -355,6 +360,7 @@ def pipeline_run_status(
         "blocking_run": blocking_run or None,
         "steps": step_states,
         "execution_claim_plan": execution_claim_plan or None,
+        "external_generation_scope": external_scope,
         "evidence_identities": evidence_identities[:50],
         "event_count": len(events),
         "retry_guidance": retry_guidance,

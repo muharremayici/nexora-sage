@@ -1,0 +1,60 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Private native Atlas review context descriptor",
+  "type": "object",
+  "required": [
+    "version",
+    "scope",
+    "atlas_backend",
+    "commit_representation",
+    "native_pair",
+    "budget_source",
+    "authority",
+    "mcp_enabled",
+    "retry",
+    "database_writes"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "version": {
+      "type": "string",
+      "const": "v1"
+    },
+    "scope": {
+      "type": "string",
+      "const": "captured_external_generation_unredirected"
+    },
+    "atlas_backend": {
+      "type": "string",
+      "const": "sqlite_primary_only"
+    },
+    "commit_representation": {
+      "type": "string",
+      "const": "same_snapshot_inline_primary"
+    },
+    "native_pair": {
+      "type": "string",
+      "const": "registered_json_primary_absent_only"
+    },
+    "budget_source": {
+      "type": "string",
+      "const": "explicit_caller_byte_limits"
+    },
+    "authority": {
+      "type": "string",
+      "const": "recorded_source_association_only"
+    },
+    "mcp_enabled": {
+      "type": "boolean",
+      "const": false
+    },
+    "retry": {
+      "type": "boolean",
+      "const": false
+    },
+    "database_writes": {
+      "type": "boolean",
+      "const": false
+    }
+  }
+}

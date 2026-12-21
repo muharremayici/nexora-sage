@@ -55,13 +55,63 @@
         "profiler_evidence_files": {
           "type": "integer"
         },
-        "ts_diagnostics_total": {
-          "type": "integer"
+        "ts_diagnostics_total": {},
+        "ts_diagnostics_projects_with_errors": {},
+        "ts_diagnostics_knownness": {
+          "const": "unavailable"
         },
-        "ts_diagnostics_projects_with_errors": {
-          "type": "integer"
+        "ts_output_status": {
+          "const": "UNAVAILABLE"
         }
-      }
+      },
+      "oneOf": [
+        {
+          "required": [
+            "ts_diagnostics_knownness",
+            "ts_output_status",
+            "ts_diagnostics_total",
+            "ts_diagnostics_projects_with_errors"
+          ],
+          "properties": {
+            "ts_diagnostics_total": {
+              "type": "null"
+            },
+            "ts_diagnostics_projects_with_errors": {
+              "type": "null"
+            },
+            "ts_diagnostics_knownness": {
+              "const": "unavailable"
+            },
+            "ts_output_status": {
+              "const": "UNAVAILABLE"
+            }
+          }
+        },
+        {
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "ts_diagnostics_knownness"
+                ]
+              },
+              {
+                "required": [
+                  "ts_output_status"
+                ]
+              }
+            ]
+          },
+          "properties": {
+            "ts_diagnostics_total": {
+              "type": "integer"
+            },
+            "ts_diagnostics_projects_with_errors": {
+              "type": "integer"
+            }
+          }
+        }
+      ]
     },
     "evidence_imports": {
       "type": "object"

@@ -1,0 +1,129 @@
+{
+  "type": "object",
+  "required": [
+    "version",
+    "context_profile",
+    "enabled",
+    "family",
+    "formats",
+    "request_limits",
+    "capture_limits",
+    "presentation",
+    "freshness",
+    "authority",
+    "retry",
+    "target_execution",
+    "source_reads"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "version": {
+      "type": "string",
+      "const": "v1"
+    },
+    "context_profile": {
+      "type": "string",
+      "const": "mcp_v1"
+    },
+    "enabled": {
+      "type": "boolean"
+    },
+    "family": {
+      "type": "string",
+      "const": "eslint"
+    },
+    "formats": {
+      "type": "array",
+      "const": [
+        "brief",
+        "json"
+      ]
+    },
+    "request_limits": {
+      "type": "object",
+      "required": [
+        "target_root_characters",
+        "project_characters"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "target_root_characters": {
+          "type": "integer",
+          "const": 4096
+        },
+        "project_characters": {
+          "type": "integer",
+          "const": 128
+        }
+      }
+    },
+    "capture_limits": {
+      "type": "object",
+      "required": [
+        "document_bytes_ref",
+        "total_bytes_ref",
+        "atlas_bytes_ref",
+        "maximum_parts"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "document_bytes_ref": {
+          "type": "string",
+          "const": "limits.manifest_bytes"
+        },
+        "total_bytes_ref": {
+          "type": "string",
+          "const": "limits.total_bytes"
+        },
+        "atlas_bytes_ref": {
+          "type": "string",
+          "const": "limits.total_bytes"
+        },
+        "maximum_parts": {
+          "type": "integer",
+          "const": 16
+        }
+      }
+    },
+    "presentation": {
+      "type": "object",
+      "required": [
+        "inner_brief_characters",
+        "final_characters_ref"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "inner_brief_characters": {
+          "type": "integer",
+          "const": 4000
+        },
+        "final_characters_ref": {
+          "type": "string",
+          "const": "brief.limits.output_characters"
+        }
+      }
+    },
+    "freshness": {
+      "type": "string",
+      "const": "captured_current_at_request_start"
+    },
+    "authority": {
+      "type": "string",
+      "const": "recorded_declared_source_association_only"
+    },
+    "retry": {
+      "type": "boolean",
+      "const": false
+    },
+    "target_execution": {
+      "type": "boolean",
+      "const": false
+    },
+    "source_reads": {
+      "type": "boolean",
+      "const": false
+    }
+  },
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Explicit bounded native observation MCP request profile"
+}

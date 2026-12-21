@@ -45,10 +45,55 @@
         "typescript_collector_status": {
           "type": "string"
         },
-        "typescript_diagnostics_total": {
-          "type": "integer"
+        "typescript_diagnostics_total": {},
+        "typescript_diagnostics_knownness": {
+          "const": "unavailable"
+        },
+        "typescript_output_status": {
+          "const": "UNAVAILABLE"
         }
-      }
+      },
+      "oneOf": [
+        {
+          "required": [
+            "typescript_diagnostics_knownness",
+            "typescript_output_status",
+            "typescript_diagnostics_total"
+          ],
+          "properties": {
+            "typescript_diagnostics_total": {
+              "type": "null"
+            },
+            "typescript_diagnostics_knownness": {
+              "const": "unavailable"
+            },
+            "typescript_output_status": {
+              "const": "UNAVAILABLE"
+            }
+          }
+        },
+        {
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "typescript_diagnostics_knownness"
+                ]
+              },
+              {
+                "required": [
+                  "typescript_output_status"
+                ]
+              }
+            ]
+          },
+          "properties": {
+            "typescript_diagnostics_total": {
+              "type": "integer"
+            }
+          }
+        }
+      ]
     },
     "expected_artifacts": {
       "type": "object",

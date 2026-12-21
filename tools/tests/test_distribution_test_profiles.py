@@ -425,6 +425,7 @@ def _passing_shard_receipts(
 ) -> dict[str, dict]:
     # These fixtures author legacy v1 full-pytest receipts, not composed units.
     payload.get("profiles", {}).get("canonical_all", {}).pop("execution_units_contract", None)
+    payload.get("profiles", {}).get("canonical_all", {}).pop("execution_runtime_contract", None)
     partitions, _, selected_profile = (
         distribution_tests._resolve_test_partitions_from_payload(payload, profile_name)
     )

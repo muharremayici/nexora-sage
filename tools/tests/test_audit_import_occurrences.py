@@ -58,6 +58,18 @@ def normalize(data, root=None):
         atlas_source_hash=hashlib.sha256(data['content'].encode()).hexdigest(), parser_status='observed')
 
 
+def test_native_policy_digest_matches_shared_identity_capture(native):
+    from tools.core.atlas_integrity import atlas_producer_policy_identity, payload_sha256
+    from tools.core.import_occurrence_evidence import occurrence_policy
+    identity = atlas_producer_policy_identity()
+    assert identity['status'] == 'validated'
+    component_digest = payload_sha256(occurrence_policy(audit_context.audit_import_subject_contract()))
+    for name in ('panel.ts', 'panel.js', 'unicode.ts'):
+        meta = next(r for r in native[name]['entries'] if r.get('name') == '__file_meta__')
+        assert meta['moduleImportOccurrences']['policy_sha256'] == component_digest
+        assert normalize(native[name])['status'] == 'observed'
+
+
 def file_meta(data, stored):
     return {'hash': hashlib.sha256(data['content'].encode()).hexdigest(),
         'ast_contract_version': locations.AST_CONTRACT_VERSION, 'parser_evidence': {'status': 'observed'},

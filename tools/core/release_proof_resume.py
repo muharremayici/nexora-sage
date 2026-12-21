@@ -23,6 +23,7 @@ from tools.core.release_proof_steps import (
 )
 from tools.core.release_validation_dependencies import (
     build_release_validation_dependency_context,
+    dependency_policy_is_current,
 )
 
 
@@ -579,7 +580,7 @@ def completed_step_reuse_identity(
     ):
         return {field: "" for field in required_fields}
     dependency_context = context.get("semantic_dependency_context")
-    if not isinstance(dependency_context, dict) or dependency_context.get("complete") is not True:
+    if not dependency_policy_is_current(dependency_context):
         return {field: "" for field in required_fields}
     step_id = str(step.get("id") or "")
     dispositions = dependency_context.get("step_dispositions")
@@ -612,15 +613,39 @@ def completed_step_reuse_identity(
         ):
             return {field: "" for field in required_fields}
         semantic_source_sha256 = str(projection.get("source_dependency_sha256") or "")
+        dependency_policy_sha256 = dependency_context.get("semantic_dependency_contract_sha256")
+        dependency_engine_sha256 = dependency_context.get("semantic_reuse_engine_sha256")
+        policy_key = "reviewed_completed_dependency_policy_identity"
+        completed_projection = projection.get("completed_policy_identity")
+        if policy_key in dependency_context or "completed_policy_identity" in projection:
+            from tools.core.release_validation_dependencies import reviewed_completed_policy_descriptor_valid
+
+            expected_keys = {"schema", "step_id", "policy_sha256", "engine_sha256", "source_sha256",
+                             "full_contract_sha256", "full_engine_sha256", "full_source_sha256", "binding_sha256"}
+            if (
+                not reviewed_completed_policy_descriptor_valid(dependency_context.get(policy_key))
+                or not isinstance(completed_projection, dict)
+                or set(completed_projection) != expected_keys
+                or completed_projection.get("schema") != dependency_context[policy_key]["schema"]
+                or completed_projection.get("step_id") != step_id
+                or any(not valid_sha256(completed_projection.get(key))
+                       for key in expected_keys - {"schema", "step_id"})
+                or completed_projection.get("full_contract_sha256") != dependency_policy_sha256
+                or completed_projection.get("full_engine_sha256") != dependency_engine_sha256
+                or completed_projection.get("full_source_sha256") != semantic_source_sha256
+                or completed_projection.get("binding_sha256") != canonical_sha256({
+                    key: value for key, value in completed_projection.items() if key != "binding_sha256"
+                })
+            ):
+                return {field: "" for field in required_fields}
+            semantic_source_sha256 = completed_projection["source_sha256"]
+            dependency_policy_sha256 = completed_projection["policy_sha256"]
+            dependency_engine_sha256 = completed_projection["engine_sha256"]
         completed_policy_sha256 = canonical_sha256(
             {
                 "reviewed_policy_sha256": reviewed_policy,
-                "semantic_dependency_contract_sha256": dependency_context.get(
-                    "semantic_dependency_contract_sha256"
-                ),
-                "semantic_reuse_engine_sha256": dependency_context.get(
-                    "semantic_reuse_engine_sha256"
-                ),
+                "semantic_dependency_contract_sha256": dependency_policy_sha256,
+                "semantic_reuse_engine_sha256": dependency_engine_sha256,
             }
         )
     dependencies: dict[str, Any] = {}
@@ -794,6 +819,87 @@ def completed_step_evidence_sha256(
             "shared_artifact_evidence": _shared_artifact_evidence(result),
         }
     )
+
+
+_RETAINED_FIELDS = (
+    "id", "proof_domain", "execution_status", "passed", "returncode", "timed_out",
+    "attention", "completed_reuse_eligible", "completed_reuse_identity", "completed_evidence_sha256",
+)
+
+
+def is_unreached_step(row: dict[str, Any]) -> bool:
+    """Only native non-execution projections can transport an older candidate."""
+    status = row.get("execution_status")
+    if status == "NOT_EXECUTED_FAILURE_BUDGET":
+        triggers = row.get("failure_collection_trigger_step_ids")
+    elif status == "BLOCKED_BY_FAILED_DEPENDENCY":
+        triggers = row.get("blocked_by_failed_dependencies")
+    else:
+        return False
+    return (
+        row.get("superseded_by_interruption", False) is False
+        and isinstance(triggers, list) and bool(triggers)
+        and all(isinstance(item, str) and item for item in triggers)
+        and row.get("passed") is False and "returncode" in row and row["returncode"] is None
+        and row.get("timed_out") is False and row.get("attention") is False
+        and row.get("completed_reuse_eligible") is False
+        and row.get("completed_receipt_revalidation_performed") is False
+        and row.get("completed_evidence_sha256") == completed_step_evidence_sha256(row)
+    )
+
+
+def _clean_unreached_candidate(candidate: Any, row: dict[str, Any], policy: dict[str, Any]) -> bool:
+    # Storage screen only. The execution owner still has to compute the new identity.
+    return (
+        isinstance(candidate, dict) and set(candidate) == set(_RETAINED_FIELDS)
+        and candidate["id"] == row["id"] and candidate["proof_domain"] == row.get("proof_domain")
+        and isinstance(candidate["proof_domain"], str) and bool(candidate["proof_domain"])
+        and candidate["proof_domain"] not in policy["always_fresh_domains"]
+        and candidate["execution_status"] in policy["completed_run_reuse"]["allowed_prior_execution_statuses"]
+        and candidate["passed"] is True and type(candidate["returncode"]) is int
+        and candidate["returncode"] == 0 and candidate["timed_out"] is False
+        and candidate["attention"] is False and candidate["completed_reuse_eligible"] is True
+        and reuse_identity_complete(candidate["completed_reuse_identity"], policy)
+        and candidate["completed_evidence_sha256"] == completed_step_evidence_sha256(candidate)
+    )
+
+
+def retain_unreached_steps(
+    steps: list[dict[str, Any]], candidates: dict[str, dict[str, Any]],
+    origins: dict[str, dict[str, Any]], binding: dict[str, Any],
+) -> dict[str, Any]:
+    """Carry at most one clean, non-recursive receipt per untouched step in this primary."""
+    retained = {}
+    if not origins or not valid_sha256(binding.get("event_sha256")):
+        return retained
+    policy = _reuse_policy()
+    for row in steps:
+        key = row["id"]
+        if key not in origins or key not in candidates or not is_unreached_step(row):
+            continue
+        receipt = {field: candidates[key].get(field) for field in _RETAINED_FIELDS}
+        if not _clean_unreached_candidate(receipt, row, policy):
+            continue
+        envelope = {"origin": origins[key], "receipt": receipt}
+        retained[key] = {**envelope, "binding_sha256": canonical_sha256(
+            [binding["event_sha256"], row["completed_evidence_sha256"], envelope]
+        )}
+    return retained
+
+
+def unreached_candidate(
+    row: dict[str, Any], envelope: Any, binding: dict[str, Any], policy: dict[str, Any],
+) -> dict[str, Any] | None:
+    """Check both the carrier and compact receipt before the caller verifies the origin."""
+    if (not isinstance(envelope, dict) or set(envelope) != {"origin", "receipt", "binding_sha256"}
+            or not is_unreached_step(row) or not valid_sha256(binding.get("event_sha256"))
+            or not _clean_unreached_candidate(envelope["receipt"], row, policy)):
+        return None
+    content = {"origin": envelope["origin"], "receipt": envelope["receipt"]}
+    expected = canonical_sha256([binding["event_sha256"], row["completed_evidence_sha256"], content])
+    if expected != envelope["binding_sha256"]:
+        return None
+    return content
 
 
 def attach_step_evidence(
@@ -1038,6 +1144,8 @@ def _checkpoint_result(result: dict[str, Any]) -> dict[str, Any]:
         "required", "execution_status", "depends_on", "returncode", "passed", "timed_out",
         "dependency_failure_modes", "advisory_failed_dependencies", "blocked_by_failed_dependencies",
         "failure_collection_budget_status", "failure_collection_trigger_step_ids",
+        "timeout_observation", "completed_reuse_changed_fields", "retained_origin_dispatch_id",
+        "completed_receipt_revalidation_performed", "superseded_by_interruption",
         "raw_artifact", "raw_artifact_sha256", "artifact_payload_sha256", "attention",
         "attention_reasons", "reuse_identity", "evidence_sha256", "checkpoint_reuse_eligible",
         "completed_reuse_identity", "completed_evidence_sha256", "completed_reuse_eligible",

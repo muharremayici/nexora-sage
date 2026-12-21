@@ -1,0 +1,191 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "schema",
+    "default_enabled",
+    "production_enabled",
+    "semantic_lineage",
+    "pins",
+    "inventory_sha256",
+    "max_files",
+    "max_bytes",
+    "max_file_bytes",
+    "required_program_paths",
+    "claim_boundary",
+    "max_requirements",
+    "required_resolutions"
+  ],
+  "properties": {
+    "version": {
+      "type": "string",
+      "const": "v4-private-supplied-multifile-packages"
+    },
+    "schema": {
+      "type": "string",
+      "const": "config/schemas/owned_supplied_multifile_packages.schema.json"
+    },
+    "default_enabled": {
+      "type": "boolean",
+      "const": false
+    },
+    "production_enabled": {
+      "type": "boolean",
+      "const": false
+    },
+    "semantic_lineage": {
+      "type": "boolean",
+      "const": false
+    },
+    "pins": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {
+        "type": "string",
+        "pattern": "^\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za-z.-]+)?$"
+      }
+    },
+    "inventory_sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "max_files": {
+      "type": "integer",
+      "enum": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23,
+        24,
+        25,
+        26,
+        27,
+        28,
+        29,
+        30,
+        31,
+        32,
+        33,
+        34,
+        35,
+        36,
+        37,
+        38,
+        39,
+        40,
+        41,
+        42,
+        43,
+        44,
+        45,
+        46,
+        47,
+        48,
+        49,
+        50,
+        51,
+        52,
+        53,
+        54,
+        55,
+        56,
+        57,
+        58,
+        59,
+        60,
+        61,
+        62,
+        63,
+        64
+      ]
+    },
+    "max_bytes": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "max_file_bytes": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "required_program_paths": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 64,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "pattern": "^(?!/)(?!.*(?:^|/)\\.\\.?(?:/|$))[A-Za-z0-9_@./-]+\\.d\\.(?:ts|cts)$"
+      }
+    },
+    "claim_boundary": {
+      "type": "string",
+      "const": "Disabled finite supplied declaration inputs only. Independent expected identities are correspondence, not authority or complete dependency closure; no production, semantic, cache, signature, runtime or release admission."
+    },
+    "max_requirements": {
+      "type": "integer",
+      "const": 64
+    },
+    "required_resolutions": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 64,
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "source",
+          "module",
+          "target",
+          "mode"
+        ],
+        "properties": {
+          "source": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^(?!/)(?!.*(?:^|/)\\.\\.?(?:/|$))[A-Za-z0-9_@./-]+$"
+          },
+          "module": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^[^\\\\\\x00-\\x20]+$"
+          },
+          "target": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^(?!/)(?!.*(?:^|/)\\.\\.?(?:/|$))[A-Za-z0-9_@./-]+\\.d\\.(?:ts|cts)$"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "import",
+              "require",
+              "unspecified"
+            ]
+          }
+        }
+      }
+    }
+  }
+}

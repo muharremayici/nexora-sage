@@ -5,6 +5,8 @@ import hashlib
 import json
 import os
 import sys
+from collections.abc import Callable
+from functools import partial
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -13,21 +15,30 @@ _ROOT = Path(__file__).resolve().parents[1]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
-from tools.core.config import (
-    CODE_MAPS_DIR,
-    CONFIG_DIR,
-    DOCTRINE,
-    _infer_target_architecture,
-    _infer_target_bundler,
-    _infer_target_path_aliases,
-    _infer_target_plugins_from_inventory,
-    _observe_target_path_aliases_from_files,
-    _target_dependency_names,
-    external_target_repository_topology,
-    external_target_scope_projection,
-    save_json_atomic,
-    save_text_atomic,
-)
+from tools.core import preflight_startup
+
+if __name__ == "__main__":
+    preflight_startup.begin()
+
+_config_import_token = preflight_startup.standalone_config_import.set(__name__ == "__main__")
+try:
+    from tools.core.config import (
+        CODE_MAPS_DIR,
+        CONFIG_DIR,
+        DOCTRINE,
+        _infer_target_architecture,
+        _infer_target_bundler,
+        _infer_target_path_aliases,
+        _infer_target_plugins_from_inventory,
+        _observe_target_path_aliases_from_files,
+        _target_dependency_names,
+        external_target_repository_topology,
+        external_target_scope_projection,
+        save_json_atomic,
+        save_text_atomic,
+    )
+finally:
+    preflight_startup.standalone_config_import.reset(_config_import_token)
 from tools.core.unmanaged_atomic_io import native_filesystem_path
 from tools.core.json_io import load_json_file, load_json_object_strict
 from tools.core.language_registry import (
@@ -487,6 +498,7 @@ def build_preflight(
     *,
     projects: str | None = None,
     trust_class: str | None = None,
+    report_phase: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
     policy = load_json_object_strict(POLICY_PATH, label="External target preflight policy")
     polyglot_capabilities = load_json_object_strict(
@@ -494,6 +506,8 @@ def build_preflight(
         label="Polyglot capabilities",
     )
     policy_issues = _preflight_policy_issues(policy, polyglot_capabilities)
+    if report_phase is not None:
+        report_phase("resolve_project_scope")
     registry_provenance = language_registry_provenance()
     target = Path(target_root).expanduser()
     if not target.is_absolute():
@@ -535,6 +549,8 @@ def build_preflight(
 
     node_dependency_sections = policy.get("node_dependency_sections", {})
     package_dependency_groups = _dependency_names_by_section(package_json, node_dependency_sections)
+    if report_phase is not None:
+        report_phase("workspace_manifest_discovery")
     workspace_package_files = [
         package_file
         for package_file in _workspace_package_jsons(
@@ -544,6 +560,8 @@ def build_preflight(
         )
         if _outside_excluded_roots(package_file, embedded_sage_roots)
     ]
+    if report_phase is not None:
+        report_phase("package_ownership")
     package_react_ownership = _package_react_ownership(
         target,
         package_json if isinstance(package_json, dict) else {},
@@ -637,6 +655,8 @@ def build_preflight(
     )
     target_observation: dict[str, Any] = {}
     inventory_classification: dict[str, Any] = {}
+    if report_phase is not None:
+        report_phase("repository_inventory")
     project_observation = observe_repository_projects(
         target,
         repository_topology,
@@ -651,6 +671,8 @@ def build_preflight(
         projects=effective_runtime_projects,
         path_boundary_state=path_boundary_state,
     )
+    if report_phase is not None:
+        report_phase("analysis_projection")
     project_facts = project_observation.payload()
     repository_inventory, selected_inventory = project_facts["repository_inventory"], project_facts["selected_inventory"]
     target_observation = project_facts["target_observation"]
@@ -1118,7 +1140,19 @@ def write_preflight(
     projects: str | None = None,
     trust_class: str | None = None,
 ) -> dict[str, Any]:
-    return persist_preflight(build_preflight(target_root, projects=projects, trust_class=trust_class))
+    preflight_startup.phase("engine_setup")
+    from tools.core.engine_progress import EngineProgress
+
+    progress = EngineProgress("external_target_preflight")
+    run_id = os.environ.get("CODEMAPS_EXTERNAL_RUN_ID")
+    phase = partial(progress.phase, run_id=run_id)
+    preflight_startup.finish()
+    phase("load_policy")
+    payload = build_preflight(target_root, projects=projects, trust_class=trust_class, report_phase=phase)
+    phase("persist_receipt")
+    result = persist_preflight(payload)
+    progress.complete("receipt_written", run_id=run_id)
+    return result
 
 
 def main() -> int:

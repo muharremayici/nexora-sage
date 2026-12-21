@@ -760,6 +760,7 @@ def project_successor_selection(
                 ),
                 "roadmap_phase": selected["target_release"],
                 "concrete_release": None,
+                "operator_warning": "Development scope only. No publication target has been selected.",
                 "does_not_expand_current_release_claims": True,
             },
         }

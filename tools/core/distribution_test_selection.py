@@ -5,7 +5,9 @@ plugin, proof/reuse engine or source recipe; it does not launch or admit tests.
 """
 from __future__ import annotations
 
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+import ast
+import hashlib
 import re
 from typing import Any
 
@@ -36,6 +38,79 @@ def validate_owned_probe_failure_policy(policy: object) -> None:
                    or re.fullmatch(r"tools/tests/test_[a-z0-9_]+\.py", path) is None for path in paths)
             or len(set(paths)) != len(paths)):
         raise ValueError("invalid_owned_probe_failure_policy")
+
+
+def preflight_relative_path(value: object) -> str:
+    """One portable source-token check, with no filesystem or runtime dependency."""
+    if (not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_./-]+", value)
+            or PurePosixPath(value).is_absolute() or ".." in PurePosixPath(value).parts
+            or PurePosixPath(value).as_posix() != value):
+        raise ValueError("invalid_preflight_source_path")
+    return value
+
+
+def development_source_check_contract(contract: dict) -> list[dict]:
+    """Optional source-static development role; never canonical step authority."""
+    if "development_source_checks" not in contract:
+        return []
+    policy = contract["development_source_checks"]
+    if (not isinstance(policy, dict) or set(policy) != {"schema", "checks"}
+            or policy["schema"] != "nexora_development_source_checks_v1"
+            or not isinstance(policy["checks"], list) or not policy["checks"]):
+        raise ValueError("invalid_development_source_checks")
+    ids, steps = set(), set()
+    for row in policy["checks"]:
+        if (not isinstance(row, dict)
+                or set(row) != {"id", "changed_paths", "registered_step", "role"}
+                or row["role"] != "source_static_development_only"
+                or any(not isinstance(row[k], str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,95}", row[k])
+                       for k in ("id", "registered_step"))
+                or row["id"] in ids or row["registered_step"] in steps
+                or not isinstance(row["changed_paths"], list) or not row["changed_paths"]):
+            raise ValueError("invalid_development_source_checks")
+        paths = [preflight_relative_path(path) for path in row["changed_paths"]]
+        if len(paths) != len(set(paths)):
+            raise ValueError("duplicate_development_source_path")
+        ids.add(row["id"]); steps.add(row["registered_step"])
+    return policy["checks"]
+
+
+def registered_test_edit_policy(contract: dict) -> dict | None:
+    """Optional closed development rule; classification remains its sole inventory."""
+    if "registered_test_edits" not in contract:
+        return None
+    rule = contract["registered_test_edits"]
+    if (not isinstance(rule, dict) or set(rule) != {"schema", "scope", "inventory", "selection"}
+            or rule["schema"] != "nexora_registered_test_edits_v1"
+            or rule["scope"] != "development_only"
+            or rule["inventory"] != "canonical_classification"
+            or rule["selection"] != "unmapped_changed_file_only"):
+        raise ValueError("invalid_registered_test_edit_policy")
+    return rule
+
+
+def registered_test_edit_selection(changed: set[str], payload: dict, *, root: Path) -> set[str]:
+    """Select confined, live canonical test edits only when no explicit mapping owns them."""
+    if registered_test_edit_policy(payload.get("test_execution", {})) is None:
+        return set()
+    if "public_projection" in payload:
+        raise ValueError("registered_test_edits_require_maintainer_source")
+    overrides = payload.get("classification", {}).get("overrides", {})
+    declared = {path for paths in overrides.values() if isinstance(paths, list)
+                for path in paths if isinstance(path, str)}
+    candidates = set(changed) & declared
+    if not candidates:
+        return set()
+    base = Path(root).resolve()
+    for relative in candidates:
+        preflight_relative_path(relative)
+        source = base / relative
+        if source.is_symlink() or not source.resolve().is_relative_to(base):
+            raise ValueError("registered_test_edit_outside_root")
+    # Use the existing complete inventory/partition validator, once per selection.
+    # This enumerates test-file metadata; it never reads or runs their source.
+    classified, _ = _canonical_classification(payload, root=base)
+    return candidates.intersection(classified)
 
 
 def validate_execution_contract(payload: dict) -> dict:
@@ -70,6 +145,16 @@ def validate_execution_contract(payload: dict) -> dict:
                 or not row["changed_paths"] or not isinstance(row.get("test_paths"), list)
                 or not row["test_paths"] or not set(row["test_paths"]) <= inventory):
             raise ValueError("invalid_early_consumer_check")
+        scope = row.get("scope", "development_and_freeze")
+        if "consumer_coverage" in row and (
+                row["consumer_coverage"] != "complete_owner_functions"
+                or "development_test_nodes" not in row):
+            raise ValueError("invalid_consumer_coverage_contract")
+        if type(scope) is not str or scope not in {"development_and_freeze", "development_only"}:
+            raise ValueError("invalid_early_consumer_scope")
+        if scope == "development_only" and (
+                "freeze_test_nodes" in row or "development_test_nodes" not in row):
+            raise ValueError("development_only_consumer_scope_conflict")
         if "development_test_nodes" in row:
             nodes = row["development_test_nodes"]
             if (not isinstance(nodes, list) or not nodes or any(not isinstance(n, str) for n in nodes)
@@ -103,7 +188,126 @@ def validate_execution_contract(payload: dict) -> dict:
         if (probe["maximum_detail_bytes"] > diagnostics["maximum_line_bytes"]
                 or not set(probe["producer_paths"]) <= inventory):
             raise ValueError("invalid_owned_probe_failure_policy")
+    development_source_check_contract(contract)
+    registered_test_edit_policy(contract)
     return contract
+
+
+def test_function_catalogue(path: str, *, root: Path, cache: dict) -> dict:
+    """Capture one owned test source once; never import, collect or execute it."""
+    preflight_relative_path(path)
+    if path in cache:
+        return cache[path]
+    base = root.resolve()
+    source = base / path
+    if (source.is_symlink() or not source.resolve().is_relative_to(base)
+            or not source.is_file()):
+        raise ValueError("consumer_catalogue_source_unavailable")
+    try:
+        raw = source.read_bytes()
+        tree = ast.parse(raw.decode("utf-8-sig"))
+        functions = [node.name for node in tree.body
+                     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))]
+    except (OSError, UnicodeError, SyntaxError):
+        raise ValueError("consumer_catalogue_parse_unavailable") from None
+    tests = [name for name in functions if name.startswith("test_")]
+    if len(tests) != len(set(tests)):
+        raise ValueError("consumer_catalogue_duplicate_function")
+    modules = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            modules.update(a.name for a in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            package = node.module or ""
+            if node.level == 1:
+                package = "tools.tests" + ("." + package if package else "")
+            modules.add(package)
+            modules.update(package + "." + a.name for a in node.names)
+    cache[path] = {"source_sha256": hashlib.sha256(raw).hexdigest(),
+                   "test_imports": {"tools/tests/" + m.rsplit(".", 1)[1] + ".py" for m in modules
+                                    if re.fullmatch(r"tools\.tests\.test_[a-z0-9_]+", m)},
+                   "functions": frozenset(functions), "tests": sorted(tests)}
+    return cache[path]
+
+
+def development_fixture_plan(changed, payload, *, root: Path, cache: dict) -> list[dict]:
+    """Close over reviewed static fixture edges only. Never import or discover tests by name."""
+    from graphlib import TopologicalSorter
+
+    contract = payload["test_execution"]
+    if "development_fixture_probes" not in contract:
+        return []
+    policy = contract["development_fixture_probes"]
+    if (type(policy) is not dict or set(policy) != {"scope", "isolation", "files"}
+            or policy["scope"] != "development_only"
+            or policy["isolation"] != "owned_pytest_process_per_file_v1"
+            or type(policy["files"]) is not dict or not policy["files"]):
+        raise ValueError("invalid_fixture_probe_isolation")
+    files = policy["files"]
+    affected = set(changed).intersection(files)
+    if not affected:
+        return []
+    allowed = payload["classification"]["overrides"]["private_maintainer"]
+    if ("public_projection" in payload or not files.keys() <= set(allowed)
+            or len(files) > contract["diagnostics"]["maximum_failure_events"]):
+        raise ValueError("fixture_probe_inventory_or_budget")
+    graph = {}
+    for path, row in files.items():
+        if (not re.fullmatch(r"tools/tests/test_[a-z0-9_]+\.py", path)
+                or type(row) is not dict or set(row) != {"imports", "probes"}
+                or any(type(v) is not list or any(type(s) is not str for s in v)
+                       or len(v) != len(set(v)) for v in row.values())
+                or bool(row["imports"]) != bool(row["probes"])):
+            raise ValueError("invalid_fixture_probe_mapping")
+        captured = test_function_catalogue(path, root=root, cache=cache)
+        if (set(row["imports"]) != captured["test_imports"].intersection(files)
+                or not set(row["probes"]) <= set(captured["tests"])):
+            raise ValueError("reviewed_fixture_probe_drift")
+        graph[path] = row["imports"]
+    result = []
+    for path in TopologicalSorter(graph).static_order():
+        parents = sorted(affected.intersection(graph[path]))
+        if path not in affected and not parents:
+            continue
+        affected.add(path)
+        # Importing a fixture is a selection edge. Only failed setup prevents
+        # dependent diagnostics. A failed assertion is not a failed producer.
+        whole = path in changed
+        result.append({"path": path, "inputs": parents,
+                       "tests": [path] if whole else [path + "::" + n for n in files[path]["probes"]],
+                       "source_sha256": cache[path]["source_sha256"],
+                       "unselected_functions": 0 if whole else
+                           len(cache[path]["tests"]) - len(files[path]["probes"])})
+    return result
+
+
+def reviewed_consumer_coverage(row: dict, *, root: Path, cache: dict) -> dict | None:
+    """Check explicitly reviewed complete owners without authorizing new tests.
+
+    Subsets keep their existing meaning. Completeness covers locally authored
+    top-level test functions, not imported tests or pytest's runtime collection.
+    The same projection serves development selection and candidate preparation.
+    """
+    if "consumer_coverage" not in row:
+        return None
+    if (row["consumer_coverage"] != "complete_owner_functions"
+            or not row.get("development_test_nodes")):
+        raise ValueError("invalid_consumer_coverage_contract")
+    actual, sources = set(), []
+    for path in row["test_paths"]:
+        captured = test_function_catalogue(path, root=root, cache=cache)
+        actual.update(path + "::" + name for name in captured["tests"])
+        sources.append({"path": path, "source_sha256": captured["source_sha256"],
+                        "authored_test_functions": len(captured["tests"])})
+    declared = set(row["development_test_nodes"])
+    if declared != actual:
+        # Names are reviewed identifiers; never include source text or environment.
+        raise ValueError("reviewed_consumer_coverage_drift", {
+            "mapping_id": row["id"], "unreviewed_nodes": sorted(actual - declared),
+            "missing_nodes": sorted(declared - actual)})
+    return {"mapping_id": row["id"], "scope": row.get("scope", "development_and_freeze"),
+            "coverage": row["consumer_coverage"], "sources": sources,
+            "execution_prerequisite": False, "canonical_reuse_authority": False}
 
 
 def _canonical_classification(payload: dict[str, Any], *, root: Path) -> tuple[dict[str, str], str]:

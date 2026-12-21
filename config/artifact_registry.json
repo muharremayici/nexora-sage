@@ -1961,6 +1961,13 @@
       "storage_class": "managed_runtime_artifact"
     },
     {
+      "id": "react_ecosystem_analysis_snapshot_lineage",
+      "schema": "config/schemas/analysis_snapshot_lineage.schema.json",
+      "path": "output/.raw/react_ecosystem_analysis_snapshot_lineage.json",
+      "availability": "optional",
+      "storage_class": "managed_runtime_artifact"
+    },
+    {
       "id": "test_impact_report_analysis_snapshot_lineage",
       "schema": "config/schemas/analysis_snapshot_lineage.schema.json",
       "path": "output/.raw/test_impact_report_analysis_snapshot_lineage.json",

@@ -1,11 +1,17 @@
 from __future__ import annotations
+from tools.core.polyglot_imports import import_binding_admission_current
 
 import hashlib
 from itertools import chain
 from pathlib import PurePosixPath
+from tools.core.source_call_origins import ReverseCallOrigin as _ReverseImportOrigin
 
 from tools.core.state_flow_import_index import (
     import_index_file_identity_row, select_resolved_module_importers,
+)
+
+from tools.core.source_coordinates import (
+    same_file_direct_call_header_current, same_file_direct_call_row_valid,
 )
 
 TRANSITIVE_HOOK_COVERAGE = "positive_top_level_callable_lexical_import_call_only_absence_unproven"
@@ -181,7 +187,42 @@ def _focus_symbol_rows(symbols, selector):
 
 def _focus_import_candidates(record, row, file_index, limit, budget):
     """Join existing module evidence, not lexical bindings, calls or data flow."""
-    references = row.get("dependency_imports", row.get("dependencyImports"))
+    return _focus_import_reference_candidates(
+        record, row.get("dependency_imports", row.get("dependencyImports")), file_index, limit, budget)
+
+
+def _focus_selected_import_candidates(record, references, file_index, budget):
+    """Resolve admitted retained-site dependencies, never a displayed prefix."""
+    unavailable = {"status": "unavailable", "items": [], "returned": 0, "omitted": None,
+                   "visited_records": 0, "reason": "missing_import_binding_identity"}
+    if not isinstance(references, list) or not isinstance(file_index, dict):
+        return unavailable
+    unique, seen, cost = [], set(), 0
+    keys = ("source", "localName", "importedName", "kind")
+    for reference in references:
+        if cost >= max(0, budget):
+            return {**unavailable, "status": "incomplete_scan", "omitted": len(references),
+                    "visited_records": cost, "reason": "import_scan_budget_exhausted"}
+        cost += 1
+        if not isinstance(reference, dict) or any(
+                not isinstance(reference.get(key), str) or not reference[key] for key in keys):
+            return {**unavailable, "visited_records": cost, "omitted": len(references)}
+        identity = tuple(reference[key] for key in keys)
+        if identity not in seen:
+            seen.add(identity)
+            unique.append({key: reference[key] for key in keys})
+    modules = _focus_import_reference_candidates(
+        record, unique, file_index, len(unique), max(0, budget - cost))
+    modules["visited_records"] += cost
+    if (modules.get("status") != "observed" or modules.get("omitted") != 0
+            or modules.get("returned") != len(unique)):
+        # No partially scanned dependency group becomes a positive edge.
+        return {**modules, "items": [], "returned": 0, "omitted": len(unique)}
+    return modules
+
+
+def _focus_import_reference_candidates(record, references, file_index, limit, budget):
+    """Shared stored module orientation; callers own reference admission."""
     imports = record.get("import_records")
     result = {
         "status": "unavailable", "items": [], "returned": 0, "omitted": None,
@@ -390,6 +431,9 @@ def _focus_import_calls(row, declaring, limit, budget):
     if not isinstance(evidence, dict):
         result["reason"] = "missing_parser_call_evidence"
         return result
+    if not import_binding_admission_current(evidence):
+        result["reason"] = "legacy_import_binding_admission"
+        return result
     if budget < 1:
         result.update(status="incomplete_scan", reason="call_scan_budget_exhausted")
         return result
@@ -445,6 +489,8 @@ def _focus_local_arrow_import_calls(record, row, limit, budget):
     evidence = row.get("local_arrow_import_call_evidence")
     if not isinstance(evidence, dict):
         return {**result, "reason": "local_arrow_metadata_missing"}
+    if not import_binding_admission_current(row.get("import_call_evidence")):
+        return {**result, "reason": "legacy_import_binding_admission"}
     from tools.core.atlas_ast_contract import AST_CONTRACT_VERSION
     records = evidence.get("records")
     identity = evidence.get("source_hash")
@@ -1240,7 +1286,7 @@ def _focus_jsx_source_facts(record, symbol, budget, *, child=False):
             "records": rows, "omitted": 0, "source_hash": identity, "ast_contract_version": AST_CONTRACT_VERSION}
 
 
-def _focus_jsx_prop_callbacks(record, symbol, imports, files, project, limit, budget):
+def _focus_jsx_prop_callbacks(record, symbol, file_index, files, project, limit, budget):
     """Join one lexical JSX site to direct exported child parameter syntax only."""
     result = {"status": "unavailable", "items": [], "returned": 0, "omitted": None,
               "visited_records": 0, "source_binding": "not_checked",
@@ -1254,9 +1300,13 @@ def _focus_jsx_prop_callbacks(record, symbol, imports, files, project, limit, bu
     result.update(status="observed", source_hash=facts["source_hash"], ast_contract_version=facts["ast_contract_version"])
     if not rows:
         return {**result, "omitted": 0}
-    modules = imports.get("items") if isinstance(imports, dict) else None
-    if not isinstance(modules, list) or len(modules) > 64:
-        return {**result, "status": "unavailable", "reason": "jsx_module_evidence_unavailable", "omitted": len(rows)}
+    imports = _focus_selected_import_candidates(
+        record, rows[:max(0, limit)], file_index, budget - result["visited_records"])
+    result["visited_records"] += imports["visited_records"]
+    if imports.get("status") != "observed":
+        return {**result, "status": imports.get("status", "unavailable"),
+                "reason": imports.get("reason", "jsx_module_evidence_unavailable"), "omitted": len(rows)}
+    modules = imports["items"]
     module_index = {}
     for module in modules:
         if result["visited_records"] >= max(0, budget):
@@ -1328,7 +1378,837 @@ def _focus_jsx_prop_callbacks(record, symbol, imports, files, project, limit, bu
                      absence_claim="not_established")
     return {**result, "returned": len(result["items"]), "omitted": len(rows) - len(result["items"])}
 
-def _focus_direct_callees(calls, imports, files, project, limit, budget,
+def _focus_relation_primary_basis_valid(basis):
+    # The verified reader owns the opaque backend-tagged identity syntax.
+    return (isinstance(basis, dict)
+            and set(basis) == {"storage_namespace", "primary_source", "primary_identity"}
+            and basis.get("primary_source") in {"sqlite_primary", "json_primary"}
+            and all(isinstance(value, str) and value for value in basis.values()))
+
+
+def _focus_relation_source_basis(focus, files, source_statuses, target):
+    return _relation_source_basis_for_project(focus.get("selector", {}).get("project"), files, source_statuses, target)
+
+
+def _relation_source_basis_for_project(project, files, source_statuses, target):
+    """Qualify an endpoint in its actual owning project; never rewrite a selector."""
+    from tools.core.atlas_ast_contract import AST_CONTRACT_VERSION
+    if not isinstance(target, dict):
+        return None
+    ref = target.get("atlas_ref")
+    owner, separator, rel = ref.partition("::") if isinstance(ref, str) else ("", "", "")
+    info, status = files.get(rel), source_statuses.get(ref, {})
+    if (not separator or owner != project or not _focus_relative_path(rel)
+            or not isinstance(info, dict) or type(info.get("size")) is not int or info["size"] <= 0
+            or not isinstance(info.get("hash"), str) or len(info["hash"]) != 64
+            or any(char not in "0123456789abcdef" for char in info["hash"])
+            or info.get("hash") != target.get("source_hash")
+            or info.get("ast_contract_version") != AST_CONTRACT_VERSION
+            or not isinstance(info.get("parser_evidence"), dict)
+            or info["parser_evidence"].get("status") != "observed"
+            or info["parser_evidence"].get("parser_kind") != "typescript_compiler_api"
+            or status.get("resolved_node") != ref or status.get("target_file") != target.get("target_file")
+            or status.get("source_snapshot_hash") != info["hash"]
+            or status.get("source_snapshot_status") != "ok" or status.get("drift_check_status") != "match"
+            or not all(status.get(key) for key in ("inside_root", "exists", "indexed"))):
+        return None
+    return {"target_ref": ref, "source_hash": info["hash"], "ast_contract_version": AST_CONTRACT_VERSION}
+
+
+def _focus_relation_span_in_file(span, basis, files):
+    return (isinstance(span, dict) and set(span) == {"start", "end", "line", "end_line"}
+            and all(type(value) is int for value in span.values())
+            and 0 <= span["start"] < span["end"] <= files[basis["target_ref"].split("::", 1)[1]]["size"]
+            and 1 <= span["line"] <= span["end_line"])
+
+
+def project_source_call_relations(focus, files, source_statuses, *, primary_basis):
+    """Adapt admitted local-arrow resolver results; never resolve another edge.
+
+    Coordinates are the existing Atlas converter's stored canonical spans, not
+    newly inferred positions. Primary and live endpoint admission belongs to the
+    caller; neither this view nor its identities attest runtime value transfer.
+    """
+    from copy import deepcopy
+    from tools.core.atlas_ast_contract import AST_CONTRACT_VERSION
+    from tools.core.source_relation_projection import source_relation_record
+
+    base = {"status": "unavailable", "reason": "call_binding_unavailable", "records": [],
+            "record_count": None, "shown": 0, "omitted": None,
+            "coverage": "finite_local_const_arrow_named_import_grammar_only",
+            "offset_unit": "utf8_bytes", "runtime_proof": "not_performed",
+            "call_result_binding": "not_established", "edit_authority": "not_granted",
+            "open_frontiers": ["caller_result_promise_state_transport", "unsupported_or_unobserved_calls"]}
+    calls = focus.get("symbol_context", {}).get("local_arrow_import_calls", {})
+    lane = focus.get("local_arrow_import_callees", {})
+    caller = focus.get("target", {})
+    if (focus.get("status") != "selected" or focus.get("source_binding") != "snapshot_and_live_match"
+            or calls.get("status") != "observed" or lane.get("status") != "observed"
+            or not _focus_relation_primary_basis_valid(primary_basis)):
+        return base
+
+    caller_basis = _focus_relation_source_basis(focus, files, source_statuses, caller)
+    if (caller_basis is None or calls.get("source_hash") != caller_basis["source_hash"]
+            or calls.get("ast_contract_version") != AST_CONTRACT_VERSION):
+        return {**base, "reason": "caller_source_or_contract_unavailable"}
+    items, contexts = lane.get("items"), lane.get("target_symbol_contexts")
+    if (not isinstance(items, list) or not isinstance(contexts, list)
+            or type(lane.get("omitted")) is not int or lane["omitted"] < 0):
+        return base
+    records, withheld = [], []
+    for index, candidate in enumerate(items):
+        if candidate.get("status") != "target_candidate":
+            withheld.append(candidate.get("reason", "callee_unresolved"))
+            continue
+        target = candidate.get("target", {})
+        callee_basis = _focus_relation_source_basis(focus, files, source_statuses, target)
+        context_index = candidate.get("target_context_index")
+        matches = [call for call in calls.get("items", [])
+                   if call.get("spans") == candidate.get("caller_spans")
+                   and call.get("localName") == candidate.get("local_name")
+                   and call.get("importedName") == candidate.get("imported_name")
+                   and call.get("lexical_owner") == candidate.get("lexical_owner")]
+        if (callee_basis is None or candidate.get("endpoint_content_binding") != "both_snapshot_and_live_match"
+                or len(matches) != 1 or type(context_index) is not int
+                or not 0 <= context_index < len(contexts) or contexts[context_index].get("target") != target
+                or target.get("ast_contract_version") != AST_CONTRACT_VERSION
+                or not _focus_relation_span_in_file(target.get("callable_span"), callee_basis, files)
+                or any(not _focus_relation_span_in_file(span, caller_basis, files) for span in matches[0]["spans"].values())):
+            withheld.append("exact_call_or_callee_source_unavailable")
+            continue
+        call = matches[0]
+        record = source_relation_record(index,
+            {"call": ("call_expression", call["spans"]["call"]),
+             "callable": ("callable_declaration", target["callable_span"])},
+            [("source_call_binding_candidate", "call", "callable")],
+            endpoint_basis={"call": caller_basis, "callable": callee_basis})
+        record["binding"] = {key: call[key] for key in ("source", "localName", "importedName", "lexical_owner")}
+        record["lexical_owner_span"] = deepcopy(call["spans"]["owner"])
+        record["outer_callable_execution"] = "not_established"
+        evidence = contexts[context_index].get("response_json_return_evidence", {})
+        exact_return = (evidence.get("status") == "observed" and evidence.get("shown") == 1
+                        and evidence.get("source_hash") == callee_basis["source_hash"]
+                        and evidence.get("projection_scope") == "exact_selected_callable_return_expression")
+        record["callee_return_context"] = {"status": "observed" if exact_return else "unavailable",
+            "lane": "local_arrow_import_callees", "target_context_index": context_index,
+            "relation": "same_callable_source_context_not_value_transfer"}
+        records.append(record)
+    count = len(items) + lane["omitted"]
+    return {**base, "status": "partial" if withheld or lane["omitted"] else "observed",
+            "reason": "recorded_call_binding_only", "basis": deepcopy(primary_basis),
+            "content_identity_role": "atlas_file_source_sha256", "records": records,
+            "record_count": count, "shown": len(records), "omitted": count - len(records),
+            "withheld_reasons": sorted(set(withheld))}
+
+
+def project_source_result_relations(focus, files, source_statuses, *, primary_basis):
+    """Project admitted awaited-result syntax; keep each property read distinct."""
+    from copy import deepcopy
+    from tools.core.atlas_ast_contract import AST_CONTRACT_VERSION, _local_arrow_result_use_record_valid
+    from tools.core.source_relation_projection import source_relation_record
+
+    base = {"status": "unavailable", "reason": "result_binding_unavailable", "records": [],
+            "record_count": None, "shown": 0, "omitted": None, "offset_unit": "utf8_bytes",
+            "coverage": "finite_guarded_await_result_grammar_only", "runtime_proof": "not_performed",
+            "promise_resolution": "not_established", "caller_state_binding": "not_established",
+            "schema_authority": "not_established", "source_binding": "unavailable", "edit_authority": "not_granted",
+            "open_frontiers": ["runtime_values_promise_state_transport", "sink_implementation", "unsupported_calls"]}
+    lane = focus.get("symbol_context", {}).get("local_arrow_result_uses", {})
+    caller = focus.get("target", {})
+    if (focus.get("status") != "selected" or focus.get("source_binding") != "snapshot_and_live_match"
+            or not _focus_relation_primary_basis_valid(primary_basis)
+            or lane.get("status") != "observed" or lane.get("source_binding") != "snapshot_and_live_match"
+            or lane.get("relation") != "guarded_await_result_property_to_call_argument_syntax"
+            or any(lane.get(key) != "not_established" for key in
+                   ("promise_resolution", "caller_state_binding", "schema_authority", "runtime_execution"))):
+        return base
+    basis = _focus_relation_source_basis(focus, files, source_statuses, caller)
+    if (basis is None or lane.get("source_hash") != basis["source_hash"]
+            or lane.get("ast_contract_version") != AST_CONTRACT_VERSION):
+        return {**base, "reason": "caller_source_or_contract_unavailable"}
+    items = lane.get("items")
+    if (not isinstance(items, list) or len(items) > 64
+            or type(lane.get("returned")) is not int or lane["returned"] != len(items)
+            or type(lane.get("omitted")) is not int or lane["omitted"] < 0):
+        return base
+    calls = focus.get("source_call_relations", {})
+    call_records = (calls.get("records", []) if calls.get("status") in {"observed", "partial"}
+                    and calls.get("basis") == primary_basis else [])
+    records, seen = [], set()
+    info = files[basis["target_ref"].split("::", 1)[1]]
+    if not isinstance(call_records, list):
+        call_records = []
+    for index, usage in enumerate(items):
+        # The existing lane already admits grammar and the selected outer scope.
+        # Reuse its shared record guard; do not copy a second interpretation.
+        raw = {key: value for key, value in usage.items() if key != "callee_orientation"} if isinstance(usage, dict) else {}
+        spans = raw.get("spans", {})
+        valid_span = lambda span: (_focus_relation_span_in_file(span, basis, files)
+            and type(info.get("loc")) is int and span["end_line"] <= info["loc"])
+        outer = spans.get("owner", {}) if isinstance(spans, dict) else {}
+        if not _local_arrow_result_use_record_valid(raw, outer, valid_span):
+            return {**base, "reason": "result_record_invalid"}
+        site = (spans["call"]["start"], spans["call"]["end"])
+        if site in seen:
+            return {**base, "reason": "result_call_duplicate"}
+        seen.add(site)
+        record = source_relation_record(index,
+            {"call": ("call_expression", spans["call"]),
+             "awaited_binding": ("value_binding", spans["result_binding"]),
+             "condition_read": ("literal_property_read", spans["condition"]),
+             "argument_read": ("literal_property_read", spans["argument"]),
+             "sink_call": ("call_expression", spans["sink_call"])},
+            [("binds_awaited_call_result_syntax", "call", "awaited_binding"),
+             ("reads_literal_property_syntax", "awaited_binding", "condition_read"),
+             ("reads_literal_property_syntax", "awaited_binding", "argument_read"),
+             ("passes_as_argument_syntax", "argument_read", "sink_call")])
+        record["property_key"] = usage["selected_property"]
+        record["witnesses"] = {key: deepcopy(spans[key]) for key in ("initializer", "owner", "sink_binding")}
+        record["branch_context"] = {"kind": "then", "condition_node": "condition_read",
+            "conditioned_relation": "passes_as_argument_syntax", "runtime_truth": "not_established"}
+        binding = {key: usage[key] for key in ("source", "localName", "importedName", "lexical_owner")}
+        matches = [candidate for candidate in call_records
+                   if isinstance(candidate, dict) and type(candidate.get("record_index")) is int
+                   and candidate["record_index"] >= 0 and candidate.get("binding") == binding
+                   and candidate.get("evidence_class") == "recorded_source_syntax"
+                   and candidate.get("runtime_execution") == "not_performed"
+                   and candidate.get("lexical_owner_span") == spans["owner"]
+                   and len([node for node in candidate.get("nodes", []) if isinstance(node, dict)
+                            and node.get("id") == "call" and node.get("kind") == "call_expression"
+                            and node.get("basis") == basis and node.get("span") == spans["call"]]) == 1]
+        # Index is navigation only, after independently expected basis/span/binding equality.
+        record["source_call_relation"] = ({"status": "observed", "view": "source_call_relations",
+            "record_index": matches[0]["record_index"]} if len(matches) == 1 else
+            {"status": "unavailable", "reason": "exact_source_call_relation_not_retained"})
+        records.append(record)
+    return {**base, "status": "partial" if lane["omitted"] else "observed",
+            "reason": "recorded_await_result_relations_only", "basis": {"primary": deepcopy(primary_basis), "caller": basis},
+            "content_identity_role": "atlas_file_source_sha256", "property_key_semantics": "one_recorded_literal_segment",
+            "source_binding": "snapshot_and_live_match", "outer_callable_execution": "not_established", "records": records,
+            "record_count": len(items) + lane["omitted"], "shown": len(records), "omitted": lane["omitted"]}
+
+
+def project_source_sink_declarations(focus, files, source_statuses, symbol, *, primary_basis, budget):
+    """Enrich retained result syntax only after its older base view has settled."""
+    from copy import deepcopy
+    from tools.core.atlas_ast_contract import AST_CONTRACT_VERSION
+    from tools.core.source_sink_declaration_contract import sink_declaration_records_valid
+    from tools.core.source_relation_projection import source_relation_record
+    base = {"status": "unavailable", "reason": "sink_declaration_metadata_unavailable", "records": [],
+            "record_count": None, "shown": 0, "omitted": None, "visited_records": 0,
+            "coverage": "existing_guarded_result_declarations_only", "offset_unit": "utf8_bytes",
+            "callability": "not_established", "react_state_binding": "not_established",
+            "implementation": "not_established", "runtime_execution": "not_performed"}
+    section = focus.get("source_result_relations", {})
+    basis = _focus_relation_source_basis(focus, files, source_statuses, focus.get("target"))
+    if (basis is None or not _focus_relation_primary_basis_valid(primary_basis)
+            or focus.get("status") != "selected" or focus.get("source_binding") != "snapshot_and_live_match"
+            or section.get("status") not in {"observed", "partial"}
+            or section.get("basis") != {"primary": primary_basis, "caller": basis}):
+        return {**base, "reason": "sink_declaration_source_or_primary_unavailable"}
+    target = focus["target"]
+    if (not isinstance(symbol, dict) or symbol.get("name") != target.get("symbol")
+            or symbol.get("line") != target.get("start_line") or symbol.get("end_line") != target.get("end_line")):
+        return {**base, "reason": "sink_declaration_selected_symbol_mismatch"}
+    results = symbol.get("local_arrow_result_use_evidence", {})
+    companion = symbol.get("local_arrow_sink_declaration_evidence")
+    if not isinstance(results, dict) or not isinstance(companion, dict):
+        return base
+    rows = companion.get("records")
+    usages = results.get("records")
+    if not isinstance(rows, list) or not isinstance(usages, list) or len(rows) > 64 or len(usages) > 64:
+        return {**base, "reason": "sink_declaration_records_invalid"}
+    if len(rows) + len(usages) > max(0, budget):
+        return {**base, "reason": "sink_declaration_scan_budget_exhausted", "omitted": len(rows)}
+    base["visited_records"] = len(rows) + len(usages)
+    info = files[basis["target_ref"].split("::", 1)[1]]
+    valid_span = lambda span: (_focus_relation_span_in_file(span, basis, files)
+        and type(info.get("loc")) is int and span["end_line"] <= info["loc"])
+    if (results.get("status") != "observed" or results.get("omitted") != 0
+            or results.get("source_hash") != basis["source_hash"]
+            or results.get("ast_contract_version") != AST_CONTRACT_VERSION
+            or companion.get("status") != "observed"
+            or not sink_declaration_records_valid(companion, usages, symbol, valid_span,
+                source_hash=basis["source_hash"], offset_unit="utf8_bytes", ast_contract_version=AST_CONTRACT_VERSION)):
+        return {**base, "reason": "sink_declaration_contract_or_alignment_invalid"}
+    projected = section.get("records")
+    if not isinstance(projected, list) or len(projected) > 64:
+        return {**base, "reason": "sink_declaration_result_view_invalid"}
+    records = []
+    for row in rows:
+        spans = row["spans"]
+        matches = [record for record in projected if isinstance(record, dict)
+                   and type(record.get("record_index")) is int and record["record_index"] >= 0
+                   and record.get("witnesses", {}).get("sink_binding") == spans["sink_binding"]
+                   and len([n for n in record.get("nodes", []) if isinstance(n, dict)
+                            and n.get("id") == "call" and n.get("span") == spans["call"]]) == 1
+                   and len([n for n in record.get("nodes", []) if isinstance(n, dict)
+                            and n.get("id") == "sink_call" and n.get("span") == spans["sink_call"]]) == 1]
+        if len(matches) != 1:
+            continue
+        index = matches[0]["record_index"]
+        record = source_relation_record(index,
+            {"sink_reference": ("identifier_reference", spans["sink_callee"]),
+             "sink_declaration": ("declaration", spans["declaration"])},
+            [("binds_identifier_to_declaration_syntax", "sink_reference", "sink_declaration")])
+        record.update(syntax_kind=row["syntax_kind"], binding_identifier_span=deepcopy(spans["sink_binding"]),
+            initializer=({"syntax_kind": row["initializer_kind"],
+                          "span": deepcopy(spans["declaration_initializer"])} if row["initializer_kind"] else None),
+            source_result_relation={"view": "source_result_relations", "record_index": index})
+        records.append(record)
+    return {**base, "status": "partial" if len(records) < len(rows) else "observed",
+            "reason": "recorded_binding_declaration_syntax_only", "records": records,
+            "record_count": len(rows), "shown": len(records), "omitted": len(rows) - len(records),
+            "basis": {"primary": deepcopy(primary_basis), "caller": basis}}
+
+
+def project_source_sink_parameter_uses(focus, files, source_statuses, symbol, *, primary_basis, budget):
+    """Project a finite parameter/use fragment only after its exact parents fit."""
+    from copy import deepcopy
+    from tools.core.atlas_ast_contract import AST_CONTRACT_VERSION
+    from tools.core.source_sink_declaration_contract import sink_parameter_use_records_valid
+    from tools.core.source_relation_projection import source_relation_record
+    base = {"status": "unavailable", "reason": "sink_parameter_metadata_unavailable", "records": [],
+            "record_count": None, "shown": 0, "omitted": None, "visited_records": 0,
+            "coverage": "finite_single_parameter_direct_forwarding_syntax", "offset_unit": "utf8_bytes",
+            "runtime_argument_transfer": "not_established", "actual_callable_value_identity": "not_established",
+            "react_state_binding": "not_established", "schema_authority": "not_established",
+            "runtime_execution": "not_performed"}
+    basis = _focus_relation_source_basis(focus, files, source_statuses, focus.get("target"))
+    results = focus.get("source_result_relations", {})
+    parent_view = results.get("sink_declarations", {})
+    expected = {"primary": primary_basis, "caller": basis}
+    if (basis is None or not _focus_relation_primary_basis_valid(primary_basis)
+            or focus.get("status") != "selected" or focus.get("source_binding") != "snapshot_and_live_match"
+            or results.get("status") not in {"observed", "partial"} or results.get("basis") != expected
+            or parent_view.get("status") not in {"observed", "partial"} or parent_view.get("basis") != expected):
+        return {**base, "reason": "sink_parameter_source_or_parent_unavailable"}
+    target = focus["target"]
+    if (not isinstance(symbol, dict) or symbol.get("name") != target.get("symbol")
+            or symbol.get("line") != target.get("start_line") or symbol.get("end_line") != target.get("end_line")):
+        return {**base, "reason": "sink_parameter_selected_symbol_mismatch"}
+    evidence = symbol.get("local_arrow_sink_parameter_use_evidence")
+    declarations = symbol.get("local_arrow_sink_declaration_evidence")
+    usages = symbol.get("local_arrow_result_use_evidence", {})
+    if not isinstance(evidence, dict) or not isinstance(declarations, dict) or not isinstance(usages, dict):
+        return base
+    arrays = [evidence.get("records"), declarations.get("records"), usages.get("records"),
+              results.get("records"), parent_view.get("records")]
+    if any(not isinstance(rows, list) or len(rows) > 64 for rows in arrays):
+        return {**base, "reason": "sink_parameter_records_invalid"}
+    cost = sum(len(rows) for rows in arrays)
+    if cost > max(0, budget):
+        return {**base, "reason": "sink_parameter_scan_budget_exhausted"}
+    base["visited_records"] = cost
+    info = files[basis["target_ref"].split("::", 1)[1]]
+    valid_span = lambda span: (_focus_relation_span_in_file(span, basis, files)
+        and type(info.get("loc")) is int and span["end_line"] <= info["loc"])
+    if (evidence.get("status") != "observed" or usages.get("status") != "observed"
+            or usages.get("omitted") != 0 or usages.get("source_hash") != basis["source_hash"]
+            or usages.get("ast_contract_version") != AST_CONTRACT_VERSION
+            or not sink_parameter_use_records_valid(evidence, declarations, usages, symbol, valid_span,
+                source_hash=basis["source_hash"], offset_unit="utf8_bytes", ast_contract_version=AST_CONTRACT_VERSION)):
+        return {**base, "reason": "sink_parameter_contract_or_alignment_invalid"}
+    def key(span):
+        return tuple(span[k] for k in ("start", "end", "line", "end_line")) if valid_span(span) else None
+    def node_span(record, role):
+        nodes = record.get("nodes")
+        if not isinstance(nodes, list) or len(nodes) > 64:
+            return None
+        kind = {"sink_reference": "identifier_reference", "sink_declaration": "declaration",
+                "call": "call_expression", "sink_call": "call_expression", "argument_read": "literal_property_read"}[role]
+        matches = [node for node in nodes if isinstance(node, dict) and node.get("id") == role and node.get("kind") == kind]
+        return matches[0].get("span") if len(matches) == 1 else None
+    parents, originals = {}, {}
+    for record in results["records"]:
+        if isinstance(record, dict) and type(record.get("record_index")) is int:
+            originals.setdefault(record["record_index"], []).append(record)
+    for record in parent_view["records"]:
+        if (not isinstance(record, dict) or type(record.get("record_index")) is not int
+                or record["record_index"] < 0 or record.get("evidence_class") != "recorded_source_syntax"
+                or record.get("runtime_execution") != "not_performed"):
+            continue
+        identity = (key(node_span(record, "sink_reference")), key(node_span(record, "sink_declaration")),
+                    key(record.get("binding_identifier_span")))
+        if None not in identity:
+            parents.setdefault(identity, []).append(record)
+    records, unsupported = [], {}
+    supported = 0
+    for row in evidence["records"]:
+        if row["status"] == "unsupported_shape":
+            unsupported[row["reason"]] = unsupported.get(row["reason"], 0) + 1
+            continue
+        supported += 1
+        spans = row["spans"]
+        matches = parents.get((key(spans["sink_callee"]), key(spans["declaration"]), key(spans["sink_binding"])), [])
+        if len(matches) != 1:
+            continue
+        index = matches[0]["record_index"]
+        original = originals.get(index, [])
+        if (not isinstance(matches[0].get("source_result_relation"), dict)
+                or type(matches[0]["source_result_relation"].get("record_index")) is not int
+                or matches[0].get("source_result_relation") != {"view": "source_result_relations", "record_index": index}
+                or len(original) != 1
+                or node_span(original[0], "call") != spans["call"]
+                or node_span(original[0], "sink_call") != spans["sink_call"]
+                or node_span(original[0], "argument_read") != spans["sink_argument"]):
+            continue
+        record = source_relation_record(index,
+            {"caller_argument": ("argument_expression", spans["sink_argument"]),
+             "parameter_binding": ("parameter_binding", spans["parameter_binding"]),
+             "parameter_reference": ("identifier_reference", spans["parameter_reference"]),
+             "forward_call": ("call_expression", spans["forward_call"])},
+            [("maps_argument_to_declared_parameter_position_syntax", "caller_argument", "parameter_binding"),
+             ("binds_parameter_reference_to_formal_syntax", "parameter_reference", "parameter_binding"),
+             ("passes_parameter_reference_as_argument_syntax", "parameter_reference", "forward_call")])
+        record.update(argument_index=0, parameter_index=0, callable_kind=row["callable_kind"],
+            statement_kind=row["statement_kind"],
+            witnesses={k: deepcopy(spans[k]) for k in ("parameter", "forward_callee")},
+            sink_declaration_relation={"view": "source_result_relations.sink_declarations", "record_index": index})
+        records.append(record)
+    return {**base, "status": ("unavailable" if not supported and unsupported else
+                              "partial" if len(records) < supported else "observed"),
+            "reason": "parameter_use_shape_unsupported" if not supported and unsupported else "recorded_parameter_position_and_use_only",
+            "basis_ref": "source_result_relations.sink_declarations",
+            "records": records, "record_count": supported,
+            "shown": len(records), "omitted": supported - len(records),
+            "evaluated": len(evidence["records"]), "unsupported_shape_count": sum(unsupported.values()),
+            "unsupported_reasons": unsupported}
+
+
+
+def project_source_forward_targets(focus, files, source_statuses, symbol, *, primary_basis, budget):
+    """Associate lexical declarations only under exact displayed parameter parents."""
+    from copy import deepcopy
+    from tools.core.atlas_ast_contract import AST_CONTRACT_VERSION
+    from tools.core.source_sink_declaration_contract import sink_forward_target_records_valid
+    from tools.core.source_relation_projection import source_relation_record
+    path = "source_result_relations.sink_declarations.parameter_uses"
+    base = {"status": "unavailable", "reason": "forward_target_metadata_unavailable", "records": [],
+            "record_count": None, "shown": 0, "omitted": None, "visited_records": 0,
+            "coverage": "unique_same_file_lexical_callable_declaration_syntax",
+            "offset_unit": "utf8_bytes", "actual_callable_value_identity": "not_established",
+            "argument_value_transfer": "not_established", "runtime_execution": "not_performed"}
+    basis = _focus_relation_source_basis(focus, files, source_statuses, focus.get("target"))
+    results = focus.get("source_result_relations", {})
+    declarations_view = results.get("sink_declarations", {})
+    parent_view = declarations_view.get("parameter_uses", {})
+    expected = {"primary": primary_basis, "caller": basis}
+    if (basis is None or not _focus_relation_primary_basis_valid(primary_basis)
+            or focus.get("status") != "selected" or focus.get("source_binding") != "snapshot_and_live_match"
+            or results.get("status") not in {"observed", "partial"} or results.get("basis") != expected
+            or declarations_view.get("status") not in {"observed", "partial"} or declarations_view.get("basis") != expected
+            or parent_view.get("basis_ref") != "source_result_relations.sink_declarations"
+            or parent_view.get("status") not in {"observed", "partial"}):
+        return {**base, "reason": "forward_target_source_or_parent_unavailable"}
+    target = focus["target"]
+    if (not isinstance(symbol, dict) or symbol.get("name") != target.get("symbol")
+            or symbol.get("line") != target.get("start_line") or symbol.get("end_line") != target.get("end_line")):
+        return {**base, "reason": "forward_target_selected_symbol_mismatch"}
+    evidence = symbol.get("local_arrow_sink_forward_target_evidence")
+    parameters = symbol.get("local_arrow_sink_parameter_use_evidence")
+    declarations = symbol.get("local_arrow_sink_declaration_evidence")
+    usages = symbol.get("local_arrow_result_use_evidence")
+    arrays = [v.get("records") if isinstance(v, dict) else None
+              for v in (evidence, parameters, declarations, usages, parent_view)]
+    if any(not isinstance(rows, list) or len(rows) > 64 for rows in arrays):
+        return base
+    cost = sum(len(rows) for rows in arrays)
+    if cost > max(0, budget):
+        return {**base, "reason": "forward_target_scan_budget_exhausted"}
+    base["visited_records"] = cost
+    info = files[basis["target_ref"].split("::", 1)[1]]
+    valid_span = lambda span: (_focus_relation_span_in_file(span, basis, files)
+        and type(info.get("loc")) is int and span["end_line"] <= info["loc"])
+    if not sink_forward_target_records_valid(evidence, parameters, declarations, usages, symbol, valid_span,
+            source_hash=basis["source_hash"], offset_unit="utf8_bytes", ast_contract_version=AST_CONTRACT_VERSION):
+        return {**base, "reason": "forward_target_contract_or_alignment_invalid"}
+    roles = {"caller_argument": "argument_expression", "parameter_binding": "parameter_binding",
+             "parameter_reference": "identifier_reference", "forward_call": "call_expression"}
+    def key(spans):
+        return tuple(spans[k][v] for k in roles for v in ("start", "end", "line", "end_line"))
+    # Reuse the parent owner to authenticate retained metadata; a self-declared
+    # index is not evidence. This validation consumes held values, never source.
+    canonical_parent = project_source_sink_parameter_uses(focus, files, source_statuses, symbol,
+        primary_basis=primary_basis, budget=max(0, budget - cost))
+    base["visited_records"] += canonical_parent["visited_records"]
+    if canonical_parent.get("status") not in {"observed", "partial"}:
+        return {**base, "reason": "forward_target_parent_validation_unavailable"}
+    expected_by_index = {}
+    for record in canonical_parent["records"]:
+        expected_by_index.setdefault(record["record_index"], []).append(record)
+    parents = {}
+    for record in parent_view["records"]:
+        if (not isinstance(record, dict) or type(record.get("record_index")) is not int
+                or record["record_index"] < 0 or record.get("evidence_class") != "recorded_source_syntax"
+                or record.get("runtime_execution") != "not_performed"):
+            continue
+        expected_records = expected_by_index.get(record["record_index"], [])
+        if (len(expected_records) != 1 or record != expected_records[0]
+                or type(record.get("argument_index")) is not int
+                or type(record.get("parameter_index")) is not int):
+            continue
+        nodes = record.get("nodes")
+        if not isinstance(nodes, list) or len(nodes) > 64:
+            continue
+        spans = {}
+        for role, kind in roles.items():
+            found = [n for n in nodes if isinstance(n, dict) and n.get("id") == role and n.get("kind") == kind]
+            if len(found) == 1 and valid_span(found[0].get("span")):
+                spans[role] = found[0]["span"]
+        index = record["record_index"]
+        if (set(spans) == set(roles) and isinstance(record.get("witnesses"), dict)
+                and all(valid_span(record["witnesses"].get(k)) for k in ("parameter", "forward_callee"))
+                and isinstance(record.get("sink_declaration_relation"), dict)
+                and type(record["sink_declaration_relation"].get("record_index")) is int
+                and record.get("sink_declaration_relation") == {
+                    "view": "source_result_relations.sink_declarations", "record_index": index}):
+            parents.setdefault(key(spans), []).append(record)
+    records, unresolved = [], {}
+    associated = 0
+    for row in evidence["records"]:
+        if row["status"] == "unresolved":
+            unresolved[row["reason"]] = unresolved.get(row["reason"], 0) + 1
+            continue
+        associated += 1
+        spans = row["spans"]
+        matches = parents.get(key({"caller_argument": spans["sink_argument"], **spans}), [])
+        if (len(matches) != 1
+                or matches[0]["witnesses"].get("forward_callee") != spans["forward_callee"]
+                or matches[0]["witnesses"].get("parameter") != spans["parameter"]):
+            continue
+        index = matches[0]["record_index"]
+        record = source_relation_record(index,
+            {"forward_callee": ("identifier_reference", spans["forward_callee"]),
+             "target_binding": ("declaration_binding", spans["target_binding"]),
+             "target_declaration": ("declaration", spans["target_declaration"])},
+            [("binds_reference_to_declared_identifier_syntax", "forward_callee", "target_binding"),
+             ("identifies_declaration_syntax", "target_binding", "target_declaration")])
+        record.update(syntax_kind=row["syntax_kind"], initializer_kind=row["initializer_kind"],
+            parameter_relation={"view": path, "record_index": index})
+        if "target_initializer" in spans:
+            record["initializer_span"] = deepcopy(spans["target_initializer"])
+        records.append(record)
+    return {**base, "status": ("unavailable" if not associated and unresolved else
+                              "partial" if len(records) < associated else "observed"),
+            "reason": "forward_target_unresolved" if not associated and unresolved else "recorded_lexical_target_only",
+            "basis_ref": path, "records": records, "record_count": associated, "shown": len(records),
+            "omitted": associated - len(records), "evaluated": len(evidence["records"]),
+            "unresolved_count": sum(unresolved.values()), "unresolved_reasons": unresolved}
+
+
+def project_source_forward_imports(focus, files, source_statuses, symbol, *, primary_basis, budget):
+    """Bind the held callee to local import syntax, never a foreign implementation."""
+    from copy import deepcopy
+    from tools.core.atlas_ast_contract import AST_CONTRACT_VERSION
+    from tools.core.source_sink_declaration_contract import sink_forward_import_records_valid
+    from tools.core.source_relation_projection import source_relation_record
+    path = "source_result_relations.sink_declarations.parameter_uses"
+    base = {"status": "unavailable", "reason": "forward_import_metadata_unavailable", "records": [],
+            "record_count": None, "shown": 0, "omitted": None, "visited_records": 0,
+            "coverage": "unique_same_file_named_value_import_declaration_syntax",
+            "offset_unit": "utf8_bytes", "foreign_target_resolution": "not_performed",
+            "module_existence": "not_established", "actual_callable_value_identity": "not_established",
+            "runtime_execution": "not_performed"}
+    results = focus.get("source_result_relations", {})
+    declarations_view = results.get("sink_declarations", {}) if isinstance(results, dict) else {}
+    parent_view = declarations_view.get("parameter_uses", {}) if isinstance(declarations_view, dict) else {}
+    if not isinstance(parent_view, dict) or parent_view.get("status") not in {"observed", "partial"}:
+        return {**base, "reason": "forward_import_parent_unavailable"}
+    if not isinstance(symbol, dict):
+        return base
+    evidence = symbol.get("local_arrow_sink_forward_import_evidence")
+    parameters = symbol.get("local_arrow_sink_parameter_use_evidence")
+    declarations = symbol.get("local_arrow_sink_declaration_evidence")
+    usages = symbol.get("local_arrow_result_use_evidence")
+    arrays = [v.get("records") if isinstance(v, dict) else None
+              for v in (evidence, parameters, declarations, usages, parent_view)]
+    if any(not isinstance(rows, list) or len(rows) > 64 for rows in arrays):
+        return base
+    cost = sum(len(rows) for rows in arrays)
+    if cost > max(0, budget):
+        return {**base, "reason": "forward_import_scan_budget_exhausted"}
+    base["visited_records"] = cost
+    # The canonical parent owner performs current source, primary and selected-symbol
+    # qualification on held values. It does not read or resolve the target again.
+    canonical = project_source_sink_parameter_uses(focus, files, source_statuses, symbol,
+        primary_basis=primary_basis, budget=max(0, budget - cost))
+    base["visited_records"] += canonical["visited_records"]
+    if (canonical.get("status") not in {"observed", "partial"}
+            or parent_view.get("basis_ref") != canonical.get("basis_ref")):
+        return {**base, "reason": "forward_import_source_or_parent_unavailable"}
+    basis = _focus_relation_source_basis(focus, files, source_statuses, focus.get("target"))
+    if basis is None:
+        return {**base, "reason": "forward_import_source_or_parent_unavailable"}
+    info = files[basis["target_ref"].split("::", 1)[1]]
+    valid_span = lambda span: (_focus_relation_span_in_file(span, basis, files)
+        and type(info.get("loc")) is int and span["end_line"] <= info["loc"])
+    if not sink_forward_import_records_valid(evidence, parameters, declarations, usages, symbol, valid_span,
+            source_hash=basis["source_hash"], offset_unit="utf8_bytes", ast_contract_version=AST_CONTRACT_VERSION):
+        return {**base, "reason": "forward_import_contract_or_alignment_invalid"}
+    def exact(a, b):
+        # Plain Python equality would accept bools substituted for integer pointers.
+        if type(a) is not type(b):
+            return False
+        if isinstance(a, dict):
+            return a.keys() == b.keys() and all(exact(a[k], b[k]) for k in a)
+        if isinstance(a, list):
+            return len(a) == len(b) and all(exact(x, y) for x, y in zip(a, b))
+        return a == b
+    expected_by_index = {}
+    for row in canonical["records"]:
+        expected_by_index.setdefault(row["record_index"], []).append(row)
+    roles = {"caller_argument": "sink_argument", "parameter_binding": "parameter_binding",
+             "parameter_reference": "parameter_reference", "forward_call": "forward_call"}
+    def span_key(span):
+        return tuple(span[k] for k in ("start", "end", "line", "end_line"))
+    def row_key(spans):
+        return tuple(span_key(spans[k]) for k in
+            (*roles.values(), "parameter", "forward_callee"))
+    retained = {}
+    for row in parent_view["records"]:
+        if not isinstance(row, dict) or type(row.get("record_index")) is not int:
+            continue
+        expected_rows = expected_by_index.get(row["record_index"], [])
+        if len(expected_rows) != 1 or not exact(row, expected_rows[0]):
+            continue
+        nodes = {n["id"]: n["span"] for n in row["nodes"]}
+        spans = {raw: nodes[role] for role, raw in roles.items()}
+        spans.update({k: row["witnesses"][k] for k in ("parameter", "forward_callee")})
+        retained.setdefault(row_key(spans), []).append(row)
+    records, unresolved = [], {}
+    associated = 0
+    for row in evidence["records"]:
+        if row["status"] == "unresolved":
+            unresolved[row["reason"]] = unresolved.get(row["reason"], 0) + 1
+            continue
+        associated += 1
+        parents = retained.get(row_key(row["spans"]), [])
+        if len(parents) != 1:
+            continue
+        index = parents[0]["record_index"]
+        spans = row["spans"]
+        record = source_relation_record(index,
+            {"forward_callee": ("identifier_reference", spans["forward_callee"]),
+             "import_binding": ("declaration_binding", spans["import_binding"]),
+             "import_specifier": ("import_specifier", spans["import_specifier"]),
+             "imported_name": ("imported_identifier", spans["imported_name"]),
+             "import_statement": ("import_declaration", spans["import_statement"]),
+             "module_specifier": ("module_string_literal", spans["module_specifier"])},
+            [("binds_reference_to_import_binding_syntax", "forward_callee", "import_binding"),
+             ("identifies_import_specifier_syntax", "import_binding", "import_specifier"),
+             ("names_imported_identifier_syntax", "import_specifier", "imported_name"),
+             ("contains_import_specifier_syntax", "import_statement", "import_specifier"),
+             ("declares_module_source_syntax", "import_statement", "module_specifier")])
+        record.update({k: deepcopy(row[k]) for k in
+            ("syntax_kind", "module_source", "local_name", "imported_name", "aliased")})
+        record["parameter_relation"] = {"view": path, "record_index": index}
+        records.append(record)
+    return {**base, "status": ("unavailable" if not associated and unresolved else
+                              "partial" if len(records) < associated else "observed"),
+            "reason": "forward_import_unresolved" if not associated and unresolved else "recorded_named_import_syntax_only",
+            "basis_ref": path, "records": records, "record_count": associated, "shown": len(records),
+            "omitted": associated - len(records), "evaluated": len(evidence["records"]),
+            "unresolved_count": sum(unresolved.values()), "unresolved_reasons": unresolved}
+
+
+
+_FORWARD_IMPORT_VIEW = "source_result_relations.sink_declarations.parameter_uses.import_bindings"
+
+
+def _forward_import_record_identity(record):
+    """Freeze a typed JSON value before whole-record fitting removes records."""
+    import json
+    try:
+        if not isinstance(record, dict) or type(record.get("record_index")) is not int:
+            return None
+        return json.dumps(record, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+    except (TypeError, ValueError):
+        return None
+
+
+def _forward_import_parent_view(focus):
+    value = focus
+    for key in ("source_result_relations", "sink_declarations", "parameter_uses", "import_bindings"):
+        if not isinstance(value, dict):
+            return {}
+        value = value.get(key, {})
+    return value if isinstance(value, dict) else {}
+
+
+def prepare_source_forward_export_targets(focus, files, source_statuses, symbol, *,
+        primary_basis, file_index, auxiliary_inputs, canonical_records, limit, budget):
+    """Plan a bounded lookup over held evidence; no reads, parser or resolver."""
+    from tools.core.atlas_typescript_inputs import auxiliary_context_identity
+    base = {"status": "unavailable", "reason": "forward_export_parent_unavailable",
+            "records": [], "record_count": None, "shown": 0, "omitted": None, "visited_records": 0,
+            "coverage": "retained_named_import_to_indexed_named_callable_declaration",
+            "module_resolution": "stored_snapshot_association_only",
+            "live_auxiliary_or_compiler_resolution": "not_established",
+            "implementation_body_presence": "not_established", "runtime_callable_identity": "not_established",
+            "argument_value_transfer": "not_established", "runtime_execution": "not_performed",
+            "whole_graph_completeness": "not_established", "mutation_authority": "none"}
+    prepared = {"view": base, "entries": [], "target_index": {}, "target_files": {},
+                "parent_identities": canonical_records,
+                "basis": dict(primary_basis) if isinstance(primary_basis, dict) else {}}
+    parent = _forward_import_parent_view(focus)
+    rows = parent.get("records") if isinstance(parent, dict) else None
+    if (focus.get("status") != "selected" or focus.get("search_complete") is not True
+            or focus.get("source_binding") != "snapshot_and_live_match"
+            or not _focus_relation_primary_basis_valid(primary_basis)
+            or not isinstance(symbol, dict) or not import_binding_admission_current(symbol.get("import_call_evidence"))
+            or not isinstance(canonical_records, dict) or len(canonical_records) > 64
+            or not isinstance(file_index, dict)
+            or any(type(k) is not int or not isinstance(v, str) for k, v in canonical_records.items())
+            or type(limit) is not int or limit < 1 or type(budget) is not int or budget < 0
+            or parent.get("status") not in {"observed", "partial"} or not isinstance(rows, list)
+            or not rows or len(rows) > 64):
+        return prepared
+    base.update(record_count=len(rows), omitted=len(rows), parent_omitted=parent.get("omitted"))
+    cost = len(canonical_records) + len(rows)
+    if cost > budget:
+        base["reason"] = "forward_export_scan_budget_exhausted"
+        return prepared
+    base["visited_records"] = cost
+    caller_basis = _focus_relation_source_basis(focus, files, source_statuses, focus.get("target"))
+    if caller_basis is None:
+        base["reason"] = "forward_export_caller_source_unavailable"
+        return prepared
+    caller = files[caller_basis["target_ref"].split("::", 1)[1]]
+    context = auxiliary_context_identity(auxiliary_inputs)
+    if not context or caller.get("auxiliary_input_identity") != context:
+        base["reason"] = "forward_export_resolution_context_unavailable"
+        return prepared
+    prepared.update(caller_basis=caller_basis, caller_record=caller, resolution_identity=context)
+    seen, selected, reasons = set(), [], {}
+    for row in rows:
+        index = row.get("record_index") if isinstance(row, dict) else None
+        identity = _forward_import_record_identity(row)
+        if (type(index) is not int or index < 0 or index in seen or identity is None
+                or canonical_records.get(index) != identity):
+            base["reason"] = "forward_export_parent_identity_invalid"
+            return prepared
+        seen.add(index)
+        if len(selected) < limit:
+            selected.append(row)
+    references = [{"source": row["module_source"], "localName": row["local_name"],
+                   "importedName": row["imported_name"], "kind": "named"} for row in selected]
+    modules = _focus_import_reference_candidates(caller, references, file_index, len(references),
+                                                  budget - base["visited_records"])
+    base["visited_records"] += modules["visited_records"]
+    if modules.get("status") != "observed" or len(modules["items"]) != len(selected):
+        base["reason"] = "forward_export_module_lookup_incomplete"
+        return prepared
+    wanted = {row["imported_name"] for row in selected if row["imported_name"] != "default"}
+    for row, module in zip(selected, modules["items"]):
+        reason = None
+        if row["imported_name"] == "default":
+            reason = "default_export_slot_out_of_scope"
+        elif module.get("status") != "target_candidate":
+            reason = module.get("reason", "module_target_unavailable")
+        else:
+            orientation, record, target_symbol = _focus_direct_export(
+                module, row["imported_name"], files, focus["selector"]["project"],
+                prepared["target_index"], wanted, budget - base["visited_records"])
+            base["visited_records"] += orientation.pop("visited_records")
+            target = orientation.get("target", {})
+            if orientation.get("status") != "target_candidate":
+                reason = orientation.get("reason", "target_export_unavailable")
+            elif target["atlas_ref"] == caller_basis["target_ref"]:
+                reason = "target_not_foreign_file"
+            elif record.get("auxiliary_input_identity") != context:
+                reason = "target_resolution_context_mismatch"
+            elif target_symbol.get("export_kind") != "named":
+                reason = "target_not_named_export"
+            else:
+                prepared["entries"].append({"parent_index": row["record_index"], "target": target,
+                    "target_record": record, "target_symbol": target_symbol})
+                prepared["target_files"][target["atlas_ref"]] = record
+        if reason:
+            reasons[reason] = reasons.get(reason, 0) + 1
+    base.update(status="partial" if reasons or len(selected) < len(rows) else "observed",
+                reason="indexed_named_export_candidates", evaluated=len(selected),
+                withheld_reasons=reasons, basis=dict(primary_basis),
+                resolution_context_identity=context)
+    return prepared
+
+
+def project_source_forward_export_targets(prepared, focus, files, source_statuses, *,
+        primary_basis, primary_matches):
+    """Qualify held lookup results and emit explicit cross-file endpoint bases."""
+    from copy import deepcopy
+    from tools.core.source_relation_projection import source_relation_record
+    view = deepcopy(prepared["view"])
+    view["records"] = []
+    entries = prepared["entries"]
+    if not entries:
+        return view
+    if not _focus_relation_primary_basis_valid(primary_basis):
+        view.update(status="partial", reason="forward_export_primary_unavailable")
+        return view
+    parent = _forward_import_parent_view(focus)
+    current, duplicates = {}, set()
+    for row in parent.get("records", []):
+        index = row.get("record_index") if isinstance(row, dict) else None
+        if type(index) is int:
+            if index in current:
+                duplicates.add(index)
+            current[index] = row
+    caller_basis = _focus_relation_source_basis(focus, files, source_statuses, focus.get("target"))
+    reasons = dict(view.get("withheld_reasons", {}))
+    records = []
+    for entry in entries:
+        index, target = entry["parent_index"], entry["target"]
+        row = current.get(index)
+        callee_basis = _focus_relation_source_basis(focus, files, source_statuses, target)
+        reason = None
+        if (dict(primary_basis) != prepared["basis"] or caller_basis != prepared.get("caller_basis")
+                or caller_basis is None
+                or files.get(caller_basis["target_ref"].partition("::")[2]) is not prepared["caller_record"]
+                or prepared["caller_record"].get("auxiliary_input_identity") != prepared["resolution_identity"]
+                or primary_matches.get(caller_basis["target_ref"]) is not True
+                or primary_matches.get(target["atlas_ref"]) is not True):
+            reason = "forward_export_primary_or_caller_unavailable"
+        elif (index in duplicates or type(index) is not int
+                or _forward_import_record_identity(row) != prepared["parent_identities"].get(index)):
+            reason = "forward_export_retained_parent_unavailable"
+        else:
+            target_ref = target["atlas_ref"]
+            complete, found = prepared["target_index"].get(target_ref, (False, {}))
+            symbols = found.get(row["imported_name"], [])
+            record = files.get(target_ref.partition("::")[2])
+            selected = entry["target_symbol"]
+            span = target.get("callable_span")
+            if (not complete or len(symbols) != 1 or symbols[0] is not selected
+                    or record is not entry["target_record"] or callee_basis is None
+                    or record.get("auxiliary_input_identity") != prepared["resolution_identity"]
+                    or selected.get("exported") is not True or selected.get("export_kind") != "named"
+                    or selected.get("name") != row["imported_name"]
+                    or selected.get("type") not in {"Function", "Arrow", "Hook", "Component"}
+                    or target.get("symbol") != selected.get("name")
+                    or not _focus_relation_span_in_file(span, callee_basis, files)
+                    or span != {k: selected.get(v) for k, v in
+                                (("start", "start"), ("end", "end"), ("line", "line"), ("end_line", "end_line"))}
+                    or type(record.get("loc")) is not int or span["end_line"] > record["loc"]):
+                reason = "forward_export_target_source_or_declaration_unavailable"
+        if reason:
+            reasons[reason] = reasons.get(reason, 0) + 1
+            continue
+        nodes = {node["id"]: node for node in row["nodes"]}
+        result = source_relation_record(index,
+            {"import_binding": ("declaration_binding", nodes["import_binding"]["span"]),
+             "exported_callable": ("callable_declaration", target["callable_span"])},
+            [("indexed_import_export_association", "import_binding", "exported_callable")],
+            endpoint_basis={"import_binding": caller_basis, "exported_callable": callee_basis})
+        result["import_relation"] = {"view": _FORWARD_IMPORT_VIEW, "record_index": index}
+        result["binding"] = {key: row[key] for key in ("module_source", "local_name", "imported_name")}
+        records.append(result)
+    view.update(records=records, shown=len(records), omitted=view["record_count"] - len(records),
+                status="partial" if reasons or len(records) < view["record_count"] else "observed",
+                reason="indexed_named_export_association_only", withheld_reasons=reasons)
+    return view
+
+def _focus_direct_callees(calls, caller_record, files, project, limit, budget,
                           *, file_index=None, remaining_hops=1):
     """Resolve at most two syntax hops to unique same-project direct exports."""
     result = {"status": "unavailable", "items": [], "returned": 0, "omitted": None,
@@ -1340,14 +2220,31 @@ def _focus_direct_callees(calls, imports, files, project, limit, budget,
         result["status"] = "incomplete_scan" if calls.get("status") == "incomplete_scan" else calls.get("status", "unavailable")
         result["reason"] = "import_call_evidence_incomplete"
         return result
-    call_rows = [call for call in calls.get("items", [])
+    retained = calls.get("items", [])
+    if len(retained) > max(0, budget):
+        return {**result, "status": "incomplete_scan", "reason": "callee_scan_budget_exhausted",
+                "omitted": len(retained) + (calls.get("omitted") or 0)}
+    result["visited_records"] += len(retained)
+    call_rows = [call for call in retained
                  if not (call.get("kind") == "named" and call.get("member") is not None)]
     if not call_rows:
         result.update(status="observed", omitted=calls.get("omitted", 0))
         return result
-    import_rows = imports.get("items", []) if isinstance(imports, dict) else []
-    if not isinstance(import_rows, list):
-        import_rows = []
+    imports = _focus_selected_import_candidates(
+        caller_record, call_rows, file_index, budget - result["visited_records"])
+    result["visited_records"] += imports["visited_records"]
+    if imports.get("status") != "observed":
+        return {**result, "status": imports.get("status", "unavailable"),
+                "reason": imports.get("reason", "module_import_evidence_incomplete"),
+                "omitted": len(call_rows) + (calls.get("omitted") or 0)}
+    module_index = {}
+    for entry in imports["items"]:
+        if result["visited_records"] >= budget:
+            return {**result, "status": "incomplete_scan", "reason": "callee_scan_budget_exhausted",
+                    "omitted": len(call_rows) + (calls.get("omitted") or 0)}
+        result["visited_records"] += 1
+        key = tuple(entry.get(field) for field in ("source", "localName", "importedName", "kind"))
+        module_index.setdefault(key, []).append(entry)
     wanted_names = {call.get("member") if call.get("kind") == "namespace" else call.get("importedName")
                     for call in call_rows}
     indexed_targets = {}
@@ -1365,8 +2262,8 @@ def _focus_direct_callees(calls, imports, files, project, limit, budget,
             item.update(lexical_owner=call["lexical_owner"], lexical_owner_kind=call["lexical_owner_kind"],
                         caller_spans=call["spans"], outer_callable_execution="not_established")
         result["items"].append(item)
-        matching = [entry for entry in import_rows if isinstance(entry, dict) and all(
-            entry.get(key) == call.get(key) for key in ("source", "localName", "importedName", "kind"))]
+        matching = module_index.get(tuple(call.get(key) for key in
+            ("source", "localName", "importedName", "kind")), [])
         if len(matching) != 1:
             item["reason"] = ("ambiguous_module_reference" if matching else
                               "module_reference_omitted" if imports.get("omitted") else
@@ -1400,14 +2297,9 @@ def _focus_direct_callees(calls, imports, files, project, limit, budget,
             context["import_calls"] = _focus_import_calls(
                 symbol, None, limit, budget - result["visited_records"])
             result["visited_records"] += context["import_calls"]["visited_records"]
-            next_imports = (_focus_import_candidates(
-                record, symbol, file_index, limit, budget - result["visited_records"])
-                if context["import_calls"].get("items") and isinstance(file_index, dict)
-                else {"status": "unavailable", "items": [], "omitted": None})
-            result["visited_records"] += next_imports.get("visited_records", 0)
             context["outbound_calls"] = _focus_direct_callees(
-                context["import_calls"], next_imports, files, project, limit,
-                budget - result["visited_records"], file_index=None, remaining_hops=0)
+                context["import_calls"], record, files, project, limit,
+                budget - result["visited_records"], file_index=file_index, remaining_hops=0)
             context["outbound_calls"]["relation"] = "second_hop_static_import_export_candidate"
             result["visited_records"] += context["outbound_calls"]["visited_records"]
             context_index[context_key] = len(result["target_symbol_contexts"])
@@ -2584,6 +3476,10 @@ def _focus_imported_property_event_calls(importer_rows, file_index, selected, ta
             property_evidence = evidence.get("property_event_evidence") if isinstance(evidence, dict) else None
             if not isinstance(property_evidence, dict):
                 continue
+            if (not import_binding_admission_current(evidence)
+                    or not import_binding_admission_current(property_evidence)):
+                legacy_coverage = True
+                continue
             if (evidence.get("status") != "observed"
                     or property_evidence.get("binding_scope") != "single_file_lexical_named_import_property"
                     or property_evidence.get("runtime_owner_binding") != "not_established"
@@ -2719,7 +3615,7 @@ def _focus_factory_source_candidate(selected, record, target, budget):
 
 
 def _focus_upstream_named_import_calls(importer_rows, file_index, selected, target,
-                                       project, limit, budget):
+                                       project, limit, budget, *, _deferred_exact=None):
     """Reverse only direct named-import call syntax to one declared export."""
     result = {"status": "not_applicable", "items": [], "returned": 0, "omitted": None,
               "visited_records": 0, "relation": "direct_named_import_call_candidate",
@@ -2789,7 +3685,7 @@ def _focus_upstream_named_import_calls(importer_rows, file_index, selected, targ
         caller_target = {"atlas_ref": f"{project}::{rel}",
                          "target_ref": f"{project}::{workspace_rel}",
                          "target_file": workspace_rel, "source_hash": record["hash"]}
-        for caller in symbols:
+        for caller_index, caller in enumerate(symbols):
             if result["visited_records"] >= budget:
                 result.update(status="incomplete_scan", reason="upstream_call_scan_budget_exhausted")
                 break
@@ -2805,7 +3701,7 @@ def _focus_upstream_named_import_calls(importer_rows, file_index, selected, targ
                 result.update(status="incomplete_scan" if calls["status"] == "incomplete_scan" else "unavailable",
                               reason="upstream_parser_calls_unavailable")
                 break
-            for call in calls["items"]:
+            for call_index, call in enumerate(calls["items"]):
                 if result["visited_records"] >= budget:
                     result.update(status="incomplete_scan", reason="upstream_call_scan_budget_exhausted")
                     break
@@ -2825,6 +3721,10 @@ def _focus_upstream_named_import_calls(importer_rows, file_index, selected, targ
                         "call_line": call["line"], "call_end_line": call["end_line"],
                         "caller_symbol": caller["name"], "caller": caller_target,
                         "runtime_execution": "not_established"})
+                    if _deferred_exact is not None:
+                        _deferred_exact.setdefault("origins", []).append(_ReverseImportOrigin(
+                            result["items"][-1], record, caller, caller_index, call_index,
+                            caller["import_call_evidence"]["calls"][call_index]))
             if calls["omitted"] and result["status"] == "observed":
                 result.update(status="incomplete_scan", reason="upstream_caller_call_output_capped")
             if result["status"] != "observed":
@@ -2838,7 +3738,7 @@ def _focus_upstream_named_import_calls(importer_rows, file_index, selected, targ
     return result
 
 
-def _focus_same_file_direct_calls(record, selected, target, limit, budget):
+def _focus_same_file_direct_calls(record, selected, target, limit, budget, *, _deferred_exact=None):
     """Reverse parser-bound direct calls in the selected file; never infer execution."""
     result = {"status": "not_applicable", "items": [], "returned": 0, "omitted": None,
               "visited_records": 0, "relation": "same_file_direct_call_candidate",
@@ -2858,7 +3758,7 @@ def _focus_same_file_direct_calls(record, selected, target, limit, budget):
     result["status"] = "observed"
     matched = 0
     partial = False
-    for caller in symbols:
+    for caller_index, caller in enumerate(symbols):
         if result["visited_records"] >= budget:
             result.update(status="incomplete_scan", reason="same_file_caller_budget_exhausted")
             break
@@ -2872,20 +3772,16 @@ def _focus_same_file_direct_calls(record, selected, target, limit, budget):
         if not isinstance(evidence, dict):
             result.update(status="unavailable", reason="parser_call_evidence_not_indexed")
             break
-        if evidence.get("binding_scope") != "single_file_lexical_direct_callable":
-            result.update(status="unavailable", reason="caller_binding_scope_unavailable")
+        if not same_file_direct_call_header_current(evidence, source_hash=target["source_hash"]):
+            result.update(status="unavailable", reason="caller_call_coordinates_unqualified")
             break
-        if evidence.get("status") not in {"observed", "incomplete_scan"}:
+        if evidence["status"] not in {"observed", "incomplete_scan"}:
             result.update(status="unavailable", reason="caller_binding_unavailable")
             break
-        calls = evidence.get("calls")
-        if (not isinstance(calls, list) or type(evidence.get("omitted")) is not int
-                or evidence["omitted"] < 0 or len(calls) > 64):
-            result.update(status="unavailable", reason="caller_call_evidence_malformed")
-            break
+        calls = evidence["calls"]
         if evidence["status"] == "incomplete_scan" or evidence["omitted"]:
             partial = True
-        for call in calls:
+        for call_index, call in enumerate(calls):
             if result["visited_records"] >= budget:
                 result.update(status="incomplete_scan", reason="same_file_caller_budget_exhausted")
                 break
@@ -2896,8 +3792,8 @@ def _focus_same_file_direct_calls(record, selected, target, limit, budget):
             line, end_line = call.get("line"), call.get("end_line")
             start, end = caller.get("line"), caller.get("end_line")
             if not (isinstance(caller.get("name"), str) and caller["name"]
-                    and isinstance(call.get("target_symbol"), str) and call["target_symbol"]
-                    and type(call.get("target_start")) is int and call["target_start"] >= 0
+                    and same_file_direct_call_row_valid(call,
+                        file_size=record.get("size"), line_count=record.get("loc"))
                     and all(type(value) is int for value in (line, end_line, start, end))
                     and 0 < start <= line <= end_line <= end):
                 result.update(status="unavailable", reason="caller_call_span_unavailable")
@@ -2914,6 +3810,9 @@ def _focus_same_file_direct_calls(record, selected, target, limit, budget):
                     "caller": {key: target[key] for key in
                                ("atlas_ref", "target_ref", "target_file", "source_hash")},
                     "runtime_execution": "not_established"})
+                if _deferred_exact is not None:
+                    _deferred_exact.setdefault("origins", []).append(_ReverseImportOrigin(
+                        result["items"][-1], record, caller, caller_index, call_index, call))
         if result["status"] != "observed":
             break
     if result["status"] == "observed" and partial:
@@ -2938,7 +3837,10 @@ def project_state_flow_focus(atlas: dict, *, project: str, file: str, symbol: st
                              _deferred_optional_alias_invocations: dict | None = None,
                              _deferred_returned_parameter_calls: dict | None = None,
                              _deferred_returned_context_calls: dict | None = None,
-                             _deferred_returned_unbraced_calls: dict | None = None) -> dict:
+                             _deferred_returned_unbraced_calls: dict | None = None,
+                             _deferred_reverse_imports: dict | None = None,
+                              _deferred_same_file_calls: dict | None = None,
+                              _source_query_context: dict | None = None) -> dict:
     """Project stored evidence only; identifier references are not data-flow edges."""
     limit = max(1, int(max_items))
     budget = max(1, int(scan_limit))
@@ -3134,7 +4036,7 @@ def project_state_flow_focus(atlas: dict, *, project: str, file: str, symbol: st
                     row, limit, budget - result["visited_records"])
                 result["visited_records"] += context["setter_calls"]["visited_records"]
             result["direct_callees"] = _focus_direct_callees(
-                context["import_calls"], result["import_candidates"], files, project,
+                context["import_calls"], record, files, project,
                 limit, budget - result["visited_records"], file_index=file_index)
             result["visited_records"] += result["direct_callees"]["visited_records"]
             if "local_arrow_import_call_evidence" in row:
@@ -3142,13 +4044,16 @@ def project_state_flow_focus(atlas: dict, *, project: str, file: str, symbol: st
                     record, row, limit, budget - result["visited_records"])
                 result["visited_records"] += context["local_arrow_import_calls"]["visited_records"]
                 result["local_arrow_import_callees"] = _focus_direct_callees(
-                    context["local_arrow_import_calls"], result["import_candidates"], files, project,
+                    context["local_arrow_import_calls"], record, files, project,
                     limit, budget - result["visited_records"], file_index=file_index)
                 result["local_arrow_import_callees"]["relation"] = "local_arrow_named_import_direct_export_orientation"
                 result["visited_records"] += result["local_arrow_import_callees"]["visited_records"]
             if not declaring and row.get("type") in {"Function", "Arrow", "Hook", "Component"}:
+                if _deferred_same_file_calls is not None:
+                    _deferred_same_file_calls.update(record=record, symbol=row, origins=[])
                 result["same_file_direct_calls"] = _focus_same_file_direct_calls(
-                    record, row, result["target"], limit, budget - result["visited_records"])
+                    record, row, result["target"], limit, budget - result["visited_records"],
+                    _deferred_exact=_deferred_same_file_calls)
                 result["visited_records"] += result["same_file_direct_calls"]["visited_records"]
                 file_identity = hashlib.sha256()
                 if file_identities is not None and file_identity_complete:
@@ -3157,10 +4062,18 @@ def project_state_flow_focus(atlas: dict, *, project: str, file: str, symbol: st
                 indexed_importers = select_resolved_module_importers(
                     project_data, files, result["target"], file_order,
                     file_identity.hexdigest() if file_identities is not None and file_identity_complete else None)
+                if _source_query_context is not None:
+                    _source_query_context.update(project=project, project_data=project_data, files=files,
+                        file_index=file_index, importer_rows=importer_rows,
+                        root_record=record, root_symbol=row,
+                        returned_importer_rows=importer_rows if indexed_importers is None else indexed_importers)
+                if _deferred_reverse_imports is not None:
+                    _deferred_reverse_imports.update(record=record, symbol=row, file_index=file_index,
+                        auxiliary_inputs=project_data.get("typescript_auxiliary_inputs"), origins=[])
                 result["upstream_direct_import_calls"] = _focus_upstream_named_import_calls(
                     importer_rows if indexed_importers is None else indexed_importers,
                     file_index, row, result["target"], project, limit,
-                    budget - result["visited_records"])
+                    budget - result["visited_records"], _deferred_exact=_deferred_reverse_imports)
                 result["upstream_direct_import_calls"]["importer_lookup"] = (
                     "bounded_file_import_scan" if indexed_importers is None
                     else "same_snapshot_resolved_module_importer_index")
@@ -3236,7 +4149,8 @@ def project_state_flow_focus(atlas: dict, *, project: str, file: str, symbol: st
                 if _deferred_result_use is not None:
                     # MCP settles pre-existing return/packet budgets first. Pass
                     # selected references, not another Atlas load or symbol walk.
-                    _deferred_result_use.update(record=record, symbol=row)
+                    _deferred_result_use.update(record=record, symbol=row, file_index=file_index,
+                                                auxiliary_inputs=project_data.get("typescript_auxiliary_inputs"))
                 else:
                     context["local_arrow_result_uses"] = _focus_local_arrow_result_uses(
                         record, row, limit, budget - result["visited_records"],
@@ -3252,10 +4166,10 @@ def project_state_flow_focus(atlas: dict, *, project: str, file: str, symbol: st
             if "jsx_prop_callback_evidence" in row:
                 if _deferred_jsx_callbacks is not None:
                     _deferred_jsx_callbacks.update(record=record, symbol=row, files=files, project=project,
-                                                   imports=result["import_candidates"])
+                                                   file_index=file_index)
                 else:
                     context["jsx_prop_callbacks"] = _focus_jsx_prop_callbacks(
-                        record, row, result["import_candidates"], files, project,
+                        record, row, file_index, files, project,
                         limit, budget - result["visited_records"])
                     result["visited_records"] += context["jsx_prop_callbacks"]["visited_records"]
             if "returned_local_callback_evidence" in row:
@@ -3328,4 +4242,283 @@ def project_state_flow_focus(atlas: dict, *, project: str, file: str, symbol: st
                     context["returned_callback_parameter_unbraced_if_calls"] = _focus_returned_callback_parameter_unbraced(
                         record, row, limit, budget - result["visited_records"])
                     result["visited_records"] += context["returned_callback_parameter_unbraced_if_calls"]["visited_records"]
+    return result
+
+
+def plan_workspace_import_sources(atlas, focus, package_policy, *, limit, budget, admission_policy=None, metadata_policy=None,
+                                  source_caller="", alias_guard=None, primary_identity=None, namespace_limit=None, query_policy=None):
+    """Plan stored descriptors or one explicit caller; no acquisition or resolver."""
+    from tools.core.workspace_package_source_contract import importer_catalog_valid, source_scope_valid, fingerprint
+    view = {"version":"workspace_import_source_relations_v1", "status":"unavailable",
+        "reason":"workspace_catalogue_unavailable", "records":[], "record_count":None,
+        "shown":0, "omitted":None, "visited_records":0, "withheld_reasons":{},
+        "coverage":"recorded_package_source_candidate_imports_only",
+        "current_resolution":"not_rechecked", "runtime_execution":"not_performed",
+        "runtime_value_transfer":"not_established", "whole_graph_completeness":"not_established"}
+    plan={"view":view,"entries":[],"catalogue":None,"catalogue_value":None}
+    if source_caller:
+        return _plan_workspace_explicit_caller(plan, atlas, focus, package_policy,
+            source_caller=source_caller, alias_guard=alias_guard, primary_identity=primary_identity,
+            namespace_limit=namespace_limit, limit=limit, budget=budget,
+            admission_policy=admission_policy, metadata_policy=metadata_policy, query_policy=query_policy)
+    project=focus.get("selector",{}).get("project");target=focus.get("target",{})
+    header=atlas.get(project,{}).get("project",{})
+    context=header.get("workspace_package_sources");catalogue=header.get("workspace_package_importers")
+    if (type(limit) is not int or limit<1 or type(budget) is not int or budget<1
+            or not isinstance(catalogue,dict) or not isinstance(context,dict)
+            or not isinstance(catalogue.get("records"),list)
+            or not isinstance(context.get("packages"),list) or not isinstance(context.get("projects"),dict)):
+        return plan
+    cost=2+len(catalogue["records"])+2*len(context.get("packages",[]))+len(context.get("projects",{}))
+    from tools.core.workspace_package_source_contract import SHARED_INPUT_VERSION,shared_work_profile,shared_validation_work,shared_pair_work
+    work=None
+    if context.get("version")==SHARED_INPUT_VERSION:
+        work=shared_work_profile(context,package_policy)
+        if work is None:return plan
+        cost=2+shared_validation_work(work)+2*len(catalogue["records"])+min(limit,len(catalogue["records"]))*shared_pair_work(work,package_policy)
+    if cost>budget:
+        view["reason"]="workspace_catalogue_shared_work_limit";return plan
+    view["visited_records"]=cost
+    if not source_scope_valid(context,header.get("workspace_package_source_scope")):return plan
+    if not importer_catalog_valid(catalogue,context,package_policy,project=project,
+                                  admission_policy=admission_policy, metadata_policy=metadata_policy):return plan
+    plan.update(catalogue=catalogue,catalogue_value=fingerprint(catalogue),target_project=project)
+    for descriptor in catalogue["records"]:
+        if descriptor["target_ref"]!=target.get("atlas_ref"):continue
+        cp,rel=descriptor["caller_ref"].split("::")
+        record=atlas.get(cp,{}).get("files",{}).get(rel)
+        imports=record.get("import_records") if isinstance(record,dict) else None
+        index=descriptor["caller_import_record_index"]
+        if not isinstance(imports,list) or not 0<=index<len(imports):
+            view["withheld_reasons"]["workspace_caller_metadata_unavailable"]=1;continue
+        row=imports[index];candidate=row.get("workspace_source_candidate") if isinstance(row,dict) else None
+        if not isinstance(candidate,dict) or fingerprint(candidate)!=descriptor["route_fingerprint"]:
+            view["withheld_reasons"]["workspace_descriptor_changed"]=1;continue
+        if len(plan["entries"])>=limit:
+            view["withheld_reasons"]["workspace_candidate_item_limit"]=1;continue
+        plan["entries"].append({"descriptor":descriptor,"caller_project":cp,"caller_rel":rel,
+            "caller_record":record,"import_record":row,"candidate":candidate} | ({"workspace_work_profile":work} if work is not None else {}))
+    view.update(status="partial",reason="workspace_candidates_require_native_qualification")
+    return plan
+
+
+def _plan_workspace_explicit_caller(plan, atlas, focus, policy, *, source_caller,
+        alias_guard, primary_identity, namespace_limit, limit, budget, admission_policy, metadata_policy, query_policy):
+    """Select one explicit file over held primary metadata, never a target scan."""
+    from tools.core.workspace_package_source_contract import (
+        exact_source_caller, query_source_policy_valid, alias_guard_valid, context_valid,
+        source_scope_valid, shared_work_profile, shared_validation_work, shared_pair_work,
+        fingerprint, wire_size, QuerySourceSelection, digest, query_relative_path, importer_catalog_valid)
+    from tools.core.path_engine import workspace_import_source_candidate
+    from pathlib import Path
+    import json
+    view = plan["view"]
+    view.update(reason="workspace_query_inputs_unavailable",
+        selection_origin="query_scoped_from_verified_primary", source_caller=source_caller,
+        coverage="explicit_caller_file_source_associations_only")
+    selected = exact_source_caller(source_caller, policy)
+    tp = focus.get("selector", {}).get("project")
+    target_ref = focus.get("target", {}).get("atlas_ref")
+    name = focus.get("selector", {}).get("symbol")
+    if (selected is None or not query_source_policy_valid(query_policy) or not primary_identity
+            or type(limit) is not int or limit < 1 or type(budget) is not int or budget < 1
+            or type(namespace_limit) is not int or namespace_limit < 1 or not name):
+        return plan
+    cp, rel = selected
+    if cp == tp:
+        view["reason"] = "workspace_query_requires_distinct_projects"; return plan
+    header = atlas.get(cp, {}).get("project", {})
+    th = atlas.get(tp, {}).get("project", {})
+    context = header.get("workspace_package_sources")
+    tc = th.get("workspace_package_sources")
+    work = shared_work_profile(context, policy) if isinstance(context, dict) else None
+    if work is None or not isinstance(tc, dict):
+        return plan
+    receipt_work=alias_guard.get("input_work") if isinstance(alias_guard,dict) else None
+    if type(receipt_work) is not int or receipt_work<1:return plan
+    base = receipt_work + 4 * shared_validation_work(work)
+    if base > budget:
+        view["reason"] = "workspace_query_shared_work_limit"; return plan
+    view["visited_records"] = base
+    if (context.get("version") != query_policy["input_version"]
+            or not context_valid(context, policy, project=cp, admission_policy=admission_policy, metadata_policy=metadata_policy)
+            or not context_valid(tc, policy, project=tp, admission_policy=admission_policy, metadata_policy=metadata_policy)
+            or not source_scope_valid(context, header.get("workspace_package_source_scope"))
+            or not source_scope_valid(tc, th.get("workspace_package_source_scope"))
+            or context["input_identity"] != tc["input_identity"]
+            or not importer_catalog_valid(header.get("workspace_package_importers"),context,policy,
+                project=cp,admission_policy=admission_policy,metadata_policy=metadata_policy)
+            or not importer_catalog_valid(th.get("workspace_package_importers"),tc,policy,
+                project=tp,admission_policy=admission_policy,metadata_policy=metadata_policy)
+            or not alias_guard_valid(alias_guard, context, policy)):
+        return plan
+    caller = atlas.get(cp, {}).get("files", {}).get(rel)
+    imports = caller.get("import_records") if isinstance(caller, dict) else None
+    if not isinstance(imports, list):
+        return plan
+    matches = [(i,r) for i,r in enumerate(imports) if isinstance(r,dict)
+        and r.get("kind") == "named" and r.get("scope") == "top_level" and r.get("name") == name]
+    projects = context["metadata_projection"]["materialized_projects"]
+    counts = sum(len(atlas.get(k, {}).get("files", {})) for k in projects)
+    alias_visits = len(alias_guard["scopes"]) + sum(len(x["path_aliases"]) for x in alias_guard["scopes"])
+    # Reservation covers both constructor validations, paired readers and rechecks.
+    cost = (base + 2 * counts + len(imports) + alias_visits * max(1,len(matches))
+        + len(matches) * 2 * shared_validation_work(work)
+        + min(limit,len(matches)) * shared_pair_work(work, policy))
+    if cost > budget:
+        view["reason"] = "workspace_query_shared_work_limit"; return plan
+    view["visited_records"] = cost
+    namespace = []; size = 2
+    for key in projects:
+        capture = context["scope_admission"]["captures"][key]
+        rows = []
+        for path, info in sorted(atlas.get(key, {}).get("files", {}).items()):
+            if not isinstance(info,dict):
+                return plan
+            if info.get("language") not in {"typescript","javascript"}:
+                continue
+            root = context["projects"][key]
+            expected = path if root == "." else root + "/" + path
+            if (not query_relative_path(path) or info.get("canonical_file_path") is not True
+                    or info.get("parser_evidence",{}).get("status") != "observed"
+                    or info.get("workspace_rel") != expected or not digest(info.get("hash"))
+                    or not info.get("ast_contract_version")):
+                view["reason"]="workspace_query_namespace_unavailable";return plan
+            row = [key,path,expected,info["hash"],info["ast_contract_version"]]
+            size += wire_size(row) + 1
+            if 5 * size > namespace_limit:
+                view["reason"]="workspace_query_namespace_byte_limit";return plan
+            namespace.append(row)
+            rows.append([path,info["hash"],info["ast_contract_version"]])
+        if (len(rows) != capture["source_count"] or fingerprint(rows) != capture["materialized_sha256"]
+                or fingerprint([r[0] for r in rows]) != capture["inventory_sha256"]):
+            view["reason"]="workspace_query_namespace_capture_mismatch";return plan
+    index = {}
+    for key,path,workspace,source_hash,ast in namespace:
+        index.setdefault(workspace,[]).append((key,path,
+            {"workspace_rel":workspace,"hash":source_hash,"ast_contract_version":ast}))
+    entries=[]
+    for i,row in matches:
+        candidate=workspace_import_source_candidate(row.get("raw_source"),
+            str((Path(context["root"])/caller["workspace_rel"]).parent),context["root"],cp,
+            {k:str(Path(context["root"])/v) for k,v in context["projects"].items()},
+            language=caller.get("language"),package_context=context,source_index=index,
+            package_policy=policy,admission_policy=admission_policy,metadata_policy=metadata_policy,
+            scoped_alias_maps=alias_guard["scopes"])
+        if not candidate or candidate["target_ref"] != target_ref:
+            continue
+        if len(entries)>=limit:
+            view["withheld_reasons"]["workspace_candidate_item_limit"]=1;continue
+        descriptor={"caller_ref":source_caller,"caller_import_record_index":i,
+            "target_ref":target_ref,"route_fingerprint":fingerprint(candidate)}
+        entries.append({"descriptor":descriptor,"caller_project":cp,"caller_rel":rel,
+            "caller_record":caller,"import_record":row,"candidate":candidate,"workspace_work_profile":work})
+    import hashlib
+    namespace_json=json.dumps(namespace)
+    alias_json=json.dumps(alias_guard)
+    body={"version":"query_scoped_source_selection_v1","primary_identity":primary_identity,
+        "selector":focus["selector"],"source_caller":source_caller,
+        "context_identity":context["input_identity"],"scope_identity":context["scope_admission"]["scope_identity"],
+        "namespace_sha256":hashlib.sha256(namespace_json.encode()).hexdigest(),"alias_sha256":hashlib.sha256(alias_json.encode()).hexdigest(),
+        "bindings":[{"descriptor":e["descriptor"],"candidate":fingerprint(e["candidate"]),
+            "caller":fingerprint(caller),"import":fingerprint(e["import_record"])} for e in entries]}
+    selection_bytes=wire_size({"context":context,"source_scope":header["workspace_package_source_scope"],
+        "aliases":alias_guard,"selection":body})
+    if (selection_bytes>policy["max_catalog_metadata_bytes"]
+            or any(wire_size(x)>policy["max_record_bytes"] for x in body["bindings"])):
+        view["reason"]="workspace_query_metadata_byte_limit";return plan
+    selection=QuerySourceSelection(json.dumps(body,sort_keys=True),namespace_json,
+        alias_json,fingerprint(body))
+    for entry in entries:
+        entry.update(selection=selection)
+    plan.update(entries=entries,selection=selection)
+    view.update(status="partial",reason="workspace_candidates_require_native_qualification",
+        query_metadata_bytes=selection_bytes,namespace_entries=len(namespace),query_input_bytes=alias_guard["input_bytes"],
+        record_count=None,omitted=None)
+    return plan
+
+
+def prepare_outgoing_call_navigation(focus, query, statuses, parent, admission, *, budget):
+    """Capture existing admitted local-arrow facts late; never resolve another edge."""
+    from copy import deepcopy
+    from tools.core.source_call_origins import OutgoingCallNavigationAdmission, OutgoingCallNavigationFrame
+    result={"frame":None,"visited_records":0,"reason":"outgoing_native_admission_unavailable"}
+    if (type(admission) is not OutgoingCallNavigationAdmission or admission.focus is not focus
+            or admission.query is not query or not callable(admission.qualify)
+            or not isinstance(query,dict) or not isinstance(query.get("files"),dict)
+            or type(budget) is not int or budget<1 or not isinstance(parent,dict)
+            or parent is not focus.get("source_call_relations")
+            or parent.get("status") not in ("observed","partial") or parent.get("basis")!=admission.primary
+            or not isinstance(parent.get("records"),list) or not parent["records"]):
+        return result
+    files=query["files"];record=query.get("root_record");symbol=query.get("root_symbol")
+    target=focus.get("target",{});rel=str(target.get("atlas_ref","")).partition("::")[2]
+    basis=_focus_relation_source_basis(focus,files,statuses,target)
+    if (basis is None or files.get(rel) is not record or not isinstance(record,dict)
+            or not isinstance(symbol,dict) or not isinstance(record.get("symbols"),list)
+            or sum(row is symbol for row in record["symbols"])!=1
+            or focus.get("status")!="selected" or focus.get("source_binding")!="snapshot_and_live_match"):
+        return result
+    evidence=symbol.get("local_arrow_import_call_evidence")
+    raw_rows=evidence.get("records") if isinstance(evidence,dict) else None
+    if not isinstance(raw_rows,list):return result
+    lane=focus.get("local_arrow_import_callees")
+    items=lane.get("items") if isinstance(lane,dict) else None
+    calls=focus.get("symbol_context",{}).get("local_arrow_import_calls")
+    call_rows=calls.get("items") if isinstance(calls,dict) else None
+    if not isinstance(items,list) or not isinstance(call_rows,list):return result
+    # The existing adapter performs one exact-call scan per retained target.
+    cost=8+len(record["symbols"])+len(raw_rows)+sum(6+len(call_rows) for _ in items)
+    cost+=sum(1+len(r.get("nodes",[]))+len(r.get("relations",[])) for r in parent["records"])
+    if cost>budget:
+        result["reason"]="outgoing_capture_shared_work_limit";return result
+    result["visited_records"]=cost
+    if admission.qualify(target,record) is not True:return result
+    checked=_focus_local_arrow_import_calls(record,symbol,len(raw_rows),len(raw_rows))
+    if checked.get("status")!="observed":return result
+    projected=project_source_call_relations(focus,files,statuses,primary_basis=admission.primary)
+    expected=projected.get("records",[])
+    ids=[row.get("record_index") for row in expected]
+    if any(type(i) is not int for i in ids) or len(ids)!=len(set(ids)):return result
+    parent_ids=[row.get("record_index") for row in parent["records"]]
+    if any(type(i) is not int or i<0 for i in parent_ids) or len(parent_ids)!=len(set(parent_ids)):return result
+    lookup=dict(zip(ids,expected));captured=[]
+    endpoints={}
+    for row in parent["records"]:
+        if row!=lookup.get(row.get("record_index")):return result
+        owner=row.get("lexical_owner_span")
+        matches=[call for call in checked["items"] if call["spans"]["owner"]==owner
+            and call["spans"]["call"]==row["nodes"][0]["span"]
+            and all(call.get(k)==row.get("binding",{}).get(k) for k in ("source","localName","importedName","lexical_owner"))]
+        if len(matches)!=1:return result
+        target_node=row["nodes"][1]
+        ref=target_node.get("basis",{}).get("target_ref","")
+        info=files.get(ref.partition("::")[2])
+        candidate=[item for item in items if item.get("target",{}).get("atlas_ref")==ref
+            and item.get("target",{}).get("callable_span")==target_node.get("span")]
+        if not isinstance(info,dict) or not candidate:return result
+        endpoint=candidate[0]["target"]
+        if admission.qualify(endpoint,info) is not True:return result
+        endpoint_basis=_focus_relation_source_basis(focus,files,statuses,endpoint)
+        if endpoint_basis!=target_node["basis"]:return result
+        endpoints[ref]=(endpoint,info,deepcopy(endpoint_basis))
+        captured.append(deepcopy(row))
+    saved_evidence=deepcopy(evidence);saved_projection=deepcopy(projected)
+    symbols=record["symbols"];root_span={k:symbol.get(k) for k in ("start","end","line","end_line")}
+    def current():
+        if (query.get("files") is not files or query.get("root_record") is not record
+                or query.get("root_symbol") is not symbol or files.get(rel) is not record
+                or record.get("symbols") is not symbols or sum(row is symbol for row in symbols)!=1
+                or symbol.get("local_arrow_import_call_evidence") is not evidence or evidence!=saved_evidence
+                or any(symbol.get(k)!=v for k,v in root_span.items())
+                or _focus_relation_source_basis(focus,files,statuses,target)!=basis
+                or admission.qualify(target,record) is not True):
+            return False
+        for ref,(endpoint,info,endpoint_basis) in endpoints.items():
+            if (files.get(ref.partition("::")[2]) is not info or admission.qualify(endpoint,info) is not True
+                    or _focus_relation_source_basis(focus,files,statuses,endpoint)!=endpoint_basis):
+                return False
+        return project_source_call_relations(focus,files,statuses,primary_basis=admission.primary)==saved_projection
+    result.update(frame=OutgoingCallNavigationFrame(focus,query,deepcopy(admission.primary),deepcopy(basis),
+        root_span,parent,tuple(captured),current,cost),reason="outgoing_native_frame_ready")
     return result

@@ -783,6 +783,10 @@ def validate_agent_context_payloads() -> dict[str, Any]:
             ],
         }
     )
+    test_impact_has_source_first_guidance = any(
+        "inspect source_snippets before" in action and "test searches" in action
+        for action in _yaml_list_items(test_impact_brief, "do")
+    )
     confidence_brief = mcp_server._render_confidence_brief(
         {
             "target": "MAIN::src/App.tsx",
@@ -1368,11 +1372,14 @@ def validate_agent_context_payloads() -> dict[str, Any]:
             and "snippet_status: \"included_test_evidence_line\"" in test_impact_brief
             and "6:   it('renders shell', () => {" in test_impact_brief
             and _has_passing_context_budget(test_impact_brief)
-            and "Do not grep the whole test tree before using listed source_snippets" in test_impact_brief
+            and test_impact_has_source_first_guidance
             and "atlas_node" not in test_impact_brief
             and "SOVEREIGN_ELITE" not in test_impact_brief
             and "output/.raw" not in test_impact_brief,
-            {"brief": test_impact_brief[:900]},
+            {
+                "brief": test_impact_brief[:900],
+                "source_first_guidance_present": test_impact_has_source_first_guidance,
+            },
         ),
         _check(
             "test_impact_filled_explains_omitted_test_snippets",

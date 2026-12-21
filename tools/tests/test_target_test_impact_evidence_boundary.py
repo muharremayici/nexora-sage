@@ -514,7 +514,8 @@ def test_brief_uses_candidate_owned_public_ref_without_internal_graph_labels(
     assert f"    target_ref: {json.dumps(expected_ref)}" in brief
     assert f"  - file: {json.dumps(row.get('repo_relative_path') or row['file'])}" in brief
     assert 'target_ref_usage: "SAGE/MCP reference only; not a filesystem path"' in brief
-    assert f'run: {json.dumps(row["run_command"])}' in brief
+    assert f'command_example: {json.dumps(row["run_command"])}' in brief
+    assert 'command_origin: "generic_language_template"' in brief
     assert "static_candidate_ranking_not_behavioral_coverage" in brief
     assert "not_run_by_sage" in brief
     assert payload == before
@@ -538,7 +539,7 @@ def test_public_mcp_machine_and_brief_keep_same_static_boundary(tmp_path: Path, 
         patch.object(server, "_analysis_root_display", return_value=str(tmp_path)),
         patch.object(server, "_target_path_status", return_value={"exists": True, "indexed": True}),
         patch.object(server, "_merge_live_direct_test_candidates", side_effect=lambda payload, *_: payload),
-        patch.object(server, "_attach_test_source_snippets", side_effect=lambda _, payload: payload),
+        patch.object(server, "_attach_test_source_snippets", side_effect=lambda _, payload, **_options: payload),
     ):
         args = {"target_file": "MAIN::src/load.ts", "target_root": str(tmp_path) if external else ""}
         machine = json.loads(server.get_test_impact(**args, format="machine"))

@@ -12,7 +12,7 @@ import pytest
 
 from tools.engines.generate_atlas import AST_CONTRACT_VERSION, _normalize_polyglot_symbols
 from tools.tests.test_state_flow_call_result_property_binding_contract import _native
-from tools.tests.test_state_flow_returned_local_callback_contract import _packet_at_context_budget_check
+from tools.tests.test_state_flow_returned_local_callback_contract import _assert_optional_context_budget
 
 ROOT = Path(__file__).resolve().parents[2]
 KEY = 'call_result_nested_callback_alias_invocation_evidence'
@@ -278,20 +278,12 @@ def test_real_sqlite_mcp_cold_warm_and_item_cap(atlas_run, record_property):
 
 def test_packet_omission_preserves_prior_lanes(atlas_run, monkeypatch):
     from tools.mcp import server
-    from tools.core.agent_packet_budget import context_budget_profile
     target, _, _ = atlas_run
-    baseline = _packet_at_context_budget_check(
+    _assert_optional_context_budget(
         lambda: server.get_state_flow(file='Panel.ts', symbol='owner', target_root=str(target), format='json'),
-        FOCUS, monkeypatch)
-    budget = context_budget_profile(json.dumps(baseline, ensure_ascii=False))['estimated_tokens']
-    monkeypatch.setattr(server, 'DEFAULT_AGENT_PACKET_BUDGET_TOKENS', budget)
-    limited = json.loads(server.get_state_flow(file='Panel.ts', symbol='owner', target_root=str(target), format='json'))
-    assert FOCUS not in limited['symbol_context']
-    assert limited['symbol_context'] == baseline['symbol_context']
-    assert context_budget_profile(json.dumps(limited, ensure_ascii=False), budget_tokens=budget)['status'] == 'pass'
-    action = limited['next_action'].lower()
-    assert 'nested alias' in action or 'nested' in action.replace('/', ' ').replace(';', ' ').split()
-    assert 'absence' in action
+        FOCUS, monkeypatch,
+        exhausted_reason='focus_nested_alias_context_budget_exhausted',
+        omission_word='nested')
 
 
 @pytest.mark.parametrize('damage', ['none', 'legacy', 'source_drift', 'corrupt_primary', 'poison_cache', 'scan_budget'])

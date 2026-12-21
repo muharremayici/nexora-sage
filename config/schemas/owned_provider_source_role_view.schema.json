@@ -1,0 +1,212 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "status",
+    "scope",
+    "image_sha256",
+    "envelope_sha256",
+    "source_path_sha256",
+    "raw_sha256",
+    "parser_sha256",
+    "host_sha256",
+    "input_role",
+    "size_bytes",
+    "program_source_file_membership",
+    "atlas_correspondence",
+    "actual_accepted",
+    "origin_authenticated",
+    "production_enabled",
+    "semantic_lineage",
+    "native_project_equivalent",
+    "cache_eligible",
+    "publication_authority",
+    "snapshot_bound",
+    "source_grounded_for_inspection",
+    "one_shot_edit_ready",
+    "mutation_proposed",
+    "cost"
+  ],
+  "properties": {
+    "version": {
+      "type": "string",
+      "const": "v1-private-held-provider-source-role-view"
+    },
+    "status": {
+      "type": "string",
+      "const": "PRIVATE_HELD_IMAGE_SOURCE_ROLE_NOT_ADMITTED"
+    },
+    "scope": {
+      "type": "string",
+      "const": "held_image_input_only"
+    },
+    "image_sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "envelope_sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "source_path_sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "raw_sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "parser_sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "host_sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "input_role": {
+      "type": "string",
+      "minLength": 1
+    },
+    "size_bytes": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "program_source_file_membership": {
+      "type": "string",
+      "const": "not_evaluated"
+    },
+    "atlas_correspondence": {
+      "type": "string",
+      "const": "not_evaluated"
+    },
+    "actual_accepted": {
+      "type": "boolean",
+      "const": false
+    },
+    "origin_authenticated": {
+      "type": "boolean",
+      "const": false
+    },
+    "production_enabled": {
+      "type": "boolean",
+      "const": false
+    },
+    "semantic_lineage": {
+      "type": "boolean",
+      "const": false
+    },
+    "native_project_equivalent": {
+      "type": "boolean",
+      "const": false
+    },
+    "cache_eligible": {
+      "type": "boolean",
+      "const": false
+    },
+    "publication_authority": {
+      "type": "boolean",
+      "const": false
+    },
+    "snapshot_bound": {
+      "type": "boolean",
+      "const": false
+    },
+    "source_grounded_for_inspection": {
+      "type": "boolean",
+      "const": false
+    },
+    "one_shot_edit_ready": {
+      "type": "boolean",
+      "const": false
+    },
+    "mutation_proposed": {
+      "type": "boolean",
+      "const": false
+    },
+    "cost": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "basis",
+        "owned_metadata_bytes",
+        "owned_content_bytes",
+        "query_wire_bytes",
+        "parsed_query_bytes",
+        "selection_metadata_bytes",
+        "failure_metadata_bytes",
+        "attempt_metadata_bytes",
+        "output_bytes",
+        "additional_metadata_bytes",
+        "logical_charge_bytes",
+        "logical_image_bytes",
+        "remaining_metadata_bytes",
+        "metadata_limit_bytes",
+        "image_limit_bytes"
+      ],
+      "properties": {
+        "basis": {
+          "type": "string",
+          "const": "one_query_with_held_image_baseline_not_heap_or_aggregate_retention"
+        },
+        "owned_metadata_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "owned_content_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "query_wire_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "parsed_query_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "selection_metadata_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "failure_metadata_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "attempt_metadata_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "output_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "additional_metadata_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "logical_charge_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "logical_image_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "remaining_metadata_bytes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "metadata_limit_bytes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "image_limit_bytes": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    }
+  }
+}

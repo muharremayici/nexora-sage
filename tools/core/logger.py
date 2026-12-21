@@ -1,4 +1,5 @@
 import logging
+import os
 from logging.handlers import RotatingFileHandler
 import sys
 from pathlib import Path
@@ -26,13 +27,17 @@ ch.setLevel(logging.INFO)
 ch.setFormatter(formatter)
 logger.addHandler(ch)
 
-# Ensure output dir exists before file handler is created
-Path(native_filesystem_path(LOGS_DIR)).mkdir(parents=True, exist_ok=True)
+# An explicit operator/owned-run sink changes diagnostics only, never raw artefacts.
+_log_override = os.environ.get("CODEMAPS_LOG_DIR")
+_file_log_directory = Path(_log_override) if _log_override else LOGS_DIR
+if _log_override and (not _file_log_directory.is_absolute() or chr(0) in _log_override):
+    raise ValueError("CODEMAPS_LOG_DIR must be an absolute directory")
+Path(native_filesystem_path(_file_log_directory)).mkdir(parents=True, exist_ok=True)
 
 # Rotating File Handler
 # Max 5 MB per file, keep 5 backups (pipeline.log.1, pipeline.log.2, etc.)
 fh = RotatingFileHandler(
-    native_filesystem_path(LOGS_DIR / "pipeline.log"),
+    native_filesystem_path(_file_log_directory / "pipeline.log"),
     maxBytes=5 * 1024 * 1024, 
     backupCount=5, 
     encoding="utf-8"

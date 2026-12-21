@@ -503,9 +503,9 @@ def node_ast_cache_state(
 ) -> dict[str, Any]:
     """Verify the bounded TypeScript runtime against its manifest and lock identity."""
 
-    manifest = root / str(node_contract.get("package_manifest") or "")
-    lockfile = manifest.parent / "package-lock.json"
-    marker = root / str(node_contract.get("bundled_typescript_marker") or "")
+    from tools.core.installation_dependency_layout import node_dependency_layout
+    layout = node_dependency_layout(node_contract, root=root)
+    manifest, lockfile, marker = (layout[key] for key in ("manifest", "lockfile", "marker"))
     content_identity = _dependency_content_identity([manifest, lockfile], root=root)
     expected_version = locked_version = installed_version = None
     errors: list[str] = []

@@ -12,7 +12,7 @@ if str(CODE_MAPS_DIR) not in sys.path:
     sys.path.insert(0, str(CODE_MAPS_DIR))
 
 from tools.core.config import CONFIG_DIR, RAW_DIR, REPORTS_DIR, save_json_atomic, save_text_atomic
-from tools.core.json_io import load_json_file
+from tools.core.json_io import capture_unmanaged_json_text
 
 
 ECOSYSTEM_ENGINE = CODE_MAPS_DIR / "tools" / "engines" / "react_ecosystem_analyzer.py"
@@ -62,10 +62,10 @@ def _provider_pattern_errors(data_providers: Any) -> list[dict[str, Any]]:
 def run_validation() -> dict[str, Any]:
     ecosystem_engine_text = ECOSYSTEM_ENGINE.read_text(encoding="utf-8", errors="replace")
     state_data_engine_text = STATE_DATA_ENGINE.read_text(encoding="utf-8", errors="replace")
-    ecosystem_policy_text = ECOSYSTEM_POLICY.read_text(encoding="utf-8", errors="replace") if ECOSYSTEM_POLICY.exists() else ""
-    state_data_policy_text = STATE_DATA_POLICY.read_text(encoding="utf-8", errors="replace") if STATE_DATA_POLICY.exists() else ""
-    ecosystem_policy = load_json_file(ECOSYSTEM_POLICY, {})
-    state_data_policy = load_json_file(STATE_DATA_POLICY, {})
+    ecosystem_capture = capture_unmanaged_json_text(ECOSYSTEM_POLICY, {})
+    state_data_capture = capture_unmanaged_json_text(STATE_DATA_POLICY, {})
+    ecosystem_policy_text, ecosystem_policy = ecosystem_capture.text, ecosystem_capture.data
+    state_data_policy_text, state_data_policy = state_data_capture.text, state_data_capture.data
     if not isinstance(ecosystem_policy, dict):
         ecosystem_policy = {}
     if not isinstance(state_data_policy, dict):

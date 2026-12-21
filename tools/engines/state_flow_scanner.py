@@ -4,6 +4,7 @@ Scans source code specifically for Zustand stores and TanStack React Query usage
 to map the data flow and state consumption across the architecture.
 """
 
+from tools.core.polyglot_imports import import_binding_admission_current
 import json
 import time
 from collections import defaultdict
@@ -96,6 +97,7 @@ def _bound_hook_import_calls(file_data: dict) -> dict[tuple[str, str], tuple[lis
         if (not isinstance(name, str) or not name or type(start) is not int or type(end) is not int
                 or not 0 < start <= end or not isinstance(evidence, dict)
                 or evidence.get("status") != "observed"
+                or not import_binding_admission_current(evidence)
                 or evidence.get("binding_scope") != "single_file_lexical_import"
                 or not isinstance(evidence.get("calls"), list)):
             continue

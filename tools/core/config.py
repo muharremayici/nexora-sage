@@ -6,6 +6,7 @@ import tempfile
 import time
 from fnmatch import fnmatchcase
 from pathlib import Path
+from tools.core import preflight_startup
 from tools.core.text_normalizer import deep_repair
 from tools.core.language_registry import (
     config_file_marker_map,
@@ -27,7 +28,7 @@ from tools.core.installation_identity import (
 )
 from tools.core.jsonc import loads_jsonc
 from tools.core.unmanaged_atomic_io import native_filesystem_path
-from tools.core.external_target_generation import external_target_output_slug
+from tools.core.external_generation_locator import external_target_output_slug
 from tools.core.target_repository_trust import is_target_path_contained
 
 # Directory setup
@@ -669,35 +670,7 @@ def _requested_target_projects_from_environment(
     )
 
 
-def load_external_target_preflight_receipt(
-    target_path: Path,
-    *,
-    source_env: dict[str, str] | None = None,
-    require_freshness: bool = False,
-) -> dict | None:
-    """Load only the exact receipt explicitly transported by the launching command."""
-    env = source_env if isinstance(source_env, dict) else os.environ
-    receipt_value = str(env.get("CODEMAPS_TARGET_PREFLIGHT_RECEIPT") or "").strip()
-    if not receipt_value:
-        return None
-    receipt_path = Path(receipt_value).expanduser().resolve()
-    native_receipt_path = Path(native_filesystem_path(receipt_path))
-    expected_hash = str(
-        env.get("CODEMAPS_TARGET_PREFLIGHT_RECEIPT_SHA256") or ""
-    ).strip().lower()
-    if not expected_hash:
-        raise RuntimeError("External target Preflight receipt hash is missing")
-    try:
-        receipt_bytes = native_receipt_path.read_bytes()
-    except OSError as exc:
-        raise RuntimeError(f"External target Preflight receipt is unreadable: {receipt_path}") from exc
-    actual_hash = hashlib.sha256(receipt_bytes).hexdigest()
-    if actual_hash != expected_hash:
-        raise RuntimeError("External target Preflight receipt content identity mismatch")
-    try:
-        receipt = json.loads(receipt_bytes.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise RuntimeError("External target Preflight receipt is invalid JSON") from exc
+def _qualify_external_target_preflight_receipt(receipt, target_path, receipt_path, requested_projects):
     if not isinstance(receipt, dict) or receipt.get("meta", {}).get("kind") != "external_target_preflight":
         raise RuntimeError("External target Preflight receipt kind is invalid")
     run_id = str(receipt.get("meta", {}).get("run_id") or "").strip()
@@ -718,7 +691,7 @@ def load_external_target_preflight_receipt(
             if str(value).strip()
         }
     )
-    if receipt_projects != _requested_target_projects_from_environment(env):
+    if receipt_projects != requested_projects:
         raise RuntimeError("External target Preflight receipt project-filter identity mismatch")
     if str(summary.get("status") or "").upper() not in {"PASS", "ATTENTION"}:
         raise RuntimeError("External target Preflight receipt is not authorized for runtime use")
@@ -790,6 +763,40 @@ def load_external_target_preflight_receipt(
         for field in ("aliases", "evidence_files", "scoped_alias_maps")
     ):
         raise RuntimeError("External target Preflight alias observation is incomplete")
+    return summary
+
+
+def load_external_target_preflight_receipt(
+    target_path: Path,
+    *,
+    source_env: dict[str, str] | None = None,
+    require_freshness: bool = False,
+) -> dict | None:
+    """Load only the exact receipt explicitly transported by the launching command."""
+    env = source_env if isinstance(source_env, dict) else os.environ
+    receipt_value = str(env.get("CODEMAPS_TARGET_PREFLIGHT_RECEIPT") or "").strip()
+    if not receipt_value:
+        return None
+    receipt_path = Path(receipt_value).expanduser().resolve()
+    native_receipt_path = Path(native_filesystem_path(receipt_path))
+    expected_hash = str(
+        env.get("CODEMAPS_TARGET_PREFLIGHT_RECEIPT_SHA256") or ""
+    ).strip().lower()
+    if not expected_hash:
+        raise RuntimeError("External target Preflight receipt hash is missing")
+    try:
+        receipt_bytes = native_receipt_path.read_bytes()
+    except OSError as exc:
+        raise RuntimeError(f"External target Preflight receipt is unreadable: {receipt_path}") from exc
+    actual_hash = hashlib.sha256(receipt_bytes).hexdigest()
+    if actual_hash != expected_hash:
+        raise RuntimeError("External target Preflight receipt content identity mismatch")
+    try:
+        receipt = json.loads(receipt_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise RuntimeError("External target Preflight receipt is invalid JSON") from exc
+    summary = _qualify_external_target_preflight_receipt(receipt, target_path, receipt_path,
+                                                          _requested_target_projects_from_environment(env))
     if require_freshness:
         recorded_identity = summary.get("target_observation_identity")
         if not isinstance(recorded_identity, dict) or recorded_identity.get("status") != "complete":
@@ -858,8 +865,71 @@ def _fallback_target_policy(target_path: Path, topology: dict) -> dict:
     )
 
 
-def _apply_target_root_override(config: dict) -> dict:
+
+
+def workspace_query_source_policy():
+    from tools.core.analysis_snapshot_policy import workspace_query_source_policy as project_policy
+    return project_policy()
+
+
+def load_recorded_workspace_alias_guard(raw_dir, context, *, max_bytes, work_budget):
+    """Read the exact immutable observation; never refresh or resolve the target."""
+    from tools.core.json_syntax import loads_json_strict
+    from tools.core.workspace_package_source_contract import alias_guard_valid, fingerprint, digest
+    authority = context["scope_admission"]["authority"]
+    run = authority["provenance_run_id"]
+    import re
+    if (authority["provenance_kind"] != "external_target_preflight_receipt"
+            or not re.fullmatch(r"preflight-[0-9a-f]{16}", run)
+            or not digest(authority["provenance_identity"])
+            or type(max_bytes) is not int or max_bytes < 1
+            or type(work_budget) is not int or work_budget < 1):
+        raise ValueError("workspace_recorded_alias_binding_unavailable")
+    root = Path(raw_dir).resolve()
+    receipt_path = root / "runs" / (run + ".json")
+    if (root.name != ".raw" or receipt_path.resolve() != receipt_path
+            or not receipt_path.resolve().is_relative_to(root)):
+        raise ValueError("workspace_recorded_alias_path_unavailable")
+    with Path(native_filesystem_path(receipt_path)).open("rb") as stream:
+        data = stream.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise ValueError("workspace_recorded_alias_input_budget")
+    if hashlib.sha256(data).hexdigest() != authority["provenance_identity"]:
+        raise ValueError("workspace_recorded_alias_identity_mismatch")
+    receipt = loads_json_strict(data.decode("utf-8"))
+    # Decode/hash bytes have a separate input ceiling; structural work is shared.
+    pending=[receipt]; work=0
+    while pending:
+        value=pending.pop(); work+=1
+        if work+len(pending)>work_budget:
+            raise ValueError("workspace_recorded_alias_work_limit")
+        if isinstance(value,dict):
+            work+=len(value)
+            if work+len(pending)+len(value)>work_budget:
+                raise ValueError("workspace_recorded_alias_work_limit")
+            pending.extend(value.values())
+        elif isinstance(value,list):
+            if work+len(pending)+len(value)>work_budget:
+                raise ValueError("workspace_recorded_alias_work_limit")
+            pending.extend(value)
+    _qualify_external_target_preflight_receipt(receipt, Path(context["root"]),
+        receipt_path, sorted(authority["effective_projects"]))
+    if receipt["meta"]["run_id"] != run:
+        raise ValueError("workspace_recorded_alias_run_mismatch")
+    maps = receipt["summary"]["runtime_observation"]["observed_path_aliases"]["scoped_alias_maps"]
+    guard = {"version": "recorded_workspace_alias_guard_v1", "root": context["root"],
+        "workspace_input_identity": context["input_identity"],
+        "preflight_run": run, "preflight_sha256": authority["provenance_identity"],
+        "scopes": maps, "input_bytes": len(data), "input_work": work}
+    from tools.core.analysis_snapshot_policy import workspace_package_policy
+    if not alias_guard_valid(guard, context, workspace_package_policy()):
+        raise ValueError("workspace_recorded_alias_observation_unavailable")
+    return guard
+
+
+def _apply_target_root_override(config: dict, *, defer_workspace_aliases: bool = False) -> dict:
     """Apply a per-process external target root without rewriting compiled config."""
+    preflight_startup.phase("target_override")
     target_root = os.environ.get("CODEMAPS_TARGET_ROOT")
     if not target_root:
         return config
@@ -870,8 +940,10 @@ def _apply_target_root_override(config: dict) -> dict:
     else:
         target_path = target_path.resolve()
 
+    preflight_startup.phase("receipt_lookup")
     preflight_receipt = _load_external_target_preflight_receipt(target_path)
     if preflight_receipt is not None:
+        preflight_startup.phase("receipt_projection")
         summary = preflight_receipt["summary"]
         runtime_observation = summary["runtime_observation"]
         scope_projection = summary["analysis_scope"]
@@ -917,22 +989,33 @@ def _apply_target_root_override(config: dict) -> dict:
         effective_target_policy = summary["target_policy"]
         observation_source = "external_target_preflight_receipt"
     else:
+        preflight_startup.phase("dependency_and_config_hints")
         deps = _target_dependency_names(target_path)
         bundler = _infer_target_bundler(target_path, deps)
         path_aliases = _infer_target_path_aliases(target_path)
-        observed_path_aliases = _observe_target_path_aliases(target_path)
+        if defer_workspace_aliases:
+            preflight_startup.phase("workspace_aliases_deferred")
+            observed_path_aliases = None
+        else:
+            preflight_startup.phase("workspace_alias_discovery")
+            observed_path_aliases = _observe_target_path_aliases(target_path)
+        preflight_startup.phase("plugins_and_architecture")
         plugins = _infer_target_plugins(target_path, deps, bundler)
         architecture = _infer_target_architecture(target_path, deps, bundler)
+        preflight_startup.phase("main_project_scope")
         scope_projection = external_target_scope_projection(target_path)
         if scope_projection.get("status") != "resolved":
             raise RuntimeError(
                 "External target project scope is invalid: "
                 f"{scope_projection.get('resolution_basis')}"
             )
+        preflight_startup.phase("repository_topology")
         topology = external_target_repository_topology(target_path, scope_projection)
+        preflight_startup.phase("selected_project_policies")
         effective_target_policy = _fallback_target_policy(target_path, topology)
         observation_source = "runtime_recomputed_fallback"
 
+    preflight_startup.phase("runtime_projection")
     overridden = dict(config)
     overridden["workspace_root"] = str(target_path)
     overridden["variations"] = topology["selected_projects"]
@@ -957,7 +1040,6 @@ def _apply_target_root_override(config: dict) -> dict:
         **(config.get("environment", {}) if isinstance(config.get("environment"), dict) else {}),
         "bundler": bundler,
         "path_aliases": path_aliases,
-        "scoped_path_aliases": observed_path_aliases["scoped_alias_maps"],
     }
     overridden["_target_root_override"] = {
         "enabled": True,
@@ -1022,10 +1104,16 @@ def _apply_target_root_override(config: dict) -> dict:
             "file_ownership_contract": topology["file_ownership_contract"],
         },
         "path_aliases": sorted(path_aliases.keys()),
-        "observed_path_aliases": observed_path_aliases["aliases"],
-        "path_alias_evidence_files": observed_path_aliases["evidence_files"],
         "audit_rule_source": "canonical_doctrine_plus_external_target_evidence",
     }
+    if observed_path_aliases is None:
+        # The producer will read scoped maps from its inventory. Drop any inherited workspace map.
+        overridden["environment"].pop("scoped_path_aliases", None)
+        overridden["_target_root_override"]["workspace_alias_observation"] = "deferred_to_preflight_inventory"
+    else:
+        overridden["environment"]["scoped_path_aliases"] = observed_path_aliases["scoped_alias_maps"]
+        overridden["_target_root_override"]["observed_path_aliases"] = observed_path_aliases["aliases"]
+        overridden["_target_root_override"]["path_alias_evidence_files"] = observed_path_aliases["evidence_files"]
     return overridden
 
 
@@ -1047,7 +1135,12 @@ def _resolve_source_extensions(dynamic_config: dict) -> set[str]:
 # --- Runtime Globals ---
 # Keep import-time initialization read-only. Callers that need self-healing
 # should invoke load_runtime_config(auto_compile=True) explicitly.
-DYNAMIC_CONFIG = _apply_target_root_override(load_runtime_config(auto_compile=False))
+preflight_startup.phase("load_runtime_config")
+DYNAMIC_CONFIG = _apply_target_root_override(
+    load_runtime_config(auto_compile=False),
+    defer_workspace_aliases=preflight_startup.standalone_config_import.get(),
+)
+preflight_startup.phase("runtime_globals_and_imports")
 _compile_doctrine_file_if_needed()
 DOCTRINE = _load_json(DOCTRINE_FILE, repair=True)
 
@@ -1086,7 +1179,7 @@ if (
     and not _TARGET_RUN_ID
     and Path(native_filesystem_path(_TARGET_BASE_DIR / "current.json")).is_file()
 ):
-    from tools.core.external_target_generation import resolve_current_external_target_generation
+    from tools.core.external_generation_locator import resolve_current_external_target_generation
 
     _current_generation, _current_pointer, _current_reason = resolve_current_external_target_generation(
         _TARGET_BASE_DIR

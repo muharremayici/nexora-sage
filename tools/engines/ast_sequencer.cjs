@@ -1,8 +1,10 @@
 const ts = require('typescript');
+const { collectMutationFeedback } = require('./react_mutation_feedback.cjs');
 const fs = require('fs');
 const path = require('path');
 const { Buffer } = require('buffer');
 const crypto = require('crypto');
+const returnedCallableSource = require('./returned_callable_source.cjs');
 
 /**
  * Absolute Sovereign AST Sequencer v16.0
@@ -489,39 +491,300 @@ function createFileSymbolResolver(sourceFile) {
     };
 }
 
-function createImportCallCollector(sourceFile, importBindings, symbolAt) {
-    const cache = new WeakMap();
-    const sourceHash = crypto.createHash('sha256').update(sourceFile.text, 'utf8').digest('hex');
-    const span = value => {
-        const start = value.getStart(sourceFile), end = value.getEnd();
-        return {start, end, line: sourceFile.getLineAndCharacterOfPosition(start).line + 1,
-            end_line: sourceFile.getLineAndCharacterOfPosition(end - 1).line + 1};
+function directConstCallableTarget(declaration) {
+    const statement = declaration.parent?.parent;
+    if (!ts.isVariableDeclarationList(declaration.parent)
+        || !(declaration.parent.flags & ts.NodeFlags.Const)
+        || statement?.modifiers?.some(mod => mod.kind === ts.SyntaxKind.DeclareKeyword))
+        return {status: 'unresolved', reason: 'target_declaration_unsupported'};
+    const initializer = declaration.initializer;
+    if (!initializer || !(ts.isArrowFunction(initializer) || ts.isFunctionExpression(initializer))
+        || !initializer.body)
+        return {status: 'unresolved', reason: 'target_callable_body_unavailable'};
+    return {status: 'observed', initializer};
+}
+
+function sameFileCallableTargetWitness(reference, sourceFile, symbolAt, span, heldSymbol = null) {
+    const unresolved = reason => ({status: 'unresolved', reason});
+    if (!ts.isIdentifier(reference)) return unresolved('target_binding_unsupported');
+    const symbol = heldSymbol || symbolAt(reference), declarations = symbol?.declarations || [];
+    if (!declarations.length) return unresolved('target_unbound');
+    if (declarations.length !== 1) return unresolved('target_declarations_ambiguous');
+    const declaration = declarations[0];
+    if (declaration.getSourceFile() !== sourceFile) return unresolved('target_foreign_source');
+    let initializer = null;
+    if (ts.isFunctionDeclaration(declaration)) {
+        if (!declaration.body || declaration.modifiers?.some(mod => mod.kind === ts.SyntaxKind.DeclareKeyword))
+            return unresolved('target_callable_body_unavailable');
+    } else if (ts.isVariableDeclaration(declaration)) {
+        const target = directConstCallableTarget(declaration);
+        if (target.status !== 'observed') return unresolved(target.reason);
+        initializer = target.initializer;
+    } else return unresolved('target_declaration_unsupported');
+    if (!declaration.name || !ts.isIdentifier(declaration.name)
+        || symbolAt(declaration.name) !== symbol) return unresolved('target_binding_unsupported');
+    return {status: 'observed',
+        syntax_kind: 'typescript.SyntaxKind.' + ts.SyntaxKind[declaration.kind],
+        initializer_kind: initializer ? 'typescript.SyntaxKind.' + ts.SyntaxKind[initializer.kind] : null,
+        spans: {target_declaration: span(declaration), target_binding: span(declaration.name),
+            ...(initializer ? {target_initializer: span(initializer)} : {})}};
+}
+
+function namedForwardImportWitness(reference, sourceFile, symbolAt, span, importNames, heldSymbol = null) {
+    const unresolved = reason => ({status: 'unresolved', reason});
+    if (!ts.isIdentifier(reference)) return unresolved('import_binding_unsupported');
+    const symbol = heldSymbol || symbolAt(reference), declarations = symbol?.declarations || [];
+    if (!declarations.length) return unresolved('import_binding_unbound');
+    if (declarations.length !== 1) return unresolved('import_declarations_ambiguous');
+    const specifier = declarations[0];
+    if (specifier.getSourceFile() !== sourceFile) return unresolved('import_foreign_source');
+    if (!ts.isImportSpecifier(specifier)) return unresolved('not_named_value_import');
+    // A checker may select one declaration even for invalid duplicate imports.
+    // Reuse the collector's existing top-level binding inventory as well.
+    if (importNames.get(reference.text) !== 1) return unresolved('import_declarations_ambiguous');
+    const clause = specifier.parent?.parent, statement = clause?.parent;
+    if (!clause || !ts.isImportClause(clause) || !statement || !ts.isImportDeclaration(statement)
+        || statement.parent !== sourceFile || !ts.isStringLiteralLike(statement.moduleSpecifier)
+        || !statement.moduleSpecifier.text) return unresolved('import_statement_unsupported');
+    if (specifier.isTypeOnly || clause.isTypeOnly) return unresolved('type_only_import');
+    if (!ts.isIdentifier(specifier.name) || specifier.name.text !== reference.text
+        || symbolAt(specifier.name) !== symbol) return unresolved('import_binding_unsupported');
+    const imported = specifier.propertyName || specifier.name;
+    if (!ts.isIdentifier(imported)) return unresolved('import_name_unsupported');
+    return {status: 'observed', syntax_kind: 'typescript.SyntaxKind.ImportSpecifier',
+        module_source: statement.moduleSpecifier.text, local_name: specifier.name.text,
+        imported_name: imported.text, aliased: !!specifier.propertyName,
+        spans: {import_statement: span(statement), import_specifier: span(specifier),
+            import_binding: span(specifier.name), imported_name: span(imported),
+            module_specifier: span(statement.moduleSpecifier)}};
+}
+
+const IMPORT_BINDING_ADMISSION_VERSION = 'v1-unique-top-level-import-declaration';
+
+function countScopeBindingNames(name, counts) {
+    if (name && ts.isIdentifier(name)) counts.set(name.text, (counts.get(name.text) || 0) + 1);
+    else if (name && (ts.isArrayBindingPattern(name) || ts.isObjectBindingPattern(name))) {
+        for (const value of name.elements) if (ts.isBindingElement(value)) countScopeBindingNames(value.name, counts);
+    }
+}
+function scopeNames(statements, parameters = []) {
+    const counts = new Map();
+    for (const parameter of parameters) countScopeBindingNames(parameter.name, counts);
+    for (const statement of statements) {
+        if (ts.isVariableStatement(statement)) {
+            for (const declaration of statement.declarationList.declarations) countScopeBindingNames(declaration.name, counts);
+        } else if (ts.isImportDeclaration(statement)) {
+            const clause = statement.importClause;
+            if (!clause) continue;
+            countScopeBindingNames(clause.name, counts);
+            if (clause.namedBindings) {
+                if (ts.isNamespaceImport(clause.namedBindings)) countScopeBindingNames(clause.namedBindings.name, counts);
+                else for (const specifier of clause.namedBindings.elements) countScopeBindingNames(specifier.name, counts);
+            }
+        } else countScopeBindingNames(statement.name, counts);
+    }
+    return counts;
+}
+
+function createFileCallContext(sourceFile) {
+    const parameterNames = new WeakMap();
+    return {
+        requiredParameter(parameter, outer, symbolAt, expectedSymbol = null) {
+            if (!parameter || !ts.isParameter(parameter) || parameter.parent !== outer
+                    || parameter.getSourceFile() !== sourceFile) return false;
+            if (!parameterNames.has(outer)) parameterNames.set(outer, scopeNames([], outer.parameters));
+            const name = parameter.name;
+            const symbol = ts.isIdentifier(name) ? symbolAt(name) : null;
+            return ts.isIdentifier(name) && name.text !== 'this' && !parameter.initializer
+                && !parameter.dotDotDotToken && !parameter.questionToken && !parameter.modifiers?.length
+                && name.getText(sourceFile) === name.text
+                && parameterNames.get(outer).get(name.text) === 1
+                && (!expectedSymbol || symbol === expectedSymbol)
+                && symbol?.declarations?.length === 1 && symbol.declarations[0] === parameter;
+        },
+        returnedRoots: new WeakMap(),
+        returnedRootNodes: new WeakMap(),
+        registerReturnedRoot(node, fn, callback, evidence) {
+            const anchor = {node, fn, callback, evidence};
+            this.returnedRoots.set(callback, anchor);
+            this.returnedRootNodes.set(node, anchor);
+        },
+        argumentBinding(call, declaration, caller, symbolAt) {
+        const refuse = reason => ({status: 'unsupported_shape', reason});
+        if (call.arguments.length !== 1 || !ts.isIdentifier(call.arguments[0]))
+            return refuse('argument_form_unsupported');
+        const argument = call.arguments[0];
+        if (argument.getText(sourceFile) !== argument.text) return refuse('argument_binding_unavailable');
+        const symbol = symbolAt(argument), declarations = symbol?.declarations || [];
+        const binding = declarations.length === 1 ? declarations[0] : null;
+        const parameterOrigin = binding && this.requiredParameter(binding, caller, symbolAt, symbol);
+        const list = binding?.parent, statement = list?.parent;
+        if (!parameterOrigin && (!binding || !ts.isVariableDeclaration(binding) || !ts.isIdentifier(binding.name)
+                || !ts.isVariableDeclarationList(list) || !(list.flags & ts.NodeFlags.Const)
+                || list.declarations.length !== 1 || !ts.isVariableStatement(statement)
+                || statement.parent !== sourceFile || statement.modifiers?.some(m => m.kind === ts.SyntaxKind.DeclareKeyword)
+                || binding.getSourceFile() !== sourceFile || !binding.initializer
+                || binding.name.text !== argument.text || binding.name.getText(sourceFile) !== binding.name.text
+                || symbolAt(binding.name) !== symbol || this.topNames.get(binding.name.text) !== 1))
+            return refuse('argument_binding_unavailable');
+        const outer = ts.isFunctionDeclaration(declaration) ? declaration : declaration.initializer;
+        const parameter = outer?.parameters?.[0];
+        if (!this.requiredParameter(parameter, outer, symbolAt))
+            return refuse('formal_parameter_unsupported');
+        return {status: 'observed', reason: null, argument_index: 0, formal_parameter_index: 0,
+            argument_name: argument.text, parameter_name: parameter.name.text,
+            ...(parameterOrigin ? {source_binding_kind: 'immediate_caller_required_parameter'}
+                : {source_const_binding_kind: 'source_file_const_identifier'}),
+            spans: {argument_reference: this.span(argument), argument_binding: this.span(binding.name),
+                argument_declaration: this.span(binding), parameter_declaration: this.span(parameter),
+                parameter_binding: this.span(parameter.name)}};
+        },
+        sameFileCall(call, symbolAt) {
+            const refuse = reason => ({status: 'unsupported_shape', reason});
+            const callee = call.expression;
+            if (!ts.isIdentifier(callee) || callee.getText(sourceFile) !== callee.text)
+                return refuse('non_identifier_callee');
+            if (call.questionDotToken) return refuse('optional_call');
+            const symbol = symbolAt(callee);
+            const target = sameFileCallableTargetWitness(callee, sourceFile, symbolAt, this.span, symbol);
+            if (target.status !== 'observed') return refuse(target.reason);
+            const declaration = symbol.declarations[0];
+            const statement = ts.isVariableDeclaration(declaration) ? declaration.parent?.parent : declaration;
+            if (statement?.parent !== sourceFile || this.topNames.get(callee.text) !== 1)
+                return refuse('target_top_level_name_ambiguous');
+            return {...target, reason: null, target_name: callee.text, declaration};
+        },
+        sourceHash: crypto.createHash('sha256').update(sourceFile.text, 'utf8').digest('hex'),
+        topNames: scopeNames(sourceFile.statements),
+        span(value) {
+            const start = value.getStart(sourceFile), end = value.getEnd();
+            return {start, end, line: sourceFile.getLineAndCharacterOfPosition(start).line + 1,
+                end_line: sourceFile.getLineAndCharacterOfPosition(end - 1).line + 1};
+        },
     };
-    function countNames(name, counts) {
-        if (name && ts.isIdentifier(name)) counts.set(name.text, (counts.get(name.text) || 0) + 1);
-        else if (name && (ts.isArrayBindingPattern(name) || ts.isObjectBindingPattern(name))) {
-            for (const value of name.elements) if (ts.isBindingElement(value)) countNames(value.name, counts);
-        }
+}
+
+function createImportCallCollector(sourceFile, importBindings, symbolAt, fileContext) {
+    const cache = new WeakMap();
+    const returnedWitnesses = new WeakMap();
+    const firstFormalWitnesses = new WeakMap();
+    const {sourceHash, span, topNames: importNames} = fileContext;
+    function importAdmission(reference, binding, heldSymbol = null) {
+        const refuse = reason => ({reason});
+        if (!binding || !ts.isIdentifier(reference)) return refuse('non_import_or_shadowed_callee');
+        if (importNames.get(binding.localName) !== 1) return refuse('ambiguous_import_binding');
+        const symbol = heldSymbol || symbolAt(reference), declarations = symbol?.declarations || [];
+        const declaration = declarations.length === 1 ? declarations[0] : null;
+        const clause = declaration && (ts.isImportClause(declaration) ? declaration
+            : ts.isImportSpecifier(declaration) ? declaration.parent.parent
+            : ts.isNamespaceImport(declaration) ? declaration.parent : null);
+        const statement = clause?.parent;
+        if (!declaration || declaration.getSourceFile() !== sourceFile
+            || !clause || !ts.isImportClause(clause)
+            || !statement || !ts.isImportDeclaration(statement)
+            || statement.parent !== sourceFile)
+            return refuse('non_import_or_shadowed_callee');
+        if (clause.isTypeOnly || declaration.isTypeOnly)
+            return refuse('type_only_import_not_runtime_callee');
+        const kind = ts.isImportSpecifier(declaration) ? 'named'
+            : ts.isNamespaceImport(declaration) ? 'namespace' : 'default';
+        const importedName = kind === 'named'
+            ? (declaration.propertyName || declaration.name).getText(sourceFile)
+            : kind === 'namespace' ? '*' : 'default';
+        if (statement.moduleSpecifier.text !== binding.source
+            || declaration.name?.text !== binding.localName || binding.kind !== kind
+            || importedName !== binding.importedName || symbolAt(declaration.name) !== symbol)
+            return refuse('import_declaration_identity_mismatch');
+        return {declaration, clause};
     }
-    function scopeNames(statements, parameters = []) {
-        const counts = new Map();
-        for (const parameter of parameters) countNames(parameter.name, counts);
-        for (const statement of statements) {
-            if (ts.isVariableStatement(statement)) {
-                for (const declaration of statement.declarationList.declarations) countNames(declaration.name, counts);
-            } else if (ts.isImportDeclaration(statement)) {
-                const clause = statement.importClause;
-                if (!clause) continue;
-                countNames(clause.name, counts);
-                if (clause.namedBindings) {
-                    if (ts.isNamespaceImport(clause.namedBindings)) countNames(clause.namedBindings.name, counts);
-                    else for (const specifier of clause.namedBindings.elements) countNames(specifier.name, counts);
-                }
-            } else countNames(statement.name, counts);
+    function returnedCallTarget(call, outer, registerParameter) {
+        const refuse = reason => ({status: 'unsupported_shape', reason});
+        const callee = call.expression;
+        if (!ts.isIdentifier(callee)) return refuse('non_identifier_callee');
+        if (call.questionDotToken) return refuse('optional_call');
+        const symbol = symbolAt(callee), declarations = symbol?.declarations || [];
+        const declaration = declarations.length === 1 ? declarations[0] : null;
+        if (declaration && ts.isParameter(declaration) && declaration.parent === outer
+                && declaration.getSourceFile() === sourceFile) {
+            const name = declaration.name;
+            if (!fileContext.requiredParameter(declaration, outer, symbolAt, symbol)
+                    || callee.getText(sourceFile) !== callee.text)
+                return refuse('outer_parameter_form_unsupported');
+            return {status: 'observed', reason: null, family: 'outer_parameter',
+                parameter_binding_index: registerParameter(declaration), parameter_name: name.text};
         }
-        return counts;
+        const binding = importBindings.get(callee.text);
+        if (binding) {
+            if (binding.kind !== 'named' || binding.importedName === 'default')
+                return refuse('not_named_value_import');
+            const admission = importAdmission(callee, binding, symbol);
+            if (admission.reason) return refuse('named_import_binding_unavailable');
+            const witness = namedForwardImportWitness(callee, sourceFile, symbolAt, span, importNames, symbol);
+            if (witness.status !== 'observed') return refuse('named_import_binding_unavailable');
+            return {status: 'observed', reason: null, family: 'named_import',
+                binding: {source: binding.source, localName: binding.localName,
+                    importedName: binding.importedName, kind: 'named'}, spans: witness.spans};
+        }
+        const statement = declaration && ts.isVariableDeclaration(declaration)
+            ? declaration.parent?.parent : declaration;
+        if (!declaration || statement?.parent !== sourceFile || importNames.get(callee.text) !== 1)
+            return refuse('same_file_binding_unavailable');
+        const witness = sameFileCallableTargetWitness(callee, sourceFile, symbolAt, span, symbol);
+        if (witness.status !== 'observed') return refuse('same_file_binding_unavailable');
+        return {status: 'observed', reason: null, family: 'same_file',
+            target_name: callee.text, syntax_kind: witness.syntax_kind,
+            initializer_kind: witness.initializer_kind, spans: witness.spans};
     }
-    const importNames = scopeNames(sourceFile.statements);
+    const sinkParameterCache = new WeakMap();
+    const sinkForwardTargetCache = new WeakMap();
+    const sinkForwardImportCache = new WeakMap();
+    function sinkParameterUse(declaration) {
+        if (sinkParameterCache.has(declaration)) return sinkParameterCache.get(declaration);
+        function finish(value) { sinkParameterCache.set(declaration, value); return value; }
+        const unsupported = reason => finish({status: 'unsupported_shape', reason});
+        let fn = declaration, callableKind = 'function_declaration';
+        if (ts.isVariableDeclaration(declaration)) {
+            if (!ts.isVariableDeclarationList(declaration.parent)
+                || !(declaration.parent.flags & ts.NodeFlags.Const)) return unsupported('unsupported_callable_form');
+            fn = declaration.initializer;
+            if (!fn || !(ts.isArrowFunction(fn) || ts.isFunctionExpression(fn)))
+                return unsupported('unsupported_callable_form');
+            callableKind = ts.isArrowFunction(fn) ? 'const_arrow' : 'const_function_expression';
+        } else if (!ts.isFunctionDeclaration(fn)) return unsupported('unsupported_declaration_kind');
+        if (!fn.body || !ts.isBlock(fn.body)) return unsupported('unsupported_body_form');
+        if (fn.asteriskToken || fn.modifiers?.some(mod => mod.kind === ts.SyntaxKind.AsyncKeyword))
+            return unsupported('unsupported_callable_modifiers');
+        const parameter = fn.parameters.length === 1 ? fn.parameters[0] : null;
+        if (!parameter || !ts.isIdentifier(parameter.name) || parameter.name.text === 'this'
+            || parameter.dotDotDotToken || parameter.initializer || parameter.questionToken
+            || parameter.modifiers?.length) return unsupported('unsupported_parameter_form');
+        if (fn.body.statements.length !== 1) return unsupported('unsupported_body_form');
+        const statement = fn.body.statements[0];
+        if (!ts.isExpressionStatement(statement) && !ts.isReturnStatement(statement))
+            return unsupported('unsupported_forward_call');
+        const call = statement.expression;
+        if (!call || !ts.isCallExpression(call) || call.questionDotToken
+            || !ts.isIdentifier(call.expression) || call.arguments.length !== 1
+            || !ts.isIdentifier(call.arguments[0])) return unsupported('unsupported_forward_call');
+        const parameterSymbol = symbolAt(parameter.name);
+        if (parameterSymbol?.declarations?.length !== 1 || parameterSymbol.declarations[0] !== parameter
+            || symbolAt(call.arguments[0]) !== parameterSymbol) return unsupported('parameter_binding_unavailable');
+        // Reuse this admitted call and lookup context; do not walk the target body.
+        try { sinkForwardTargetCache.set(declaration,
+            sameFileCallableTargetWitness(call.expression, sourceFile, symbolAt, span)); }
+        catch (_err) { sinkForwardTargetCache.set(declaration,
+            {status: 'unavailable', reason: 'target_lookup_unavailable'}); }
+        try { sinkForwardImportCache.set(declaration,
+            namedForwardImportWitness(call.expression, sourceFile, symbolAt, span, importNames)); }
+        catch (_err) { sinkForwardImportCache.set(declaration,
+            {status: 'unavailable', reason: 'import_lookup_unavailable'}); }
+        return finish({status: 'observed', callable_kind: callableKind,
+            statement_kind: ts.isReturnStatement(statement) ? 'return' : 'expression',
+            argument_index: 0, parameter_index: 0,
+            spans: {callable: span(fn), callable_body: span(fn.body), parameter: span(parameter),
+                parameter_binding: span(parameter.name), statement: span(statement), forward_call: span(call),
+                forward_callee: span(call.expression), parameter_reference: span(call.arguments[0])}});
+    }
     function guardedResultUse(owner, call, binding) {
         const arrow = owner.initializer;
         if (!arrow.modifiers?.some(mod => mod.kind === ts.SyntaxKind.AsyncKeyword)
@@ -555,7 +818,7 @@ function createImportCallCollector(sourceFile, importBindings, symbolAt) {
         const sinkName = sinkDeclarations.length === 1 ? sinkDeclarations[0].name : null;
         if (!sinkName || !ts.isIdentifier(sinkName) || sinkSymbol === valueSymbol
             || sinkName.getSourceFile() !== sourceFile) return null;
-        return {...binding, member: null, optional: false,
+        const usage = {...binding, member: null, optional: false,
             lexical_owner: owner.name.text, lexical_owner_kind: 'const_local_arrow',
             result_name: value.name.text, selected_property: condition.name.text,
             sink_name: sink.expression.text,
@@ -563,6 +826,28 @@ function createImportCallCollector(sourceFile, importBindings, symbolAt) {
                 call: span(call), callee: span(call.expression), result_binding: span(value.name),
                 initializer: span(value.initializer), condition: span(condition), argument: span(argument),
                 sink_call: span(sink), sink_callee: span(sink.expression), sink_binding: span(sinkName)}};
+        // Preserve the original result record. This separate witness navigates to
+        // the actual checker-selected declaration, never an implementation/state claim.
+        const declaration = sinkDeclarations[0];
+        const declarationSpans = Object.fromEntries(
+            ['owner', 'owner_binding', 'call', 'sink_call', 'sink_callee', 'sink_binding']
+                .map(key => [key, usage.spans[key]]));
+        declarationSpans.declaration = span(declaration);
+        if (declaration.initializer) declarationSpans.declaration_initializer = span(declaration.initializer);
+        const parameterUse = sinkParameterUse(declaration);
+        const parameterSpans = {...declarationSpans, sink_argument: usage.spans.argument, ...parameterUse.spans};
+        const forwardTarget = parameterUse.status === 'observed' ? sinkForwardTargetCache.get(declaration) : null;
+        const forwardImport = parameterUse.status === 'observed' ? sinkForwardImportCache.get(declaration) : null;
+        return {usage, declaration: {
+            syntax_kind: 'typescript.SyntaxKind.' + ts.SyntaxKind[declaration.kind],
+            initializer_kind: declaration.initializer
+                ? 'typescript.SyntaxKind.' + ts.SyntaxKind[declaration.initializer.kind] : null,
+            spans: declarationSpans},
+            parameterUse: {...parameterUse, spans: parameterSpans},
+            forwardTarget: forwardTarget ? {...forwardTarget,
+                spans: {...parameterSpans, ...forwardTarget.spans}} : null,
+            forwardImport: forwardImport ? {...forwardImport,
+                spans: {...parameterSpans, ...forwardImport.spans}} : null};
     }
     function unwrap(node) {
         while (node && (ts.isParenthesizedExpression(node) || ts.isAsExpression(node)
@@ -570,13 +855,68 @@ function createImportCallCollector(sourceFile, importBindings, symbolAt) {
             || ts.isNonNullExpression(node))) node = node.expression;
         return node;
     }
-    return function collectImportCalls(node, scope = 'callable') {
+    const collect = function collectImportCalls(node, scope = 'callable') {
         const moduleRoot = scope === 'module_root' && node === sourceFile;
         const fn = moduleRoot ? sourceFile
             : unwrap(ts.isVariableDeclaration(node) || ts.isPropertyAssignment(node) || ts.isPropertyDeclaration(node)
                 ? node.initializer : node);
         const result = {status: 'not_applicable', calls: [], limitations: [],
+            binding_admission_version: IMPORT_BINDING_ADMISSION_VERSION,
             binding_scope: 'single_file_lexical_import', runtime_execution: 'not_established'};
+        const directOwner = !moduleRoot && fn && fn.body && (
+            ts.isFunctionDeclaration(node) && node.parent === sourceFile && node.name && ts.isIdentifier(node.name)
+            || ts.isVariableDeclaration(node) && node.name && ts.isIdentifier(node.name)
+                && node.parent && ts.isVariableDeclarationList(node.parent)
+                && node.parent.parent && ts.isVariableStatement(node.parent.parent)
+                && node.parent.parent.parent === sourceFile
+                && (ts.isArrowFunction(fn) || ts.isFunctionExpression(fn)));
+        const directCalls = !moduleRoot && (ts.isFunctionDeclaration(node) || ts.isVariableDeclaration(node)) ? {
+            version: 'v1-direct-named-import-call-witness',
+            coverage: 'top_level_callable_body_direct_nonoptional_named_value_import',
+            status: directOwner ? 'observed' : 'not_applicable',
+            reason: directOwner ? null : 'outside_top_level_callable',
+            source_hash: sourceHash, offset_unit: 'utf16_code_units',
+            owner: directOwner ? span(node) : null, body: directOwner ? span(fn.body) : null,
+            parent_call_count: 0, records: [], omitted: 0, runtime_execution: 'not_established'
+        } : null;
+        if (directCalls) result.direct_named_import_call_evidence = directCalls;
+        const argumentCalls = directCalls ? {...directCalls,
+            version: 'v1-direct-named-import-inline-arrow-argument',
+            coverage: 'exact_direct_named_import_single_inline_arrow_argument', records: []} : null;
+        if (argumentCalls) result.direct_named_import_argument_evidence = argumentCalls;
+        const returned = returnedCallableSource.createReturnedCallableObserver(
+            ts, sourceFile, moduleRoot ? null : node, fn, fileContext, returnedCallTarget, 64);
+        returnedWitnesses.set(result, returned.evidence);
+        function recordDirectCall(call, callee, binding, admission, parentIndex, nestedDepth) {
+            if (!directOwner || parentIndex >= 64) return;
+            let reason = binding.kind !== 'named' ? 'not_named_import'
+                : binding.importedName === 'default' ? 'default_export_slot'
+                : !ts.isIdentifier(callee) ? 'member_call'
+                : call.questionDotToken || callee.questionDotToken ? 'optional_call'
+                : nestedDepth ? 'nested_call' : null;
+            const declaration = admission.declaration;
+            const statement = admission.clause.parent;
+            const imported = declaration && (declaration.propertyName || declaration.name);
+            if (!reason && (!ts.isImportSpecifier(declaration) || !ts.isIdentifier(imported)))
+                reason = 'unsupported_import_specifier';
+            const row = {call_index: parentIndex, status: reason ? 'unsupported_shape' : 'observed', reason};
+            if (!reason) {
+                row.binding = {source: binding.source, localName: binding.localName,
+                    importedName: binding.importedName, kind: binding.kind};
+                row.spans = {call: span(call), callee: span(callee),
+                    import_statement: span(statement), import_specifier: span(declaration),
+                    import_binding: span(declaration.name), imported_name: span(imported),
+                    module_specifier: span(statement.moduleSpecifier)};
+            }
+            directCalls.records.push(row);
+            const arg = call.arguments.length === 1 ? call.arguments[0] : null;
+            argumentCalls.records.push(reason ? {call_index: parentIndex,
+                status: 'unsupported_shape', reason: 'base_call_unavailable'}
+                : arg && ts.isArrowFunction(arg) ? {call_index: parentIndex, status: 'observed',
+                    reason: null, argument_index: 0, argument_binding_kind: 'inline_arrow_expression',
+                    spans: {argument: span(arg), callback: span(arg), callback_body: span(arg.body)}}
+                : {call_index: parentIndex, status: 'unsupported_shape', reason: 'argument_form_unsupported'});
+        }
         if (!moduleRoot) {
             result.local_arrow_import_call_evidence = {status: 'not_applicable',
                 version: 'v1-immediate-const-arrow-named-import-call', offset_unit: 'utf16_code_units',
@@ -586,6 +926,18 @@ function createImportCallCollector(sourceFile, importBindings, symbolAt) {
                 version: 'v1-immediate-async-const-arrow-guarded-result-argument',
                 offset_unit: 'utf16_code_units', source_hash: sourceHash,
                 records: [], omitted: 0, runtime_execution: 'not_established'};
+            result.local_arrow_sink_declaration_evidence = {status: 'not_applicable',
+                version: 'v1-local-sink-declaration-witness', offset_unit: 'utf16_code_units',
+                source_hash: sourceHash, records: [], omitted: 0, runtime_execution: 'not_established'};
+            result.local_arrow_sink_parameter_use_evidence = {status: 'not_applicable',
+                version: 'v1-local-sink-parameter-forwarding-witness', offset_unit: 'utf16_code_units',
+                source_hash: sourceHash, records: [], omitted: 0, runtime_execution: 'not_established'};
+            result.local_arrow_sink_forward_target_evidence = {status: 'not_applicable',
+                version: 'v1-local-sink-forward-call-target-witness', offset_unit: 'utf16_code_units',
+                source_hash: sourceHash, records: [], omitted: 0, runtime_execution: 'not_established'};
+            result.local_arrow_sink_forward_import_evidence = {status: 'not_applicable',
+                version: 'v1-local-sink-forward-named-import-witness', offset_unit: 'utf16_code_units',
+                source_hash: sourceHash, records: [], omitted: 0, runtime_execution: 'not_established'};
         }
         if (moduleRoot) {
             result.callsite_scope = 'module_root';
@@ -595,6 +947,7 @@ function createImportCallCollector(sourceFile, importBindings, symbolAt) {
         function propertyEventEvidence() {
             if (!result.property_event_evidence) {
                 result.property_event_evidence = {status: 'not_applicable', calls: [], omitted: 0,
+                    binding_admission_version: IMPORT_BINDING_ADMISSION_VERSION,
                     limitations: ['imported_value_runtime_identity_unverified'],
                     binding_scope: 'single_file_lexical_named_import_property',
                     runtime_owner_binding: 'not_established', runtime_execution: 'not_established'};
@@ -607,8 +960,14 @@ function createImportCallCollector(sourceFile, importBindings, symbolAt) {
         if (sourceFile.parseDiagnostics?.length) {
             result.status = 'unavailable';
             result.limitations = ['source_parse_diagnostics'];
+            if (directOwner) Object.assign(directCalls,
+                {status: 'unavailable', reason: 'source_parse_diagnostics'});
             if (!moduleRoot) result.local_arrow_import_call_evidence.status = 'unavailable';
             if (!moduleRoot) result.local_arrow_result_use_evidence.status = 'unavailable';
+            if (!moduleRoot) result.local_arrow_sink_declaration_evidence.status = 'unavailable';
+            if (!moduleRoot) result.local_arrow_sink_parameter_use_evidence.status = 'unavailable';
+            if (!moduleRoot) result.local_arrow_sink_forward_target_evidence.status = 'unavailable';
+            if (!moduleRoot) result.local_arrow_sink_forward_import_evidence.status = 'unavailable';
             return result;
         }
         const limitations = new Set([moduleRoot
@@ -618,6 +977,7 @@ function createImportCallCollector(sourceFile, importBindings, symbolAt) {
         const ownerNames = !moduleRoot && ts.isBlock(fn.body)
             ? scopeNames(fn.body.statements, fn.parameters) : new Map();
         function walk(inner, nestedDepth = 0, localOwner = null) {
+            returned.visit(inner, nestedDepth);
             if (ts.isFunctionLike(inner) || ts.isClassDeclaration(inner) || ts.isClassExpression(inner)) {
                 if (ts.isArrowFunction(inner) || ts.isFunctionExpression(inner)) {
                     limitations.add('nested_callable_event_syntax_only');
@@ -661,10 +1021,13 @@ function createImportCallCollector(sourceFile, importBindings, symbolAt) {
                     && !callee.questionDotToken && !owner.questionDotToken
                     && firstEvent && (ts.isStringLiteral(firstEvent)
                         || ts.isNoSubstitutionTemplateLiteral(firstEvent))) {
-                    const declarations = symbolAt(importedRoot)?.declarations || [];
-                    const specifier = declarations.length === 1 && ts.isImportSpecifier(declarations[0])
-                        ? declarations[0] : null;
+                    const admission = importAdmission(importedRoot, propertyBinding);
+                    const specifier = !admission.reason && ts.isImportSpecifier(admission.declaration)
+                        ? admission.declaration : null;
                     const clause = specifier?.parent?.parent;
+                    if (admission.reason) {
+                        limitations.add(admission.reason);
+                    }
                     if (clause && ts.isImportClause(clause) && !clause.isTypeOnly
                         && !specifier.isTypeOnly && ts.isImportDeclaration(clause.parent)
                         && clause.parent.moduleSpecifier.text === propertyBinding.source
@@ -694,12 +1057,13 @@ function createImportCallCollector(sourceFile, importBindings, symbolAt) {
                 const binding = root && ts.isIdentifier(root) ? importBindings.get(root.text) : null;
                 // Separate syntax lane: never relabel this as an outer/direct call.
                 if (localOwner && nestedDepth === 1 && ts.isIdentifier(inner.expression)
-                    && binding?.kind === 'named' && importNames.get(binding.localName) === 1
+                    && binding?.kind === 'named'
                     && !inner.questionDotToken) {
-                    const declarations = symbolAt(root)?.declarations || [];
-                    const specifier = declarations.length === 1 && ts.isImportSpecifier(declarations[0])
-                        ? declarations[0] : null;
+                    const admission = importAdmission(root, binding);
+                    const specifier = !admission.reason && ts.isImportSpecifier(admission.declaration)
+                        ? admission.declaration : null;
                     const clause = specifier?.parent?.parent;
+                    if (admission.reason) limitations.add(admission.reason);
                     if (clause && ts.isImportClause(clause) && !clause.isTypeOnly && !specifier.isTypeOnly
                         && ts.isImportDeclaration(clause.parent)
                         && clause.parent.moduleSpecifier.text === binding.source
@@ -715,8 +1079,15 @@ function createImportCallCollector(sourceFile, importBindings, symbolAt) {
                         const usage = guardedResultUse(localOwner, inner, binding);
                         if (usage) {
                             const lane = result.local_arrow_result_use_evidence;
-                            if (lane.records.length < 64) lane.records.push(usage);
-                            else lane.omitted += 1;
+                            const companion = result.local_arrow_sink_declaration_evidence;
+                            const parameters = result.local_arrow_sink_parameter_use_evidence;
+                            if (lane.records.length < 64) {
+                                lane.records.push(usage.usage);
+                                companion.records.push(usage.declaration);
+                                parameters.records.push(usage.parameterUse);
+                                if (usage.forwardTarget) result.local_arrow_sink_forward_target_evidence.records.push(usage.forwardTarget);
+                                if (usage.forwardImport) result.local_arrow_sink_forward_import_evidence.records.push(usage.forwardImport);
+                            } else { lane.omitted += 1; companion.omitted += 1; parameters.omitted += 1; }
                         }
                     }
                 }
@@ -729,19 +1100,9 @@ function createImportCallCollector(sourceFile, importBindings, symbolAt) {
                     && (ts.isIdentifier(callee) || binding.kind === 'namespace'
                     || binding.kind === 'named' && staticMember !== null
                     && (moduleRoot || literalEventMember))) {
-                    const declarations = symbolAt(root)?.declarations || [];
-                    const declaration = declarations.length === 1 ? declarations[0] : null;
-                    const clause = declaration && (ts.isImportClause(declaration) ? declaration
-                        : ts.isImportSpecifier(declaration) ? declaration.parent.parent
-                        : ts.isNamespaceImport(declaration) ? declaration.parent : null);
-                    if (!clause || !ts.isImportClause(clause)) {
-                        limitations.add('non_import_or_shadowed_callee');
-                    } else if (clause.isTypeOnly || declaration.isTypeOnly) {
-                        limitations.add('type_only_import_not_runtime_callee');
-                    } else if (!ts.isImportDeclaration(clause.parent)
-                        || clause.parent.moduleSpecifier.text !== binding.source
-                        || declaration.name?.text !== binding.localName) {
-                        limitations.add('import_declaration_identity_mismatch');
+                    const admission = importAdmission(root, binding);
+                    if (admission.reason) {
+                        limitations.add(admission.reason);
                     } else if (moduleRoot && (!['namespace', 'named'].includes(binding.kind)
                         || staticMember === null
                         || inner.questionDotToken || callee.questionDotToken)) {
@@ -755,6 +1116,7 @@ function createImportCallCollector(sourceFile, importBindings, symbolAt) {
                             result.omitted += 1;
                             limitations.add('module_root_call_cap_exceeded');
                         } else {
+                            recordDirectCall(inner, callee, binding, admission, result.calls.length, nestedDepth);
                             result.calls.push({...binding, member: staticMember,
                                 ...(first && (ts.isStringLiteral(first)
                                     || ts.isNoSubstitutionTemplateLiteral(first))
@@ -778,23 +1140,53 @@ function createImportCallCollector(sourceFile, importBindings, symbolAt) {
         }
         try {
             walk(moduleRoot ? sourceFile : fn.body);
+            returned.finish();
             result.status = 'observed';
+            if (directOwner) {
+                directCalls.omitted = Math.max(0, result.calls.length - directCalls.records.length);
+                directCalls.status = directCalls.omitted ? 'incomplete_scan' : 'observed';
+            }
             if (!moduleRoot) result.local_arrow_import_call_evidence.status =
                 result.local_arrow_import_call_evidence.omitted ? 'incomplete_scan' : 'observed';
             if (!moduleRoot) result.local_arrow_result_use_evidence.status =
                 result.local_arrow_result_use_evidence.omitted ? 'incomplete_scan' : 'observed';
+            if (!moduleRoot) result.local_arrow_sink_declaration_evidence.status =
+                result.local_arrow_sink_declaration_evidence.omitted ? 'incomplete_scan' : 'observed';
+            if (!moduleRoot) result.local_arrow_sink_parameter_use_evidence.status =
+                result.local_arrow_sink_parameter_use_evidence.omitted ? 'incomplete_scan' : 'observed';
+            if (!moduleRoot) {
+                const targets = result.local_arrow_sink_forward_target_evidence;
+                targets.omitted = result.local_arrow_sink_parameter_use_evidence.omitted;
+                targets.status = targets.records.some(row => row.status === 'unavailable') ? 'unavailable'
+                    : targets.omitted ? 'incomplete_scan' : 'observed';
+                const imports = result.local_arrow_sink_forward_import_evidence;
+                imports.omitted = result.local_arrow_sink_parameter_use_evidence.omitted;
+                imports.status = imports.records.some(row => row.status === 'unavailable') ? 'unavailable'
+                    : imports.omitted ? 'incomplete_scan' : 'observed';
+            }
             if (result.property_event_evidence?.status === 'not_applicable') {
                 result.property_event_evidence.status = result.property_event_evidence.omitted
                     ? 'incomplete_scan' : 'observed';
             }
         } catch (_err) {
+            returned.fail();
             // Binding failure must not erase the existing syntax evidence or emit
             // a partially successful lexical claim.
             result.status = 'unavailable';
             result.calls = [];
+            if (directOwner) Object.assign(directCalls,
+                {status: 'unavailable', reason: 'single_file_binding_unavailable', records: [], omitted: 0});
             if (!moduleRoot) Object.assign(result.local_arrow_import_call_evidence,
                 {status: 'unavailable', records: [], omitted: 0});
             if (!moduleRoot) Object.assign(result.local_arrow_result_use_evidence,
+                {status: 'unavailable', records: [], omitted: 0});
+            if (!moduleRoot) Object.assign(result.local_arrow_sink_declaration_evidence,
+                {status: 'unavailable', records: [], omitted: 0});
+            if (!moduleRoot) Object.assign(result.local_arrow_sink_parameter_use_evidence,
+                {status: 'unavailable', records: [], omitted: 0});
+            if (!moduleRoot) Object.assign(result.local_arrow_sink_forward_target_evidence,
+                {status: 'unavailable', records: [], omitted: 0});
+            if (!moduleRoot) Object.assign(result.local_arrow_sink_forward_import_evidence,
                 {status: 'unavailable', records: [], omitted: 0});
             limitations.add('single_file_binding_unavailable');
             if (result.property_event_evidence) {
@@ -804,9 +1196,19 @@ function createImportCallCollector(sourceFile, importBindings, symbolAt) {
                 result.property_event_evidence.limitations.push('single_file_binding_unavailable');
             }
         }
+        firstFormalWitnesses.set(result, returned.firstFormal(symbolAt));
+        if (directCalls) {
+            directCalls.parent_call_count = result.calls.length;
+            Object.assign(argumentCalls, {status: directCalls.status, reason: directCalls.reason,
+                parent_call_count: directCalls.parent_call_count, omitted: directCalls.omitted});
+            if (directCalls.status === 'unavailable') argumentCalls.records = [];
+        }
         result.limitations = [...limitations].sort();
         return result;
     };
+    collect.returned = node => returnedWitnesses.get(collect(node));
+    collect.firstFormal = node => firstFormalWitnesses.get(collect(node));
+    return collect;
 }
 
 function factorySourceEvidence(decl, sourceFile, importBindings, symbolAt) {
@@ -1411,7 +1813,10 @@ function createSameFileStoreActionCallCollector(sourceFile, importBindings, symb
     };
 }
 
-function createSameFileDirectCallCollector(sourceFile, symbolAt) {
+function createSameFileDirectCallCollector(sourceFile, symbolAt, fileContext) {
+    const witnesses = new WeakMap();
+    const argumentsByParent = new WeakMap();
+    const {sourceHash, span, topNames} = fileContext;
     const cache = new WeakMap();
     const cap = 64;
     function unwrap(node) {
@@ -1433,16 +1838,36 @@ function createSameFileDirectCallCollector(sourceFile, symbolAt) {
             }
         }
     }
-    return function collectSameFileDirectCalls(node) {
+    const collect = function collectSameFileDirectCalls(node) {
         const fn = unwrap(ts.isVariableDeclaration(node) ? node.initializer : node);
+        if (fn && cache.has(fn)) return cache.get(fn);
         const result = {status: 'not_applicable', calls: [], omitted: 0, limitations: [],
             binding_scope: 'single_file_lexical_direct_callable', runtime_execution: 'not_established'};
+        const directOwner = !!fn?.body && (ts.isFunctionDeclaration(node) && node.parent === sourceFile
+            || ts.isVariableDeclaration(node) && node.parent?.parent?.parent === sourceFile);
+        const exact = {version: 'v1-direct-same-file-call-witness',
+            coverage: 'top_level_callable_body_direct_nonoptional_same_file',
+            status: directOwner ? 'observed' : 'not_applicable',
+            reason: directOwner ? null : 'outside_top_level_callable',
+            source_hash: sourceHash, offset_unit: 'utf16_code_units',
+            owner: directOwner ? span(node) : null, body: directOwner ? span(fn.body) : null,
+            parent_call_count: 0, records: [], omitted: 0, runtime_execution: 'not_established'};
+        witnesses.set(result, exact);
+        const argumentEvidence = {version: 'v1-same-file-first-argument-parameter-source',
+            coverage: 'exact_same_file_call_first_const_argument_first_required_parameter',
+            status: exact.status, reason: exact.reason, source_hash: sourceHash,
+            offset_unit: 'utf16_code_units', owner: exact.owner, body: exact.body,
+            parent_call_count: 0, records: [], omitted: 0, runtime_execution: 'not_established'};
+        argumentsByParent.set(result, argumentEvidence);
         if (!fn || !ts.isFunctionLike(fn) || !fn.body) return result;
-        if (cache.has(fn)) return cache.get(fn);
         cache.set(fn, result);
         if (sourceFile.parseDiagnostics?.length) {
             result.status = 'unavailable';
             result.limitations = ['source_parse_diagnostics'];
+            if (directOwner) {
+                Object.assign(exact, {status: 'unavailable', reason: 'source_parse_diagnostics'});
+                Object.assign(argumentEvidence, {status: 'unavailable', reason: 'source_parse_diagnostics'});
+            }
             return result;
         }
         const limitations = new Set(['body_only_no_parameter_initializers']);
@@ -1454,7 +1879,8 @@ function createSameFileDirectCallCollector(sourceFile, symbolAt) {
             if (ts.isCallExpression(inner) && !inner.questionDotToken) {
                 const callee = unwrap(inner.expression);
                 if (callee && ts.isIdentifier(callee) && directNames.has(callee.text)) {
-                    const declarations = symbolAt(callee)?.declarations || [];
+                    const calleeSymbol = symbolAt(callee);
+                    const declarations = calleeSymbol?.declarations || [];
                     const declaration = declarations.length === 1 ? declarations[0] : null;
                     const directFunction = declaration && ts.isFunctionDeclaration(declaration)
                         && declaration.parent === sourceFile && declaration.name?.text === callee.text
@@ -1473,8 +1899,22 @@ function createSameFileDirectCallCollector(sourceFile, symbolAt) {
                             target_start: declaration.getStart(sourceFile),
                             line: sourceFile.getLineAndCharacterOfPosition(start).line + 1,
                             end_line: sourceFile.getLineAndCharacterOfPosition(Math.max(start, inner.end - 1)).line + 1};
-                        if (result.calls.length < cap) result.calls.push(call);
-                        else result.omitted += 1;
+                        if (result.calls.length < cap) {
+                            const callIndex = result.calls.length;
+                            result.calls.push(call);
+                            if (directOwner) {
+                                const target = sameFileCallableTargetWitness(callee, sourceFile, symbolAt, span, calleeSymbol);
+                                const reason = topNames.get(callee.text) !== 1 ? 'target_top_level_name_ambiguous'
+                                    : target.status !== 'observed' ? target.reason : null;
+                                exact.records.push(reason ? {call_index: callIndex, status: 'unsupported_shape', reason}
+                                    : {call_index: callIndex, status: 'observed', reason: null,
+                                        syntax_kind: target.syntax_kind, initializer_kind: target.initializer_kind,
+                                        spans: {call: span(inner), callee: span(callee), ...target.spans}});
+                                argumentEvidence.records.push({call_index: callIndex,
+                                    ...(reason ? {status: 'unsupported_shape', reason: 'base_call_unavailable'}
+                                        : fileContext.argumentBinding(inner, declaration, fn, symbolAt))});
+                            }
+                        } else result.omitted += 1;
                     } else {
                         limitations.add('non_direct_or_shadowed_callee_excluded');
                     }
@@ -1492,8 +1932,33 @@ function createSameFileDirectCallCollector(sourceFile, symbolAt) {
             limitations.add('single_file_binding_unavailable');
         }
         result.limitations = [...limitations].sort();
+        exact.parent_call_count = result.calls.length;
+        if (directOwner) {
+            exact.status = result.status;
+            exact.omitted = result.omitted;
+            if (result.status === 'unavailable') {
+                exact.reason = 'single_file_binding_unavailable';
+                exact.records = [];
+            }
+        }
+        if (argumentEvidence.records.some(row => row.source_binding_kind === 'immediate_caller_required_parameter')) {
+            argumentEvidence.version = 'v2-same-file-first-argument-parameter-source';
+            argumentEvidence.coverage = 'exact_same_file_call_first_const_or_caller_parameter_argument_first_required_parameter';
+            for (const row of argumentEvidence.records) if (row.source_const_binding_kind) {
+                row.source_binding_kind = row.source_const_binding_kind;
+                delete row.source_const_binding_kind;
+            }
+        }
+        argumentEvidence.parent_call_count = exact.parent_call_count;
+        argumentEvidence.status = exact.status;
+        argumentEvidence.reason = exact.reason;
+        argumentEvidence.omitted = exact.omitted;
+        if (exact.status === 'unavailable') argumentEvidence.records = [];
         return result;
     };
+    collect.exact = node => witnesses.get(collect(node));
+    collect.argumentExact = node => argumentsByParent.get(collect(node));
+    return collect;
 }
 
 function createBindingWriteCollector(symbolAt) {
@@ -3120,6 +3585,102 @@ function collectImportBindings(sourceFile) {
     }
 
     return bindings;
+}
+
+function collectRenderAssertions(file, symbolAt, sourceHash) {
+    const records = [];
+    let omitted = 0;
+    const line = node => file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1;
+    const library = '@testing-library/react';
+
+    function valueImport(node) {
+        if (!node || !ts.isIdentifier(node)) return;
+        const declarations = symbolAt(node)?.declarations;
+        if (declarations?.length !== 1) return;
+        const decl = declarations[0];
+        const named = ts.isImportSpecifier(decl);
+        const clause = named ? decl.parent.parent : decl;
+        if ((!named && !ts.isImportClause(decl)) || decl.isTypeOnly || clause.isTypeOnly) return;
+        const specifier = clause.parent.moduleSpecifier;
+        if (!specifier || !ts.isStringLiteral(specifier)) return;
+        return {module: specifier.text, name: named ? (decl.propertyName || decl.name).text : 'default'};
+    }
+
+    function from(node, module, name) {
+        const binding = valueImport(node);
+        return binding?.module === module && binding.name === name;
+    }
+
+    function call(node, arity) {
+        return node && ts.isCallExpression(node) && !node.questionDotToken && node.arguments.length === arity;
+    }
+
+    function member(node, name) {
+        return node && ts.isPropertyAccessExpression(node) && !node.questionDotToken && node.name.text === name;
+    }
+
+    function importedMethod(node, object, method, arity) {
+        return call(node, arity) && member(node.expression, method)
+            && from(node.expression.expression, library, object);
+    }
+
+    function literal(node) {
+        return node && ts.isStringLiteral(node) && node.text.length > 0 && node.text.length <= 120
+            ? node.text : undefined;
+    }
+
+    function buttonLabel(node) {
+        if (!importedMethod(node, 'fireEvent', 'click', 1)) return;
+        const query = node.arguments[0];
+        if (!importedMethod(query, 'screen', 'getByRole', 2) || literal(query.arguments[0]) !== 'button') return;
+        const options = query.arguments[1];
+        if (!ts.isObjectLiteralExpression(options) || options.properties.length !== 1) return;
+        const property = options.properties[0];
+        if (ts.isPropertyAssignment(property) && ts.isIdentifier(property.name) && property.name.text === 'name') {
+            return literal(property.initializer);
+        }
+    }
+
+    function visibleText(node) {
+        if (!call(node, 0) || !member(node.expression, 'toBeVisible')) return;
+        const expect = node.expression.expression;
+        if (!call(expect, 1) || !from(expect.expression, 'vitest', 'expect')) return;
+        const query = expect.arguments[0];
+        if (importedMethod(query, 'screen', 'getByText', 1)) return literal(query.arguments[0]);
+        if (ts.isAwaitExpression(query) && importedMethod(query.expression, 'screen', 'findByText', 1)) {
+            return literal(query.expression.arguments[0]);
+        }
+    }
+
+    for (const statement of file.statements) {
+        if (!ts.isExpressionStatement(statement)) continue;
+        const test = statement.expression;
+        if (!call(test, 2) || !literal(test.arguments[0])) continue;
+        const runner = valueImport(test.expression);
+        if (runner?.module !== 'vitest' || !['it', 'test'].includes(runner.name)) continue;
+        const body = test.arguments[1];
+        if (!ts.isArrowFunction(body) || body.parameters.length || !ts.isBlock(body.body)) continue;
+        const steps = body.body.statements;
+        const first = steps[0];
+        if (!first || !ts.isExpressionStatement(first)) continue;
+        const render = first.expression;
+        if (!call(render, 1) || !from(render.expression, library, 'render')) continue;
+        const jsx = render.arguments[0];
+        if (!ts.isJsxSelfClosingElement(jsx) || !ts.isIdentifier(jsx.tagName) || !/^[A-Z]/.test(jsx.tagName.text)) continue;
+        const component = valueImport(jsx.tagName);
+        if (!component) continue;
+        if (records.length >= 8) { omitted++; continue; }
+        const record = {module: component.module, component: component.name, case_line: line(test), render_line: line(render)};
+        if (steps.length === 3 && ts.isExpressionStatement(steps[1]) && ts.isExpressionStatement(steps[2])) {
+            const button = buttonLabel(steps[1].expression);
+            const text = visibleText(steps[2].expression);
+            if (button && text) Object.assign(record, {
+                button, expected_text: text, click_line: line(steps[1]), assertion_line: line(steps[2]),
+            });
+        }
+        records.push(record);
+    }
+    return {version: 1, source_hash: sourceHash, records, omitted};
 }
 
 function collectDirectImportBindingEvidence(sourceFile) {
@@ -5206,7 +5767,8 @@ function collectResponseJsonReturnRecords(sourceFile, targetFile, symbolAt) {
     for (const statement of sourceFile.statements) {
         const owner = ts.isFunctionDeclaration(statement) ? statement : declaration(statement);
         const fn = owner && (ts.isFunctionDeclaration(owner) ? owner : plain(owner.initializer));
-        if (!owner || !ts.isIdentifier(owner.name) || !fn
+        // FunctionDeclaration.name is optional for anonymous default exports.
+        if (!owner || !owner.name || !ts.isIdentifier(owner.name) || !fn
             || !(ts.isFunctionDeclaration(fn) || ts.isArrowFunction(fn))
             || !fn.modifiers?.some(modifier => modifier.kind === ts.SyntaxKind.AsyncKeyword)
             || fn.asteriskToken || !fn.body || !ts.isBlock(fn.body)
@@ -6308,7 +6870,34 @@ function detectRuntimeExportContract(targetFile, fileFeatures, symbolName) {
     return { matched: false, kind: '' };
 }
 
-function detectGraphQLExportContract(sourceFile, sourceCode, targetFile, symbolName, declarationText = '') {
+function collectGraphQLMarkers(sourceFile) {
+    const markers = new Set();
+    const enclosingNodes = new WeakSet();
+    // Skip the extra traversal when no candidate spelling occurs in the source.
+    const inspected = /documentnode|graphql|gql/i.test(sourceFile.text);
+    if (inspected) {
+        function visit(node) {
+            let marker;
+            if (ts.isIdentifier(node) && (node.text === 'DocumentNode' || node.text === 'TypedDocumentNode')) {
+                marker = node.text.toLowerCase();
+            } else if (ts.isTaggedTemplateExpression(node)) {
+                const tag = ts.isPropertyAccessExpression(node.tag) ? node.tag.name : node.tag;
+                if (ts.isIdentifier(tag) && (tag.text === 'gql' || tag.text === 'graphql')) marker = tag.text + '`';
+            }
+            if (marker) {
+                markers.add(marker);
+                for (let parent = node; parent && !enclosingNodes.has(parent); parent = parent.parent) {
+                    enclosingNodes.add(parent);
+                }
+            }
+            ts.forEachChild(node, visit);
+        }
+        visit(sourceFile);
+    }
+    return { inspected, markers, enclosingNodes };
+}
+
+function detectGraphQLExportContract(graphql, node, targetFile, symbolName) {
     const normalizedPath = (targetFile || '').replace(/\\/g, '/').toLowerCase();
     const fileName = normalizedPath.split('/').pop() || '';
     const sym = String(symbolName || '').trim();
@@ -6320,17 +6909,8 @@ function detectGraphQLExportContract(sourceFile, sourceCode, targetFile, symbolN
         normalizedPath.includes('/fragments/') ||
         /fragment|query|mutation|subscription/.test(fileName);
 
-    const graphqlContentHint =
-        sourceCode.includes('gql`') ||
-        sourceCode.includes('graphql`') ||
-        sourceCode.includes('TypedDocumentNode') ||
-        sourceCode.includes('DocumentNode');
-    const decl = String(declarationText || '');
-    const graphqlDeclHint =
-        decl.includes('gql`') ||
-        decl.includes('graphql`') ||
-        decl.includes('TypedDocumentNode') ||
-        decl.includes('DocumentNode');
+    const graphqlContentHint = graphql.markers.size > 0;
+    const graphqlDeclHint = graphql.enclosingNodes.has(node);
 
     if (!(graphqlFileHint || graphqlContentHint || graphqlDeclHint)) {
         return { matched: false, kind: '' };
@@ -7349,9 +7929,11 @@ function analyzeFile(targetFile, ownedText = undefined, ownedScriptKind = undefi
     const effectSafeParseCallbacks = createEffectSafeParseCallbackCollector(sourceFile, symbolAt);
     const literalRegistries = createLiteralRegistryCollector(sourceFile, symbolAt);
     const bindingWrites = createBindingWriteCollector(symbolAt);
-    const collectImportCalls = createImportCallCollector(sourceFile, importBindings, symbolAt);
+    const fileCallContext = createFileCallContext(sourceFile);
+    const collectImportCalls = createImportCallCollector(sourceFile, importBindings, symbolAt, fileCallContext);
     const collectSameFileStoreActionCalls = createSameFileStoreActionCallCollector(sourceFile, importBindings, symbolAt);
-    const collectSameFileDirectCalls = createSameFileDirectCallCollector(sourceFile, symbolAt);
+    const collectSameFileDirectCalls = createSameFileDirectCallCollector(sourceFile, symbolAt, fileCallContext);
+    const scopedReturnedCalls = returnedCallableSource.createScopedCallObserver(ts, sourceFile, fileCallContext, symbolAt, 64);
     const collectLocalSiblingCalls = createLocalSiblingCallCollector(sourceFile, symbolAt, bindingWrites);
     const collectReturnedLocalCallbacks = createReturnedLocalCallbackCollector(sourceFile, importBindings, symbolAt, bindingWrites);
     const collectReturnedCallbackParameterOptional = createReturnedCallbackParameterOptionalCollector(
@@ -7378,6 +7960,11 @@ function analyzeFile(targetFile, ownedText = undefined, ownedScriptKind = undefi
     const symbols = [];
     const fileFeatures = new Set();
     const structuredOutputCandidates = [];
+    const graphql = collectGraphQLMarkers(sourceFile);
+    if (graphql.inspected && parserStatus === 'observed') {
+        fileFeatures.add('GraphQLMarkerScan:observed');
+        for (const marker of graphql.markers) fileFeatures.add('GraphQLMarker:' + marker);
+    }
     const responseFieldRecords = [];
     const clientLocalParserResultRecords = [];
     const clientLocalParserInputSinkRecords = [];
@@ -7433,6 +8020,8 @@ function analyzeFile(targetFile, ownedText = undefined, ownedScriptKind = undefi
 
     // 2. High-Fidelity AST Traversal
     function visit(node) {
+        const scopedFrame = scopedReturnedCalls.enter(node);
+        try {
         wiringSourceObservations.visit(node);
         effectSafeParseCallbacks.visit(node);
         literalRegistries.visit(node);
@@ -7454,8 +8043,8 @@ function analyzeFile(targetFile, ownedText = undefined, ownedScriptKind = undefi
             }
         }
         if (ts.isVariableStatement(node)) {
-            const isExported = node.modifiers?.some(m => m.kind === ts.SyntaxKind.ExportKeyword);
-            const isDefault = node.modifiers?.some(m => m.kind === ts.SyntaxKind.DefaultKeyword);
+            const isExported = Boolean(node.modifiers?.some(m => m.kind === ts.SyntaxKind.ExportKeyword));
+            const isDefault = Boolean(node.modifiers?.some(m => m.kind === ts.SyntaxKind.DefaultKeyword));
             node.declarationList.declarations.forEach(decl => {
                 const varName = decl.name.getText(sourceFile);
                 let type = 'Variable';
@@ -7469,7 +8058,10 @@ function analyzeFile(targetFile, ownedText = undefined, ownedScriptKind = undefi
                             ? 'Component'
                             : 'Arrow';
                 }
-                if (isExported || type === 'Hook' || type === 'Component') {
+                const privateCallable = !isExported && type === 'Arrow' && parserStatus === 'observed'
+                    && node.parent === sourceFile && ts.isIdentifier(decl.name)
+                    && directConstCallableTarget(decl).status === 'observed';
+                if (isExported || type === 'Hook' || type === 'Component' || privateCallable) {
                     const emitterEvidence = type === 'Variable'
                         ? eventEmitterSingletonEvidence(decl, sourceFile, importBindings, symbolAt) : null;
                     const factoryEvidence = type === 'Variable' && isExported
@@ -7478,7 +8070,7 @@ function analyzeFile(targetFile, ownedText = undefined, ownedScriptKind = undefi
                         spanStartNode: decl,
                         spanEndNode,
                         exported: isExported,
-                        exportKind: isDefault ? 'default' : 'named',
+                        exportKind: isDefault ? 'default' : (isExported ? 'named' : 'local'),
                         modifiers: getModifierNames(node),
                         initializerMemberEvidence: collectInitializerMemberEvidence(decl.initializer, sourceFile, importBindings, collectImportCalls, symbolAt),
                         ...(emitterEvidence ? {event_emitter_singleton_evidence: emitterEvidence} : {}),
@@ -7582,6 +8174,7 @@ function analyzeFile(targetFile, ownedText = undefined, ownedScriptKind = undefi
         }
 
         ts.forEachChild(node, visit);
+        } finally { scopedReturnedCalls.leave(scopedFrame); }
     }
 
     function nodeEndWithoutTrailingTrivia(node) {
@@ -7672,6 +8265,10 @@ function analyzeFile(targetFile, ownedText = undefined, ownedScriptKind = undefi
             ...((type === 'Function' || type === 'Arrow' || type === 'Hook' || type === 'Component')
                 ? {same_file_store_action_call_evidence: collectSameFileStoreActionCalls(node),
                     same_file_direct_call_evidence: collectSameFileDirectCalls(node),
+                    direct_same_file_call_evidence: collectSameFileDirectCalls.exact(node),
+                    direct_same_file_argument_parameter_evidence: collectSameFileDirectCalls.argumentExact(node),
+                    direct_returned_callable_evidence: collectImportCalls.returned(node),
+                    direct_returned_callable_first_formal_evidence: collectImportCalls.firstFormal(node),
                     local_arrow_sibling_call_evidence: collectLocalSiblingCalls(node),
                     returned_local_callback_evidence: collectReturnedLocalCallbacks(node),
                     returned_callback_parameter_optional_call_evidence: collectReturnedCallbackParameterOptional(node),
@@ -7699,13 +8296,7 @@ function analyzeFile(targetFile, ownedText = undefined, ownedScriptKind = undefi
                 symbol.contractKind = contract.kind;
                 fileFeatures.add('Contract:RuntimeSurface');
             }
-            let declarationText = '';
-            try {
-                declarationText = node?.getText ? node.getText(sourceFile) : '';
-            } catch (_err) {
-                declarationText = '';
-            }
-            const gqlContract = detectGraphQLExportContract(sourceFile, sourceCode, targetFile, name, declarationText);
+            const gqlContract = detectGraphQLExportContract(graphql, node, targetFile, name);
             if (gqlContract.matched) {
                 symbol.features.push('Contract:GraphQLDocument');
                 symbol.features.push(`ContractKind:${gqlContract.kind}`);
@@ -7761,10 +8352,12 @@ function analyzeFile(targetFile, ownedText = undefined, ownedScriptKind = undefi
 
         symbol.features = [...new Set(symbol.features)];
         symbol.canonicalSymbolType = canonicalSymbolType(symbol.type, symbol.name, symbol.features, symbol.frameworkTags);
+        scopedReturnedCalls.bind(symbol, node);
         symbols.push(symbol);
     }
 
     visit(sourceFile);
+    scopedReturnedCalls.finish();
 
     // Global Sentinel
     const loc = sourceFile.getLineAndCharacterOfPosition(sourceFile.getEnd()).line + 1;
@@ -7782,6 +8375,15 @@ function analyzeFile(targetFile, ownedText = undefined, ownedScriptKind = undefi
         parserKind: 'typescript_compiler_api',
         semanticDepth: parserStatus === 'observed' ? 'ast_normalized' : 'partial_ast',
         parserDiagnosticCount: parseDiagnostics.length,
+        returnedCallableCoverage: {version: returnedCallableSource.VERSION, scope: returnedCallableSource.COVERAGE,
+            status: parserStatus === 'observed' ? 'observed' : 'unavailable_parser', source_hash: sourceHash},
+        callableIndexCoverage: {
+            version: 'v1-top-level-direct-const-callables',
+            scope: 'source_file_direct_const_callable_declarations',
+            status: parserStatus === 'observed' ? 'observed' : 'unavailable_parser',
+            source_hash: sourceHash,
+        },
+        mutationFeedback: parserStatus === 'observed' ? collectMutationFeedback(sourceFile, sourceHash, symbolAt) : null,
         parserDiagnosticCodes: [...new Set(parseDiagnostics.map(item => String(item.code)))].slice(0, 20),
         wiringSourceObservations: wiringSourceObservations.finish(),
         effectSafeParseCallbackEvidence: effectSafeParseCallbacks.finish(),
@@ -7834,6 +8436,8 @@ function analyzeFile(targetFile, ownedText = undefined, ownedScriptKind = undefi
             source_hash: sourceHash, record_count: responseJsonReturnRecords.length,
             records: responseJsonReturnRecords,
         },
+        ...(/\.(?:test|spec)\.tsx$/i.test(targetFile) && parserStatus === 'observed'
+            ? {renderAssertionEvidence: collectRenderAssertions(sourceFile, symbolAt, sourceHash)} : {}),
         moduleImports: moduleImportEvidence.records,
         moduleImportOccurrences: moduleImportEvidence.occurrences,
         directImportBindings: collectDirectImportBindingEvidence(sourceFile),

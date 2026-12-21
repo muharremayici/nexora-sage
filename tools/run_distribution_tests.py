@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import argparse
-from contextlib import nullcontext
+from contextlib import nullcontext, ExitStack
 import hashlib
 import json
 import os
@@ -166,9 +166,20 @@ def _run_pytest(
     observation: dict | None = None,
     diagnostic: bool = False,
     preflight_limits: dict | None = None,
+    development_limits: dict | None = None,
     family_parent_context_sha256: str | None = None,
+    canonical_runtime=None,
+    observe_inputs: bool = False,
 ) -> int:
     env = os.environ.copy()
+    if canonical_runtime is not None:
+        from tools.core.release_test_runtime_inputs import canonical_environment, digest
+        canonical_runtime.lease._check()
+        if canonical_runtime.closed or canonical_runtime.root != ROOT.resolve():
+            raise ValueError("canonical_pytest_runtime_outside_owned_invocation")
+        env = canonical_environment(ROOT, overrides=canonical_runtime.policy["environment_overrides"])
+        if digest(env) != canonical_runtime.before["components"]["current_environment"]["sha256"]:
+            raise ValueError("canonical_pytest_environment_changed")
     journal = context = None
     temporary_target: tempfile.TemporaryDirectory[str] | None = None
     temporary_pytest: tempfile.TemporaryDirectory[str] | None = None
@@ -207,29 +218,62 @@ def _run_pytest(
                       file=sys.stderr, flush=True)
                 return setup.returncode
 
+        limits = preflight_limits if preflight_limits is not None else development_limits
+        payload = _load_profile()
+        file_prefix = "sage-file-"
+        prefix = "nexora-sage-pytest-"
+        if limits is not None:
+            from tools.core.release_candidate_preflight import preflight_temp_prefix
+            if (not diagnostic or collect_only or basetemp is not None or "public_projection" in payload
+                    or (preflight_limits is not None and development_limits is not None)):
+                raise ValueError("invalid_preparation_launch_mode")
+            prefix = preflight_temp_prefix(payload, tests, file_prefix)
         if basetemp is None:
             temporary_pytest = tempfile.TemporaryDirectory(
-                prefix="nexora-sage-pytest-",
+                prefix=prefix,
                 ignore_cleanup_errors=True,
             )
             resolved_basetemp = Path(temporary_pytest.name)
+        elif observe_inputs:
+            # Explicit parents may be reused, but each observed file gets a new
+            # derived fixture directory rather than trusting pre-existing data.
+            basetemp.resolve().mkdir(parents=True,exist_ok=True)
+            temporary_pytest=tempfile.TemporaryDirectory(dir=basetemp.resolve(),prefix=file_prefix,ignore_cleanup_errors=True)
+            resolved_basetemp=Path(temporary_pytest.name)
         else:
             resolved_basetemp = basetemp.resolve()
             resolved_basetemp.parent.mkdir(parents=True, exist_ok=True)
-        payload = _load_profile()
         if "public_projection" not in payload:
             from tools.core import distribution_test_execution as execution
 
             contract = execution.execution_contract(payload)
+            input_capture = None
+            if observe_inputs:
+                if canonical_runtime is None or len(tests) != 1:
+                    raise ValueError("canonical_input_capture_requires_owned_runtime")
+                from tools.core.distribution_test_file_reuse import launch_settings
+                input_capture = launch_settings(ROOT, "", resolved_basetemp, tests[0], canonical_runtime.before)
+                input_capture.pop("output")
+                input_capture["pytest_options"]={"verbose":verbose}
             env, journal, context = execution.prepare_launch(
                 ROOT, tests, env, contract,
                 identity=identity if identity is not None else execution.build_execution_identity(ROOT),
                 collect_only=collect_only,
                 preflight=preflight_limits,
+                **({"temp_width": len(str(resolved_basetemp).encode("utf-16-le")) // 2}
+                   if limits is not None else {}),
+                **({"input_capture": input_capture} if input_capture is not None else {}),
                 **({"family_parent_context_sha256": family_parent_context_sha256}
                    if family_parent_context_sha256 is not None else {}),
             )
         command = [sys.executable, "-B", "-m", "pytest", *tests]
+        if canonical_runtime is not None:
+            if journal is None or collect_only or preflight_limits is not None or family_parent_context_sha256 is None:
+                raise ValueError("canonical_runtime_requires_family_execution_context")
+            prefix = journal.parent / "empty-pyc"
+            if prefix.exists():
+                raise ValueError("canonical_runtime_pyc_prefix_not_fresh")
+            command = [sys.executable, "-B", "-X", "pycache_prefix=" + str(prefix), "-m", "pytest", *tests]
         command.extend(
             [
                 "-vv" if verbose else "-q",
@@ -243,24 +287,31 @@ def _run_pytest(
             command.append("--collect-only")
         if journal is not None:
             command.extend(["-p", execution.PLUGIN])
-            if preflight_limits is not None:
+            if limits is not None:
                 command.extend(["-c", str(journal.parent / execution.PREFLIGHT_CONFIG_NAME),
                                 "--noconftest", "--rootdir", str(ROOT)])
             print(f"[distribution-tests] failure_journal={journal}", flush=True)
         if diagnostic:
             command.extend(["--maxfail=1", "--tb=short"])
         process_observation = None
-        if preflight_limits is None:
-            returncode = subprocess.run(command, cwd=ROOT, env=env, check=False).returncode
+        if limits is None:
+            returncode = subprocess.run(command, cwd=ROOT, env=env, check=False,
+                **({"stdin":subprocess.DEVNULL} if canonical_runtime is not None else {})).returncode
         else:
             from tools.core.release_candidate_preflight import supervise_preflight
 
-            process_observation = supervise_preflight(command, cwd=ROOT, env=env, limits=preflight_limits)
+            process_observation = supervise_preflight(command, cwd=ROOT, env=env, limits=limits)
             returncode = process_observation["returncode"]
         if journal is not None:
             result = execution.observe_journal(journal, context, returncode)
             if process_observation is not None:
                 result["process"] = process_observation
+            if observe_inputs:
+                from tools.core.distribution_test_file_reuse import _read
+                try:
+                    result["input_readset"] = _read(journal.parent / "input_readset.json")
+                except (OSError, ValueError):
+                    result["input_readset"] = {"status": "UNAVAILABLE", "reasons": ["input_readset_unavailable"]}
             if observation is not None:
                 observation.update(result)
             if result["status"] != "FINISHED":
@@ -280,9 +331,15 @@ def run_candidate_preflight(*, root: Path = ROOT, expected_source: dict | None =
                             source_only: bool = False,
                             execution_observation: dict | None = None,
                             source_queue_id: str | None = None,
-                            max_source_steps: int | None = None) -> dict:
+                            max_source_steps: int | None = None,
+                            development_source_checks: list[str] | None = None) -> dict:
     from tools.core.release_candidate_preflight import SourceReadinessQueue, SourceQueueRefusal, AUTHORITY
 
+    if development_source_checks is not None and (
+            source_only is not True or source_queue_id is not None or max_source_steps is not None
+            or type(execution_observation) is not dict or execution_observation
+            or any(value is not None for value in (expected_source, expected_environment_sha256, parent_dispatch_id))):
+        raise ValueError("development_source_checks_require_fresh_unbound_source_only_context")
     if type(source_only) is not bool:
         raise ValueError("source_readiness_cannot_bind_authoritative_candidate_preflight")
     if not source_only and (source_queue_id is not None or max_source_steps is not None):
@@ -301,6 +358,8 @@ def run_candidate_preflight(*, root: Path = ROOT, expected_source: dict | None =
                   expected_environment_sha256=expected_environment_sha256,
                   parent_dispatch_id=parent_dispatch_id, source_only=source_only,
                   execution_observation=execution_observation)
+    if development_source_checks is not None:
+        kwargs["development_source_checks"] = development_source_checks
     if not source_only:
         return _run_candidate_preflight(**kwargs)
     queue = None
@@ -320,9 +379,11 @@ def run_candidate_preflight(*, root: Path = ROOT, expected_source: dict | None =
 def _run_candidate_preflight(*, root: Path, expected_source: dict | None,
                              expected_environment_sha256: str | None, parent_dispatch_id: str | None,
                              source_only: bool, execution_observation: dict | None,
-                             source_queue=None, max_source_steps: int | None = None) -> dict:
+                             source_queue=None, max_source_steps: int | None = None,
+                             development_source_checks: list[str] | None = None) -> dict:
     from tools.core.release_candidate_preflight import (
         candidate_preflight_plan, source_validator_observation, required_fixture_observation,
+        write_preparation_receipt,
         manual_sample_readiness_observation, work_item_readiness_observation, AUTHORITY,
     )
     from tools.core.distribution_test_execution import build_execution_identity
@@ -341,7 +402,8 @@ def _run_candidate_preflight(*, root: Path, expected_source: dict | None,
         raise ValueError("candidate_preflight_parent_binding_invalid")
     payload = _load_profile()
     canonical_inventory, _ = _canonical_classification(payload)
-    plan = candidate_preflight_plan(payload, root=root)
+    plan = candidate_preflight_plan(payload, root=root,
+        **({"development_source_checks": development_source_checks} if development_source_checks is not None else {}))
     operation = "source-readiness" if source_only else "candidate-preflight"
     print(f"[{operation}] START source_validators={len(plan['source_validators'])} "
           f"test_nodes={0 if source_only else len(plan['selected_nodes'])} coverage={plan['coverage']}", flush=True)
@@ -355,14 +417,19 @@ def _run_candidate_preflight(*, root: Path, expected_source: dict | None,
     if not directory.resolve().is_relative_to(root.resolve()):
         raise ValueError("candidate_preflight_report_escapes_installation")
     if source_queue is None:
-        directory.mkdir(parents=True, exist_ok=False)
+        from tools.core.unmanaged_atomic_io import native_filesystem_path
+        Path(native_filesystem_path(directory)).mkdir(parents=True, exist_ok=False)
+    from tools.core.release_preflight_outputs import bind_preflight_outputs
+    plan = bind_preflight_outputs(plan, root=root, identifier=ident)
     observation: dict = {}
     if source_queue is not None:
         source_queue.bind(plan, identity)
     source_observations = list(source_queue.results) if source_queue is not None else []
     previously_completed = len(source_observations)
+    failed_sources, blocked_sources = [], {}
+    satisfied = {s.get("registered_step", s["id"]) for s in plan["source_validators"][:previously_completed]}
     fixture_observation = None
-    sample_observation = None
+    sample_observation = {"status": "MANUAL_SAMPLES_NOT_REQUESTED_SOURCE_ONLY"} if source_only else None
     atlas_observation = None
     lifecycle_observation = {"status": "NOT_REQUESTED_SOURCE_ONLY" if source_only else "LIFECYCLE_METADATA_UNAVAILABLE"}
     code, error, interrupted, source_end = None, None, None, None
@@ -379,9 +446,10 @@ def _run_candidate_preflight(*, root: Path, expected_source: dict | None,
             atlas_observation = atlas_access.preparation_observation(root)
             if atlas_observation["status"] != "PASS":
                 raise ValueError("pre_freeze_atlas_access_failed")
-            sample_observation = manual_sample_readiness_observation()
-            if sample_observation["status"] != "MANUAL_SAMPLES_READY":
-                raise ValueError("pre_freeze_manual_sample_review_required")
+            if not source_only:
+                sample_observation = manual_sample_readiness_observation()
+                if sample_observation["status"] != "MANUAL_SAMPLES_READY":
+                    raise ValueError("pre_freeze_manual_sample_review_required")
         if not source_only:
             lifecycle_observation = work_item_readiness_observation(root=root)
             if lifecycle_observation["status"] != "LIFECYCLE_METADATA_READY":
@@ -400,16 +468,37 @@ def _run_candidate_preflight(*, root: Path, expected_source: dict | None,
                 row["process"]["output_bytes"] for row in source_observations)
             if output_remaining <= 0:
                 raise ValueError("candidate_preflight_output_budget")
+            # Compare registered IDs even for development-only descriptors.
+            key = step.get("registered_step", step["id"])
+            # A development-only descriptor can have external prerequisites
+            # outside this plan. Do not infer independence through such a gap.
+            blockers = sorted(set(step["depends_on"]) - satisfied) if failed_sources else []
+            if blockers:
+                blocked_sources[step["id"]] = blockers
+                if source_queue is not None:
+                    source_queue.block_step(step, blockers)
+                continue
             print(f"[{operation}] source_validator={step['id']}", flush=True)
             if source_queue is not None:
-                source_queue.start_step(step)
+                prior = source_queue.start_step(step)
+            else:
+                from tools.core.json_io import raw_artifact_primary_content_fingerprint
+                prior = raw_artifact_primary_content_fingerprint(Path(step["raw_artifact"]))
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("candidate_preflight_execution_deadline")
             result = source_validator_observation(step, cwd=root, env=os.environ.copy(),
+                prior_identity=prior,
                 limits={**plan["policy"], "timeout_seconds": remaining, "output_limit_bytes": output_remaining})
             if source_queue is not None:
                 source_queue.finish_step(step, result)
             source_observations.append(result)
-            if result["status"] != "SOURCE_VALIDATOR_PASS":
-                break
+            if result["status"] == "SOURCE_VALIDATOR_PASS":
+                satisfied.add(key)
+            else:
+                failed_sources.append(step["id"])
+                if result.get("verified_refusal") is not True:
+                    break
         source_finished = time.monotonic()
         if (len(source_observations) == len(plan["source_validators"])
                 and all(row["status"] == "SOURCE_VALIDATOR_PASS" for row in source_observations)
@@ -481,6 +570,7 @@ def _run_candidate_preflight(*, root: Path, expected_source: dict | None,
                "error_type": error, "seconds": round(time.monotonic()-started, 3),
                "test_observation": observation, "actual_passed_cases": phases.get("call:passed", 0),
                "source_validator_observations": source_observations,
+               "failed_source_validators": failed_sources, "source_blocked_by_dependencies": blocked_sources,
                 "execution_phases": {
                     "source": {"budget_seconds": plan["policy"]["timeout_seconds"],
                                "previous_queue_seconds": source_queue.spent if source_queue is not None else 0,
@@ -502,16 +592,17 @@ def _run_candidate_preflight(*, root: Path, expected_source: dict | None,
                                    "executed_this_attempt": len(source_observations) - previously_completed,
                                    "selected_total": len(plan["source_validators"])}
     path = source_queue.receipt_path if source_queue is not None else directory / "receipt.json"
-    with path.open("x", encoding="utf-8") as out:
-        json.dump(receipt, out, ensure_ascii=False, indent=2)
-        out.write("\n"); out.flush(); os.fsync(out.fileno())
+    native_receipt = write_preparation_receipt(path, receipt)
     if source_queue is not None:
         queue_state = ("PAUSED" if paused else "COMPLETE" if source_passed else
                        "UNRESOLVED_EXECUTION" if source_queue.pending_step is not None else "VALIDATION_FAILED")
-        source_queue.finish(queue_state, time.monotonic() - attempt_started)
+        receipt_sha = source_queue.finish(queue_state, time.monotonic() - attempt_started)
+    else:
+        receipt_sha = hashlib.sha256(native_receipt.read_bytes()).hexdigest()
     result = {"status": receipt["status"], "receipt": str(path),
-              "receipt_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+              "receipt_sha256": receipt_sha,
               "actual_passed_cases": receipt["actual_passed_cases"], "authority": AUTHORITY,
+              "failed_source_validators": failed_sources, "source_blocked_by_dependencies": blocked_sources,
               "canonical_test_step_reuse": False, "publication_authority": False}
     if source_queue is not None:
         result.update(queue_id=ident, queue_state=queue_state, source_queue=receipt["source_queue"])
@@ -600,22 +691,31 @@ def main() -> int:
             from tools import validate_atlas_sqlite_first_access as atlas_access
             from tools.core import distribution_test_execution as execution
 
-            atlas_paths = {path for path in args.preflight_changed_file or [] if atlas_access.affected_by_change(path)}
-            if args.preflight_changed_file and any(
-                    path not in atlas_paths and not execution.early_consumer_tests([path], profile_payload)
-                    for path in args.preflight_changed_file):
-                raise ValueError("Unmapped changed file in preflight request; no global-suite fallback")
-            tests = args.diagnostic_test or execution.early_consumer_tests(args.preflight_changed_file, profile_payload)
-            if atlas_paths and args.collect_only:
+            tests = args.diagnostic_test
+            run_atlas_guard = False
+            development_checks = []
+            if args.preflight_changed_file:
+                selection = execution.changed_file_preflight_plan(
+                    args.preflight_changed_file, profile_payload, atlas_access.affected_by_change)
+                from tools.core.release_candidate_preflight import bind_independent_diagnostics
+                selection = bind_independent_diagnostics(selection, profile_payload, root=ROOT)
+                tests = selection["selected_tests"]
+                run_atlas_guard = selection["atlas_guard"]
+                development_checks = selection["development_source_checks"]
+            if run_atlas_guard and args.collect_only:
                 print("[distribution-tests] selected source guard: atlas_sqlite_first_access")
-            if atlas_paths and not tests:
+            if development_checks and args.collect_only:
+                print("[distribution-tests] selected development source guards: " + json.dumps(development_checks))
+                if not tests:
+                    return 0
+            if run_atlas_guard and not tests and not development_checks:
                 if args.collect_only:
                     return 0
                 observed = atlas_access.preparation_observation(ROOT)
                 print("[distribution-tests] atlas_sqlite_first_access " + json.dumps(observed))
                 return 0 if observed["status"] == "PASS" else 1
             inventory = _canonical_classification(profile_payload)[0]
-            if not tests or len(tests) != len(set(tests)) or any(test.split("::", 1)[0] not in inventory for test in tests):
+            if (not tests and not development_checks) or len(tests) != len(set(tests)) or any(test.split("::", 1)[0] not in inventory for test in tests):
                 raise ValueError("Diagnostic selection must name unique classified tests")
             target_fixture = None
         elif args.all_shards or args.shard:
@@ -627,7 +727,8 @@ def main() -> int:
             tests = [path for shard_tests in partitions.values() for path in shard_tests]
             if (not args.collect_only and selected_profile == "canonical_all"
                     and "public_projection" not in profile_payload
-                    and profile_payload.get("profiles", {}).get(selected_profile, {}).get("execution_units_contract") is not None):
+                    and any(profile_payload.get("profiles", {}).get(selected_profile, {}).get(key) is not None
+                            for key in ("execution_units_contract", "execution_runtime_contract"))):
                 from tools.core.distribution_test_family_units import plan_families
 
                 unit_plans = plan_families(ROOT, profile_payload, selected_profile,
@@ -642,7 +743,8 @@ def main() -> int:
         identity = None
         if args.preflight_changed_file and not args.collect_only:
             source_context: dict = {}
-            preparation = run_candidate_preflight(source_only=True, execution_observation=source_context)
+            preparation = run_candidate_preflight(source_only=True, execution_observation=source_context,
+                **({"development_source_checks": development_checks} if development_checks else {}))
             if preparation["status"] != "SOURCE_READINESS_PASS":
                 return 1
             identity = source_context.get("identity")
@@ -650,6 +752,19 @@ def main() -> int:
                     or source_context.get("profile_sha256") != execution.digest(profile_payload)):
                 raise ValueError("source_readiness_changed_selection_or_missing_launch_context")
             print("[distribution-tests] phase=source_ready_using_same_launch_identity", flush=True)
+            probes = selection.get("fixture_probes")
+            if probes:
+                from tools.core.release_candidate_preflight import collect_fixture_diagnostics
+                if sorted(t for row in probes for t in row["tests"]) == tests:
+                    summary = collect_fixture_diagnostics(root=ROOT, selection=selection,
+                        payload=profile_payload, identity=identity, run_pytest=_run_pytest, verbose=args.verbose)
+                    print("[distribution-tests] fixture_diagnostics=" + json.dumps(summary), flush=True)
+                    return 0 if summary["status"] == "PASSED" else 1
+                print("[distribution-tests] mixed selection outside isolated fixture scope; single fail-fast launch")
+            if not tests:
+                print("[distribution-tests] development_source_checks_complete pytest_started=False "
+                      "canonical_step_completed=False publication_authority=False", flush=True)
+                return 0
         elif "public_projection" not in profile_payload:
             from tools.core.distribution_test_execution import build_execution_identity
 
@@ -682,7 +797,17 @@ def main() -> int:
             from tools.core.distribution_test_unit_reuse import SharedUnitInputs
 
             capture_scope = SharedUnitInputs(ROOT)
-        with capture_scope as shared_inputs:
+        with ExitStack() as scopes:
+            shared_inputs = scopes.enter_context(capture_scope)
+            shared_runtime = None
+            if any(plan.get("runtime") for plan in unit_plans.values()):
+                from tools.core.distribution_test_family_units import runtime_policy
+                from tools.core.release_test_runtime_inputs import SharedFamilyRuntimeInputs
+
+                runtime_scope = SharedFamilyRuntimeInputs(ROOT, runtime_policy(ROOT, profile_payload),
+                    progress=lambda phase: print("[distribution-tests] runtime_input_phase=" + phase, flush=True))
+                shared_runtime = scopes.enter_context(runtime_scope)
+                identity["runtime_input_image_sha256"] = shared_runtime.before["image_sha256"]
             for family in selected_families:
                 shard_tests = partitions[family]
                 print(
@@ -691,7 +816,7 @@ def main() -> int:
                 )
                 observation: dict = {}
                 composition = None
-                def run_remaining(paths, family_parent_context_sha256=None):
+                def run_remaining(paths, family_parent_context_sha256=None, *, observe_inputs=False):
                     diagnostics: dict = {}
                     code = _run_pytest(paths,
                         target_fixture=target_fixture,
@@ -700,6 +825,8 @@ def main() -> int:
                         basetemp=(basetemp_root / family if basetemp_root else None),
                         identity=identity,
                         observation=diagnostics,
+                        **({"observe_inputs": True} if observe_inputs else {}),
+                        **({"canonical_runtime": shared_runtime} if shared_runtime is not None else {}),
                         **({"family_parent_context_sha256": family_parent_context_sha256}
                            if family_parent_context_sha256 is not None else {}))
                     return code, diagnostics
@@ -708,6 +835,8 @@ def main() -> int:
 
                     returncode, composition = run_family(ROOT, payload=profile_payload, family=family,
                         tests=shard_tests, identity=identity, plan=unit_plans[family], run_remainder=run_remaining,
+                        pytest_options={"verbose":args.verbose},
+                        **({"shared_runtime": shared_runtime} if shared_runtime is not None else {}),
                         **({"shared_inputs": shared_inputs} if shared_inputs is not None else {}))
                     observation = composition["remaining"].get("diagnostics", {})
                 else:

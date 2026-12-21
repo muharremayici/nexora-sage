@@ -173,6 +173,48 @@ def _decorator_name(node: ast.AST) -> str:
     return ""
 
 
+def _test_impact_signature_is_compatible(args: ast.arguments) -> bool:
+    """Existing positional and named calls must work as optional evidence lookups are added."""
+    positional = args.args
+    existing = ["target_file", "target_root", "format", "jest_suite", "jest_case_title", "vitest_suite", "vitest_case_title"]
+    if args.posonlyargs or [p.arg for p in positional[:len(existing)]] != existing:
+        return False
+    if len(args.defaults) != len(positional) - 1 or any(d is None for d in args.kw_defaults):
+        return False
+    parameters = [*positional[1:], *args.kwonlyargs]
+    defaults = dict(zip((p.arg for p in parameters), [*args.defaults, *args.kw_defaults]))
+    expected = dict.fromkeys([*existing[1:], "type_symbol", "case_query"], "")
+    expected["format"] = "brief"
+    annotated_strings = {p.arg for p in [*positional, *args.kwonlyargs]
+                         if isinstance(p.annotation, ast.Name) and p.annotation.id == "str"}
+    return ({"target_file", *expected}.issubset(annotated_strings)
+            and all(isinstance(defaults.get(key), ast.Constant) and defaults[key].value == value
+                    for key, value in expected.items()))
+
+
+def _state_flow_signature_is_compatible(arguments: ast.arguments) -> bool:
+    """Check defaults and types structurally, independent of source formatting."""
+    expected = [
+        ("project", "str", "MAIN"), ("max_items", "int", 20),
+        ("full", "bool", False), ("target_root", "str", ""),
+        ("format", "str", "brief"), ("file", "str", ""),
+        ("symbol", "str", ""), ("source_depth", "StrictInt", 1),
+    ]
+    # Retain legacy fixtures while validating only ordered, empty opt-in tails.
+    optional_tail = [("source_caller", "str", ""), ("source_view", "str", "")]
+    extra = len(arguments.args) - len(expected)
+    if extra < 0 or extra > len(optional_tail):
+        return False
+    expected += optional_tail[:extra]
+    if (arguments.posonlyargs or arguments.kwonlyargs or arguments.vararg or arguments.kwarg
+            or len(arguments.args) != len(expected) or len(arguments.defaults) != len(expected)):
+        return False
+    return all(arg.arg == name and isinstance(arg.annotation, ast.Name) and arg.annotation.id == annotation
+               and isinstance(default, ast.Constant) and type(default.value) is type(value)
+               and default.value == value
+               for arg, default, (name, annotation, value) in zip(arguments.args, arguments.defaults, expected))
+
+
 def _mcp_tool_metadata() -> dict[str, dict[str, Any]]:
     server_path = CODE_MAPS_DIR / "tools" / "mcp" / "server.py"
     tree = ast.parse(server_path.read_text(encoding="utf-8"))
@@ -189,6 +231,10 @@ def _mcp_tool_metadata() -> dict[str, dict[str, Any]]:
                     for argument in [*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs]
                 },
             }
+            if node.name == "get_state_flow":
+                metadata[node.name]["bounded_graph_defaults"] = _state_flow_signature_is_compatible(node.args)
+            if node.name == "get_test_impact":
+                metadata[node.name]["scoped_type_lookup"] = _test_impact_signature_is_compatible(node.args)
     return metadata
 
 
@@ -434,6 +480,8 @@ def build_validation() -> dict[str, Any]:
         and int(state_flow_policy.get("focus_scan_limit") or 0) > 0
         and str(state_flow_policy.get("max_items_semantics") or "").strip()
         and str(state_flow_policy.get("agent_rule") or "").strip()
+        and isinstance(state_flow_policy.get("focused_agent_rule"), str)
+        and bool(state_flow_policy["focused_agent_rule"].strip())
         and str(state_flow_policy.get("overview_max_items_semantics") or "").strip()
         and str(state_flow_policy.get("overview_agent_rule") or "").strip()
     )
@@ -681,7 +729,7 @@ def build_validation() -> dict[str, Any]:
             and '"scope_kind": "target_reachable_dependents"' in server_text
             and '"scope_completeness": "bounded"' in server_text
             and 'full_graph: "not_available"' in server_text
-            and "def get_test_impact(target_file: str, target_root: str = \"\", format: str = \"brief\")" in server_text
+            and bool(tool_metadata.get("get_test_impact", {}).get("scoped_type_lookup"))
             and "def get_confidence_score(target_file: str, target_root: str = \"\", format: str = \"brief\")" in server_text
             and "def trace_upstream_cause(target_node: str, target_root: str = \"\", format: str = \"brief\")" in server_text
             and "_missing_target_artifact_brief" in server_text,
@@ -712,7 +760,7 @@ def build_validation() -> dict[str, Any]:
         },
         {
             "name": "large_graph_tools_default_to_bounded_agent_summaries",
-            "passed": "def get_state_flow(project: str = \"MAIN\", max_items: int = 20, full: bool = False, target_root: str = \"\", format: str = \"brief\", file: str = \"\", symbol: str = \"\")" in server_text
+            "passed": bool(tool_metadata.get("get_state_flow", {}).get("bounded_graph_defaults"))
             and "def get_ui_architecture(component: str = \"\", max_items: int = 30, full: bool = False, target_root: str = \"\", format: str = \"brief\")" in server_text
             and "bounded_summary" in server_text
             and "full_data_hint" in server_text,
@@ -756,7 +804,7 @@ def build_validation() -> dict[str, Any]:
             and not patch_next_action_missing
             and not patch_next_action_unemitted
             and not patch_next_action_incomplete
-            and "run_listed_tests_before_finalizing" in server_text
+            and "verify_runner_and_file_arguments_before_running_listed_tests" in server_text
             and "run_nearest_feature_or_package_validation" in server_text
             and "def simulate_change_impact(target_node: str, target_root: str = \"\", format: str = \"brief\")" in server_text
             and "def get_surgical_context(symbol: str, project: str = \"\", target_root: str = \"\", format: str = \"brief\")" in server_text
@@ -990,6 +1038,35 @@ def build_validation() -> dict[str, Any]:
             "details": "Agent response and MCP-less handoff tools are governance/transfer surfaces; they must not be treated as target-repository evidence or primary coding context.",
         }
     ]
+    from tools.core.source_returned_callable_relations import PARAMETER_USE_PROVIDER_PATHS
+    impact=_state_flow_brief_policy().get("source_impact",{})
+    providers=impact.get("returned_callable_companion",{}).get("parameter_use_paths",{}).get("supply_providers")
+    workspace=impact.get("workspace_import_companion",{})
+    source_paths=_state_flow_brief_policy().get("focused_relation_source_basis_projection",{}).get("view_paths",[])
+    semantic_checks.append({
+        "name":"workspace_import_source_provider_is_additive_and_registered",
+        "passed": providers==[{"id":key,"view_path":list(path)} for key,path in PARAMETER_USE_PROVIDER_PATHS.items()]
+            and set(workspace)=={"view","query_scope","work_budget_source","row_limit_source","agent_rule"}
+            and workspace.get("view")=="source_workspace_import_relations"
+            and workspace.get("query_scope")=="explicit_focused_depth_two"
+            and workspace.get("work_budget_source")=="remaining_shared_focus_scan_limit"
+            and workspace.get("row_limit_source")=="effective_focus_max_items"
+            and bool(workspace.get("agent_rule"))
+            and ["source_workspace_import_relations"] in source_paths
+            and ["source_workspace_import_relations","argument_parameter_companion"] in source_paths
+            and "expected_primary_identity=atlas_read.identity" in server_text
+            and "declared_workspace_import_export_source_association" in skill_text
+            and "workspace_imported_inline_arrow" in developer_skill_text,
+        "details":"The optional workspace provider follows legacy providers, uses the original native primary and declared common source-basis projection, and has no runtime authority."})
+    from tools.core.source_relation_projection import outgoing_navigation_policy
+    navigation_view = outgoing_navigation_policy(_state_flow_brief_policy())
+    navigation_entry = next((node for node in ast.parse(server_text).body
+        if isinstance(node, ast.FunctionDef) and node.name == "get_state_flow"), None)
+    semantic_checks.append({
+        "name":"explicit_outgoing_navigation_view_has_one_closed_owner",
+        "passed": navigation_view is not None and navigation_entry is not None
+            and "source_view" in [arg.arg for arg in navigation_entry.args.args],
+        "details":"The explicit brief view preserves root/parent references and defers unrelated neighborhoods under the shared native query and original budgets."})
     status = "PASS" if not missing and all(check["passed"] for check in semantic_checks) else "FAIL"
     return {
         "meta": {

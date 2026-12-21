@@ -13,6 +13,7 @@ if str(ROOT) not in sys.path:
 
 from tools.core.config import RAW_DIR, REPORTS_DIR, save_json_atomic, save_text_atomic
 from tools.core.json_io import load_json_file
+from tools.core.release_validation_source_recipe import observe_current_process_context, compiled_input_payload_identity
 from tools.doctrine_compiler import (
     COMPILED_DOCTRINE_PATH,
     MANIFEST_PATH,
@@ -148,12 +149,18 @@ def build_validation() -> dict[str, Any]:
         ),
     ]
 
+    compiled_input_identity = compiled_input_payload_identity(runtime_doctrine)
     summary = {
         "status": "PASS" if all(check["passed"] for check in checks) else "FAIL",
         "total_checks": len(checks),
         "passed_checks": sum(1 for check in checks if check["passed"]),
         "failed_checks": sum(1 for check in checks if not check["passed"]),
         "active_packs": len(pack_paths),
+        "source_input_context": {
+            "process": observe_current_process_context(),
+            "compiled_doctrine_source_fingerprint": compiled_input_identity["source_fingerprint"],
+            "compiled_doctrine_semantic_sha256": compiled_input_identity["semantic_sha256"],
+        },
         "generated_at": _utc_now(),
     }
     return {

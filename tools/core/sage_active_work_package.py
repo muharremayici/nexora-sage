@@ -16,6 +16,8 @@ from tools.core.work_package_state import (
     load_ledger,
     package_closure_is_complete,
     package_from_ledger,
+    pending_validations_are_explicit,
+    scope_warning_is_valid,
     successor_matches_selection,
 )
 
@@ -158,6 +160,19 @@ def save_package_transition(
     )
     if "inherited_dirty_baseline" in successor:
         raise ValueError("Successor cannot supply its own inherited dirty baseline")
+    # Validate the captured successor before Git discovery, closeout, or any write.
+    scope_policy = ledger.get("lifecycle", {}).get("release_scope_policy", {})
+    if not scope_policy.get("published_carryover_development_mode") or not scope_policy.get("roadmap_delivery_mode"):
+        raise ValueError("Successor release scope policy is missing")
+    candidate = updated["active_package"]
+    errors = []
+    if not scope_warning_is_valid(candidate["release_scope"], scope_policy):
+        errors.append("operator_warning")
+    if not pending_validations_are_explicit(candidate.get("pending_validations"),
+                                            ledger.get("validation", {}).get("pending_validation_path_prefix")):
+        errors.append("pending_validations")
+    if errors:
+        raise ValueError("Invalid successor fields: " + ", ".join(errors))
     if changed_files is None:
         # Reuse the same Git discovery authority as the closeout proposal.
         from tools.core.artifact_store import get_adaptive_timeout

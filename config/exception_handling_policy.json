@@ -533,6 +533,87 @@
       "body_fingerprint": "ba591152bc191be6",
       "try_context_fingerprint": "1ac59a98087ceeb2",
       "purpose": "A failed advisory reclamation heartbeat does not change the SQLite transaction or terminal verification result; maintenance completion and the terminal receipt remain authoritative."
+    },
+    {
+      "body_fingerprint": "fc72af531d4ae000",
+      "exception_type": "Exception",
+      "file": "tools/core/analysis_snapshot_lineage.py",
+      "function": "complete_atlas_parent_handoff",
+      "pass_only": false,
+      "try_context_fingerprint": "60b7da159adb085e",
+      "purpose": "Optional parent handoff converts validation/read failures into a typed AtlasParentObservation with status UNAVAILABLE and a bounded reason; the finish/source-parent consumers cannot admit it as parent storage correspondence. Raw source/path/compiler/exception details stay undisclosed."
+    },
+    {
+      "body_fingerprint": "ba591152bc191be6",
+      "exception_type": "(OSError, ValueError, RuntimeError)",
+      "file": "tools/core/declared_test_imports.py",
+      "function": "_jest_source",
+      "pass_only": true,
+      "try_context_fingerprint": "b1b0a0a97f7323f1",
+      "purpose": "Bounded optional extensionless witness resolution refuses ambiguous, linked or inaccessible paths. A path-probe error returns None; callers increment unresolved imports or mark stale and never create a source witness from this absence."
+    },
+    {
+      "body_fingerprint": "ba591152bc191be6",
+      "exception_type": "(UnicodeError, ValueError, OSError, subprocess.SubprocessError)",
+      "file": "tools/core/declared_test_imports.py",
+      "function": "_inspect_suite_assertions",
+      "pass_only": true,
+      "try_context_fingerprint": "1272b8f0f6e7faa3",
+      "purpose": "Best-effort parser work uses only already-admitted suite bytes. Expected encoding/parse/subprocess failures fall through to the explicit parser_unavailable result with no assertion records; this is not a successful parser or complete assertion inventory."
+    },
+    {
+      "body_fingerprint": "ba591152bc191be6",
+      "exception_type": "FileNotFoundError",
+      "file": "tools/core/public_entry_review.py",
+      "function": "public_entry_review",
+      "pass_only": true,
+      "try_context_fingerprint": "365c68e535b33990",
+      "purpose": "FileNotFoundError from lstat of the exact optional nested package.json means no nested package boundary was observed. Continue only the separately confined, hash-bound optional review; other I/O failures remain outer refusal and no graph edge or mutation is authorized."
+    },
+    {
+      "file": "tools/core/distribution_test_readset.py",
+      "function": "audit",
+      "exception_type": "Exception",
+      "pass_only": false,
+      "body_fingerprint": "3b2fa2f37cbfad53",
+      "try_context_fingerprint": "32fe50249998d95c",
+      "purpose": "Observation exceptions are converted to an explicit FRESH_REQUIRED reason in the bounded readset; they never replace the tested native operation or authorize reuse. Missing observation output is separately rejected by the parent."
+    },
+    {
+      "file": "tools/core/distribution_test_readset.py",
+      "function": "_audit",
+      "exception_type": "OSError",
+      "pass_only": true,
+      "body_fingerprint": "ba591152bc191be6",
+      "try_context_fingerprint": "b5ee4c573769c8f8",
+      "purpose": "An unavailable descriptor fstat cannot establish owned-pipe/file provenance. Fall through to the ordinary descriptor observation, which refuses unresolved descriptors; no missing descriptor is counted as a closed input."
+    },
+    {
+      "file": "tools/core/distribution_test_readset.py",
+      "function": "finish",
+      "exception_type": "(OSError, ValueError, TypeError)",
+      "pass_only": true,
+      "body_fingerprint": "ba591152bc191be6",
+      "try_context_fingerprint": "ea7ee6b290d45fb6",
+      "purpose": "The observation sink is best effort so it cannot change test assertions or native return codes. Missing/partial JSON is explicitly non-admissible in the parent and cannot seed or reuse a canonical entry."
+    },
+    {
+      "file": "tools/core/distribution_test_readset.py",
+      "function": "install",
+      "exception_type": "(ImportError, AttributeError)",
+      "pass_only": true,
+      "body_fingerprint": "ba591152bc191be6",
+      "try_context_fingerprint": "f050f27ebb9901eb",
+      "purpose": "Optional reviewed SDK metadata projection is unavailable. Preserve the full native stat facts instead; this loses an optimization and never changes the tested operation or grants reuse without the remaining complete input checks."
+    },
+    {
+      "file": "tools/core/distribution_test_readset.py",
+      "function": "install",
+      "exception_type": "(OSError, ValueError, TypeError, AttributeError, KeyError)",
+      "pass_only": true,
+      "body_fingerprint": "ba591152bc191be6",
+      "try_context_fingerprint": "9e87c256d937e019",
+      "purpose": "Optional reviewed SDK metadata projection is unavailable. Preserve the full native stat facts instead; this loses an optimization and never changes the tested operation or grants reuse without the remaining complete input checks."
     }
   ]
 }

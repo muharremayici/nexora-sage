@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import sys
 import tempfile
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -180,6 +182,13 @@ def release_proof_step_scope_map(path: Path | None = None) -> dict[str, dict[str
     return resolved
 
 
+def materialize_step_command(step: dict[str, Any]) -> list[str]:
+    step_id = str(step.get("id") or "step")
+    step_identity = hashlib.sha256(step_id.encode("utf-8")).hexdigest()[:8]
+    invocation_id = f"rp-{step_identity}-{uuid.uuid4().hex[:12]}"
+    return [str(value).replace("${invocation_id}", invocation_id) for value in step["command"]]
+
+
 def _resolve_symbolic_path(value: str) -> str:
     resolved = str(value)
     replacements = {
@@ -315,6 +324,10 @@ def load_release_proof_steps(path: Path | None = None) -> list[dict[str, Any]]:
         if not isinstance(row, dict):
             continue
         step = dict(row)
+        if step.get("timeout_profile") == "canonical_family_workload":
+            floor = step.get("timeout_seconds")
+            if type(floor) not in (int, float) or floor <= 0:
+                raise ValueError("canonical_family_workload_requires_existing_step_floor")
         command = step.get("command", [])
         if isinstance(command, list):
             step["command"] = [_resolve_symbolic_path(str(item)) for item in command]

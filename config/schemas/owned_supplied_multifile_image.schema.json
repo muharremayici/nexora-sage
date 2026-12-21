@@ -1,0 +1,272 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "schema",
+    "default_enabled",
+    "production_enabled",
+    "lineage_enabled",
+    "profile",
+    "compiler_options",
+    "limits",
+    "claim_boundary",
+    "package_policy_sha256",
+    "config_declaration",
+    "query_context_schema",
+    "external_context_mode",
+    "admission_binding_schema"
+  ],
+  "properties": {
+    "version": {
+      "type": "string",
+      "const": "v7-private-supplied-multifile-image"
+    },
+    "schema": {
+      "type": "string",
+      "const": "config/schemas/owned_supplied_multifile_image.schema.json"
+    },
+    "default_enabled": {
+      "type": "boolean",
+      "const": false
+    },
+    "production_enabled": {
+      "type": "boolean",
+      "const": false
+    },
+    "lineage_enabled": {
+      "type": "boolean",
+      "const": false
+    },
+    "profile": {
+      "type": "string",
+      "const": "captured_project_supplied_multifile_declarations"
+    },
+    "compiler_options": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "target",
+        "strict",
+        "jsx",
+        "esModuleInterop",
+        "module",
+        "moduleResolution",
+        "skipLibCheck",
+        "allowImportingTsExtensions",
+        "noUncheckedIndexedAccess",
+        "exactOptionalPropertyTypes",
+        "verbatimModuleSyntax",
+        "noEmit",
+        "baseUrl",
+        "paths"
+      ],
+      "properties": {
+        "target": {
+          "type": "string",
+          "const": "esnext"
+        },
+        "strict": {
+          "type": "boolean",
+          "const": true
+        },
+        "jsx": {
+          "type": "string",
+          "const": "react-jsx"
+        },
+        "esModuleInterop": {
+          "type": "boolean"
+        },
+        "module": {
+          "type": "string",
+          "const": "esnext"
+        },
+        "moduleResolution": {
+          "type": "string",
+          "const": "bundler"
+        },
+        "skipLibCheck": {
+          "type": "boolean"
+        },
+        "allowImportingTsExtensions": {
+          "type": "boolean"
+        },
+        "noUncheckedIndexedAccess": {
+          "type": "boolean"
+        },
+        "exactOptionalPropertyTypes": {
+          "type": "boolean"
+        },
+        "verbatimModuleSyntax": {
+          "type": "boolean"
+        },
+        "noEmit": {
+          "type": "boolean",
+          "const": true
+        },
+        "baseUrl": {
+          "type": "string",
+          "const": "."
+        },
+        "paths": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 128,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      }
+    },
+    "limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source_files",
+        "auxiliary_files",
+        "compiler_files",
+        "source_bytes",
+        "auxiliary_bytes",
+        "compiler_bytes",
+        "source_file_bytes",
+        "auxiliary_file_bytes",
+        "compiler_file_bytes",
+        "directories",
+        "directory_entries",
+        "directory_name_bytes",
+        "host_calls",
+        "metadata_bytes",
+        "image_bytes",
+        "capture_ms",
+        "replay_ms",
+        "rss_observation_bytes"
+      ],
+      "properties": {
+        "source_files": {
+          "type": "integer",
+          "const": 128
+        },
+        "auxiliary_files": {
+          "type": "integer",
+          "const": 64
+        },
+        "compiler_files": {
+          "type": "integer",
+          "const": 256
+        },
+        "source_bytes": {
+          "type": "integer",
+          "const": 4194304
+        },
+        "auxiliary_bytes": {
+          "type": "integer",
+          "const": 2097152
+        },
+        "compiler_bytes": {
+          "type": "integer",
+          "const": 33554432
+        },
+        "source_file_bytes": {
+          "type": "integer",
+          "const": 1048576
+        },
+        "auxiliary_file_bytes": {
+          "type": "integer",
+          "const": 1048576
+        },
+        "compiler_file_bytes": {
+          "type": "integer",
+          "const": 4194304
+        },
+        "directories": {
+          "type": "integer",
+          "const": 512
+        },
+        "directory_entries": {
+          "type": "integer",
+          "const": 8192
+        },
+        "directory_name_bytes": {
+          "type": "integer",
+          "const": 524288
+        },
+        "host_calls": {
+          "type": "integer",
+          "const": 8192
+        },
+        "metadata_bytes": {
+          "type": "integer",
+          "const": 2097152
+        },
+        "image_bytes": {
+          "type": "integer",
+          "const": 41943040
+        },
+        "capture_ms": {
+          "type": "integer",
+          "const": 30000
+        },
+        "replay_ms": {
+          "type": "integer",
+          "const": 60000
+        },
+        "rss_observation_bytes": {
+          "type": "integer",
+          "const": 536870912
+        }
+      }
+    },
+    "claim_boundary": {
+      "type": "string",
+      "const": "Disabled supplied-input query image with separate expected schema/policy/context identities. No native-project, complete dependency, signature, production, semantic, cache or release authority."
+    },
+    "package_policy_sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "config_declaration": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "include",
+        "exclude"
+      ],
+      "properties": {
+        "include": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 128,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "exclude": {
+          "type": "array",
+          "maxItems": 128,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "query_context_schema": {
+      "type": "string",
+      "const": "config/schemas/owned_multifile_context.schema.json"
+    },
+    "external_context_mode": {
+      "type": "string",
+      "const": "observe_unowned_references"
+    },
+    "admission_binding_schema": {
+      "type": "string",
+      "const": "config/schemas/owned_supplied_multifile_binding.schema.json"
+    }
+  }
+}

@@ -12,6 +12,7 @@ if str(CODE_MAPS_DIR_FOR_IMPORT) not in sys.path:
 from tools.core.artifact_validator import ensure_valid_payload
 from tools.core.config import RAW_DIR, REPORTS_DIR, ROOT, save_json_atomic, save_text_atomic
 from tools.core.contextos_mcp import render_active_signals
+from tools.core.changed_file_scope import signals_git_scope_errors
 from tools.core.json_io import load_json_file
 from tools.core.watchdog_runtime_contract import watchdog_artifact_path
 
@@ -65,6 +66,9 @@ def run_validation() -> dict[str, Any]:
         schema_errors = [str(exc)]
     checks.append(_check("signals_schema_valid", not schema_errors, schema_errors or "schema ok"))
 
+    scope_errors = signals_git_scope_errors(signals)
+    checks.append(_check("git_change_scope_contract_coherent", not scope_errors,
+                         scope_errors or "new Git contract coherent or legacy/non-Git scope retained"))
     active = signals.get("active_signals", []) if isinstance(signals.get("active_signals"), list) else []
     summary_payload = signals.get("summary", {}) if isinstance(signals.get("summary"), dict) else {}
     input_evidence = signals.get("input_evidence", {}) if isinstance(signals.get("input_evidence"), dict) else {}

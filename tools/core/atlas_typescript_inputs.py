@@ -5,13 +5,15 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import weakref
+from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Iterable
 
 from tools.core.json_io import load_json_object_strict_cached
 
 
-POLICY_PATH = Path(__file__).resolve().parents[2] / "config/analysis_snapshot_lineage_contract.json"
+from tools.core.analysis_snapshot_policy import CONTRACT_PATH as POLICY_PATH
 
 
 def resolution_input_policy() -> dict[str, Any]:
@@ -95,6 +97,7 @@ def capture_auxiliary_inputs(
     _private_owned_read: Callable[[str, bytes, dict[str, Any]], None] | None = None,
     _private_max_file_bytes: int | None = None,
     _private_file_byte_limits: dict[str, int] | None = None,
+    _private_max_total_bytes: int | None = None,
 ) -> dict[str, Any]:
     """Capture one bounded read per selected file. Never assert filesystem absence.
 
@@ -115,6 +118,10 @@ def capture_auxiliary_inputs(
                 or type(cap) is not int or cap < 1 or cap > policy["max_file_bytes"]
                 for name, cap in _private_file_byte_limits.items())):
         raise ValueError("Invalid private auxiliary file ceilings")
+    if _private_max_total_bytes is not None and (type(_private_max_total_bytes) is not int
+            or _private_max_total_bytes < 1 or _private_max_total_bytes > policy['max_total_bytes']):
+        raise ValueError('Invalid private auxiliary total read ceiling')
+    total_limit = policy['max_total_bytes'] if _private_max_total_bytes is None else _private_max_total_bytes
     root = Path(project_root).resolve()
     result: dict[str, Any] = {
         "version": "v1", "project_root": root.as_posix(),
@@ -144,7 +151,7 @@ def capture_auxiliary_inputs(
             if source != (root / relative).resolve() or not source.is_relative_to(root):
                 entry["status"] = "outside_project"
                 continue
-            remaining = policy["max_total_bytes"] - result["bytes_read"]
+            remaining = total_limit - result["bytes_read"]
             if remaining <= 0:
                 entry["status"] = "total_byte_budget_exceeded"
                 continue
@@ -353,3 +360,78 @@ def build_declaration_contract_evidence(
     if omitted is None or omitted or inventory.get("status") == "partial":
         result["status"] = "partial"
     return result
+
+
+class OwnedAuxiliaryIdentityError(ValueError):
+    """Safe internal correspondence refusal, never raw input or path detail."""
+
+
+@dataclass(frozen=True)
+class OwnedAuxiliaryCaptureIdentity:
+    inventory_json: str = field(repr=False)
+    context_sha256: str
+    policy_sha256: str
+    profile: str
+    source_bytes: int
+
+    def inventory(self):
+        return json.loads(self.inventory_json)
+
+
+@dataclass(frozen=True)
+class _OwnedAuxiliaryOrigin:
+    owner_ref: Any = field(repr=False)
+    inventory_json: str = field(repr=False)
+    context_sha256: str
+    policy_sha256: str
+    profile: str
+
+
+def _pin_owned_auxiliary_origin(owner, *, profile):
+    """Capture factories only; no raw buffer reference or strong owner cycle."""
+    origin = _OwnedAuxiliaryOrigin(weakref.ref(owner), owner.inventory_json,
+        owner.context_sha256, owner.policy_sha256, profile)
+    object.__setattr__(owner, '_capture_origin', origin)
+    return owner
+
+
+def _owned_auxiliary_capture_identity(owner, *, raw_by_name, expected_profile, expected_policy_sha256):
+    """Validate the same held factory capsule without reading a path or wire.
+
+    Weak ownership detects accidental copies, not hostile Python/OS origin.
+    Actual BOM-stripped host identity has the same meaning as this read owner.
+    """
+    origin = getattr(owner, '_capture_origin', None)
+    if (type(origin) is not _OwnedAuxiliaryOrigin
+            or not isinstance(origin.owner_ref, weakref.ReferenceType) or origin.owner_ref() is not owner):
+        raise OwnedAuxiliaryIdentityError('auxiliary_capture_unavailable')
+    if (origin.profile != expected_profile or origin.policy_sha256 != expected_policy_sha256
+            or owner.policy_sha256 != origin.policy_sha256):
+        raise OwnedAuxiliaryIdentityError('auxiliary_policy_mismatch')
+    if owner.inventory_json != origin.inventory_json or owner.context_sha256 != origin.context_sha256:
+        raise OwnedAuxiliaryIdentityError('auxiliary_input_changed')
+    inventory = json.loads(origin.inventory_json)
+    files = inventory.get('files')
+    if (auxiliary_context_identity(inventory) != origin.context_sha256 or type(files) is not dict
+            or set(raw_by_name) != set(files) or type(inventory.get('selected_files')) is not int
+            or inventory['selected_files'] != len(files) or inventory.get('omitted_files') != 0
+            or type(inventory.get('bytes_read')) is not int):
+        raise OwnedAuxiliaryIdentityError('auxiliary_input_changed')
+    total = 0
+    for name, raw in raw_by_name.items():
+        row = files[name]
+        if (type(raw) is not bytes or type(row) is not dict or row.get('status') != 'ok'
+                or row.get('canonical_file_path') is not True or type(row.get('size_bytes')) is not int
+                or row['size_bytes'] != len(raw) or hashlib.sha256(raw).hexdigest() != row.get('raw_sha256')):
+            raise OwnedAuxiliaryIdentityError('auxiliary_input_changed')
+        try:
+            host = hashlib.sha256(raw.decode('utf-8-sig', errors='strict').encode('utf-8')).hexdigest()
+        except UnicodeError:
+            raise OwnedAuxiliaryIdentityError('auxiliary_input_changed') from None
+        if host != row.get('host_text_sha256'):
+            raise OwnedAuxiliaryIdentityError('auxiliary_input_changed')
+        total += len(raw)
+    if total != inventory['bytes_read']:
+        raise OwnedAuxiliaryIdentityError('auxiliary_input_changed')
+    return OwnedAuxiliaryCaptureIdentity(origin.inventory_json, origin.context_sha256,
+        origin.policy_sha256, origin.profile, total)

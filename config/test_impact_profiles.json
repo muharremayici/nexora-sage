@@ -84,6 +84,15 @@
       "changed_behavior": "not_established",
       "mock_binding": "not_assessed",
       "native_diagnostics": "not_ingested"
+    },
+    "case_query_policy": {
+      "version": 1,
+      "selector_kind": "literal_title_substring_v1",
+      "title_scope": "leaf_test_title",
+      "matching": "ecmascript_lowercase_literal_inclusion",
+      "trimming": "outer_ascii_space",
+      "maximum_query_codepoints": 120,
+      "proof_boundary": "Literal source-title matches and unexecuted assertions only; no behavioral coverage, runtime correctness or absence claim."
     }
   },
   "languages": {

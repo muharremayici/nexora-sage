@@ -794,3 +794,104 @@ def test_configured_ownership_does_not_erase_current_nested_roots_or_mix_target_
     assert configured_project_ownership_exclusions(projects, root=tmp_path, dynamic_config=config) == {
         "MAIN": [child.resolve()], "CHILD": [],
     }
+
+ 
+import pytest
+
+
+@pytest.mark.parametrize("case", ["array", "object", "negative", "recursive", "traversal",
+                                  "empty", "member_missing", "member_limit", "pnpm"])
+def test_workspace_package_roster_is_finite_and_declared(tmp_path, case):
+    from tools.core.repository_root import capture_workspace_package_roster
+    from tools.core.package_contracts import workspace_package_policy
+    root = tmp_path / "workspace"
+    root.mkdir()
+    (root / "packages/lib").mkdir(parents=True)
+    pattern = {"negative": "!packages/*", "recursive": "packages/**",
+               "traversal": "../outside"}.get(case, "packages/*")
+    value = {"packages": [pattern]} if case == "object" else [pattern]
+    if case == "empty": value = []
+    if case == "member_missing": value = ["missing"]
+    if case == "member_limit": (root / "packages/other").mkdir()
+    if case == "pnpm": (root / "pnpm-workspace.yaml").write_text("packages: []")
+    policy = dict(workspace_package_policy())
+    if case == "member_limit": policy["max_members"] = 1
+    def read(path):
+        return {"payload": {"workspaces": value} if path.parent == root else {"name": "@unit/lib"}}
+    if case not in {"array", "object"}:
+        with pytest.raises(ValueError):
+            capture_workspace_package_roster(root, read_manifest=read, policy=policy)
+        return
+    _, patterns, members, visited = capture_workspace_package_roster(root, read_manifest=read, policy=policy)
+    assert patterns == ["packages/*"] and list(members) == ["packages/lib"] and visited == 1
+
+
+@pytest.mark.parametrize("case", [
+ "normal","object","container","overlap","reverse_order","multi_container",
+ "literal_missing","orphan","empty_descendants","bad_json","permission","unrelated_missing",
+ "vanished","outside","duplicate_names","member_limit","pattern_limit","reference_limit",
+ "pnpm","negative","recursive","traversal","unknown_declaration","empty_declaration",
+ "bad_name","manifest_budget","dangling_manifest","literal_overlap_missing"])
+def test_workspace_metadata_roster_v3(tmp_path,monkeypatch,case):
+    from pathlib import Path
+    import json,errno
+    from tools.core import package_contracts as pc,repository_root as rr
+    root=tmp_path/"repo";root.mkdir()
+    def put(rel,payload):
+        p=root/rel;p.parent.mkdir(parents=True,exist_ok=True)
+        p.write_text(json.dumps(payload),encoding="utf8")
+    patterns=["packages/*","packages/group/*"]
+    put("packages/group/child/package.json",{"name":"@unit/child"})
+    if case in {"normal","object","overlap"}:
+        put("packages/group/package.json",{"name":"@unit/group"})
+    if case=="overlap":patterns+=["packages/group"]
+    if case=="reverse_order":patterns.reverse()
+    if case=="multi_container":
+        (root/"packages/group/child/package.json").unlink()
+        put("packages/group/child/deep/package.json",{"name":"@unit/deep"})
+        patterns+=["packages/group/child/*"]
+    if case=="literal_missing":patterns=["packages/group","packages/group/*"]
+    if case=="literal_overlap_missing":patterns+=["packages/group"]
+    if case=="orphan":patterns=["packages/*"]
+    if case=="empty_descendants":
+        (root/"packages/group/child/package.json").unlink();(root/"packages/group/child").rmdir()
+    if case=="bad_json":(root/"packages/group/child/package.json").write_text("{")
+    if case=="duplicate_names":put("packages/other/package.json",{"name":"@unit/child"})
+    if case=="bad_name":put("packages/group/child/package.json",{"name":False})
+    if case=="pnpm":(root/"pnpm-workspace.yaml").write_text("packages: []")
+    if case=="negative":patterns=["!packages/*"]
+    if case=="recursive":patterns=["packages/**"]
+    if case=="traversal":patterns=["../outside"]
+    if case=="empty_declaration":patterns=[]
+    workspaces={"packages":patterns} if case=="object" else patterns
+    if case=="unknown_declaration":workspaces={"packages":patterns,"extra":True}
+    put("package.json",{"name":"repo","workspaces":workspaces})
+    policy=dict(pc.workspace_package_policy())
+    if case=="member_limit":policy["max_members"]=1
+    if case=="pattern_limit":policy["max_workspace_patterns"]=1
+    if case=="reference_limit":policy["max_reference_bytes"]=8
+    if case=="manifest_budget":policy["max_manifest_bytes"]=4
+    if case=="outside":monkeypatch.setattr(rr,"_is_target_path_contained",lambda *a,**k:False)
+    if case in {"permission","unrelated_missing","vanished","dangling_manifest"}:
+        original=Path.open
+        expected=root/"packages/group/package.json"
+        def opened(path,*args,**kwargs):
+            if str(path).removeprefix("\\\\?\\") == str(expected):
+                if case=="permission":raise PermissionError(errno.EACCES,"denied",str(expected))
+                if case=="unrelated_missing":raise FileNotFoundError(errno.ENOENT,"missing",str(root/"other"))
+                if case=="vanished":
+                    monkeypatch.setattr(Path,"is_dir",lambda self:False if self==expected.parent else True)
+                if case=="dangling_manifest":
+                    original_lstat=Path.lstat
+                    monkeypatch.setattr(Path,"lstat",lambda self:object() if self==expected else original_lstat(self))
+            return original(path,*args,**kwargs)
+        monkeypatch.setattr(Path,"open",opened)
+    packet=pc.capture_workspace_package_inputs(root,base_policy=policy,
+        metadata_policy=pc.workspace_metadata_policy(),operation_binding={"producer_recipe":"a"*64})
+    positive=case in {"normal","object","container","overlap","reverse_order","multi_container"}
+    assert (packet.status=="READY_METADATA_ONLY")==positive,(case,packet.reason)
+    if positive:
+        held=json.loads(packet.payload_json)
+        assert len({r["manifest"]["path"] for r in held["packages"]})==len(held["packages"])
+        assert len(held["container_probes"])==({"multi_container":2,"container":1,"reverse_order":1}.get(case,0))
+        assert not any(r["root"]=="packages/group" for r in held["packages"]) if held["container_probes"] else True

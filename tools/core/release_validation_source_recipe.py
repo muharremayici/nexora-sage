@@ -21,7 +21,7 @@ from tools.doctrine_compiler import doctrine_source_fingerprint_from_payloads
 _ROLES = ("executable_python_roots", "source_text_reads", "data_reads", "startup_inputs")
 _FIELDS = {*_ROLES, "kind", "proof_domain", "native_reuse_enabled",
            "manifest_expansions", "producer_policy", "context_policy"}
-_OPTIONAL_FIELDS = {"producer_bindings"}
+_OPTIONAL_FIELDS = {"producer_bindings", "native_observation_binding"}
 _EXTERNAL_CONTEXT_KEYS = (
     "CODEMAPS_TARGET_ROOT", "CODEMAPS_TARGET_PROJECTS", "CODEMAPS_TOPOLOGY_MODE",
     "CODEMAPS_EXTERNAL_RUN_ID", "CODEMAPS_TARGET_PREFLIGHT_RECEIPT",
@@ -34,8 +34,12 @@ _MAX_FILES = 512
 _MAX_MANIFEST_ENTRIES = 128
 _FAMILY_FIELDS = {"kind", "proof_domain", "native_reuse_enabled", "profile", "family",
                   "launch_python_roots", "declared_inputs", "coverage_gaps"}
-_FAMILY_KINDS = ("test_family_input_recipe_v1", "test_family_input_recipe_v2")
+_FAMILY_KINDS = ("test_family_input_recipe_v1", "test_family_input_recipe_v2", "test_family_input_recipe_v3")
 _FAMILY_V2_FIELDS = _FAMILY_FIELDS | {"presence_inputs", "manifest_inputs"}
+
+
+def is_family_source_recipe(recipe) -> bool:
+    return isinstance(recipe, Mapping) and recipe.get("kind") in _FAMILY_KINDS
 
 
 def _pointer_parts(pointer: Any) -> list[str]:
@@ -102,11 +106,66 @@ def validate_family_declared_inputs(recipe, *, root: Path) -> list[str]:
     No import traversal, test collection, installed-package discovery or repair.
     It does not prove a complete read set or source stability.
     """
-    if not isinstance(recipe, Mapping) or recipe.get("kind") != "test_family_input_recipe_v2":
+    return _declared_input_errors(recipe, root, _read)
+
+
+def family_preparation_observation(contract, *, root: Path, family_order=None) -> dict:
+    """Check independent family prerequisites together, without importing targets.
+
+    Share bytes only within this read-only observation. Each recipe still owns
+    its membership, limits and failure. This does not certify execution.
+    """
+    from tools.core import release_family_input_sets as inputs
+
+    recipes = contract.get("source_recipes", {})
+    if not isinstance(recipes, Mapping):
+        raise ValueError("family_recipe_inventory_invalid")
+    families = {k: v for k, v in recipes.items() if is_family_source_recipe(v)}
+    failures, cache = {}, {}
+    retained = reads = hits = 0
+
+    def read_once(base, path, *, maximum_bytes=_MAX_FILE_BYTES):
+        nonlocal retained, reads, hits
+        key = (path, maximum_bytes)
+        if key in cache:
+            hits += 1
+            return cache[key]
+        body = _read(base, path, maximum_bytes=maximum_bytes)
+        reads += 1
+        if len(cache) < inputs.MAX_FILES and retained + len(body) <= inputs.MAX_TOTAL_BYTES:
+            cache[key] = body
+            retained += len(body)
+        return body
+
+    if family_order is not None:
+        declared = contract.get("validation", {}).get("engine_test_shard_step_ids")
+        if (not isinstance(declared, list) or not declared or len(declared) != len(family_order)
+                or not all(isinstance(s, str) for s in declared)
+                or len(set(declared)) != len(declared) or set(declared) != set(families)):
+            failures["inventory"] = ["family_recipe_inventory_mismatch"]
+        else:
+            for step, family in zip(declared, family_order):
+                row = families[step]
+                if (row.get("family") != family
+                        or row.get("runtime_input_contract") != "/family_runtime_input_capture"):
+                    failures[step] = ["family_recipe_binding_mismatch"]
+    for step, row in families.items():
+        errors = _declared_input_errors(row, root, read_once)
+        if errors:
+            failures.setdefault(step, []).extend(errors)
+    return {"families": sorted(families), "errors": failures, "reads": reads,
+            "shared_reads": hits, "execution_credit": False}
+
+
+def _declared_input_errors(recipe, root, reader):
+    if not isinstance(recipe, Mapping) or recipe.get("kind") not in _FAMILY_KINDS[1:]:
         return []
     errors = _family_recipe_errors(recipe)
     if errors:
         return errors
+    from tools.core import release_family_input_sets as input_sets
+    v3 = recipe["kind"] == input_sets.KIND
+    max_bytes = input_sets.MAX_TOTAL_BYTES if v3 else _MAX_TOTAL_BYTES
     contents, paths = {}, {}
 
     def note_role(path, _role):
@@ -120,8 +179,8 @@ def validate_family_declared_inputs(recipe, *, root: Path) -> list[str]:
     def capture(path, role):
         note_role(path, role)
         if path not in contents:
-            content = _read(root, path)
-            if sum(map(len, contents.values())) + len(content) > _MAX_TOTAL_BYTES:
+            content = reader(root, path, maximum_bytes=input_sets.MAX_FILE_BYTES) if v3 else reader(root, path)
+            if sum(map(len, contents.values())) + len(content) > max_bytes:
                 raise ValueError("input_total_size_limit")
             contents[path] = content
         return contents[path]
@@ -138,8 +197,10 @@ def validate_family_declared_inputs(recipe, *, root: Path) -> list[str]:
 
 
 def _family_recipe_errors(recipe: Mapping[str, Any]) -> list[str]:
-    v2 = recipe.get("kind") == "test_family_input_recipe_v2"
-    if set(recipe) != (_FAMILY_V2_FIELDS if v2 else _FAMILY_FIELDS):
+    v3 = recipe.get("kind") == "test_family_input_recipe_v3"
+    v2 = recipe.get("kind") in _FAMILY_KINDS[1:]
+    optional_runtime = {"runtime_input_contract"} if v3 and "runtime_input_contract" in recipe else set()
+    if set(recipe) != (((_FAMILY_V2_FIELDS | {"input_sets"}) if v3 else _FAMILY_V2_FIELDS if v2 else _FAMILY_FIELDS) | optional_runtime):
         return ["family_recipe_fields_invalid"]
     errors = []
     if recipe["kind"] not in _FAMILY_KINDS or recipe["profile"] != "canonical_all":
@@ -162,6 +223,11 @@ def _family_recipe_errors(recipe: Mapping[str, Any]) -> list[str]:
             or any(not isinstance(g, str) or not re.fullmatch(r"[a-z][a-z_]{0,95}", g) for g in gaps)
             or len(set(gaps)) != len(gaps)):
         errors.append("family_recipe_gaps_invalid")
+    if v3:
+        from tools.core.release_family_input_sets import validate_input_sets
+        errors.extend(validate_input_sets(recipe["input_sets"]))
+        if optional_runtime and recipe["runtime_input_contract"] != "/family_runtime_input_capture":
+            errors.append("family_runtime_input_contract_invalid")
     if v2:
         refs = recipe["manifest_inputs"]
         if not isinstance(refs, list) or len(refs) > 16:
@@ -184,13 +250,7 @@ def _family_recipe_errors(recipe: Mapping[str, Any]) -> list[str]:
     return errors
 
 
-def _relative(value: Any) -> bool:
-    if not isinstance(value, str) or not value or value.strip() != value:
-        return False
-    path = PurePosixPath(value)
-    return ("\\" not in value and ":" not in value and "\x00" not in value
-            and not path.is_absolute() and not PureWindowsPath(value).drive
-            and ".." not in path.parts and path.as_posix() == value and value != ".")
+from tools.core.release_family_input_sets import relative_input_path as _relative
 
 
 def _recipe_errors(recipe: Any) -> list[str]:
@@ -199,6 +259,14 @@ def _recipe_errors(recipe: Any) -> list[str]:
     if not isinstance(recipe, Mapping) or not _FIELDS <= set(recipe) <= _FIELDS | _OPTIONAL_FIELDS:
         return ["recipe_fields_invalid"]
     errors = []
+    binding = recipe.get("native_observation_binding")
+    if "native_observation_binding" in recipe and (
+        not isinstance(binding, Mapping) or set(binding) != {"version", "prerequisite_step_id"}
+        or binding.get("version") != "v1"
+        or not isinstance(binding.get("prerequisite_step_id"), str)
+        or not re.fullmatch(r"[a-z][a-z0-9_]{0,127}", binding["prerequisite_step_id"])
+    ):
+        errors.append("recipe_native_observation_binding_invalid")
     if recipe["kind"] != "source_input_recipe_v1":
         errors.append("recipe_kind_invalid")
     if recipe["native_reuse_enabled"] is not False:
@@ -268,7 +336,10 @@ def validate_source_recipes(
             errors.append(f"source_recipe_unknown_step:{step_id}")
         elif isinstance(recipe, Mapping) and recipe.get("proof_domain") != domains[step_id]:
             errors.append(f"source_recipe_domain_mismatch:{step_id}")
-        if dispositions.get(step_id) != "global_source_fingerprint_until_mapped":
+        fresh_family_entry = (is_family_source_recipe(recipe)
+            and isinstance(family_context, Mapping) and family_context.get("file_admission_enabled") is True
+            and step_id in family_context.get("step_ids", []) and dispositions.get(step_id) == "always_fresh")
+        if dispositions.get(step_id) != "global_source_fingerprint_until_mapped" and not fresh_family_entry:
             errors.append(f"source_recipe_must_remain_global:{step_id}")
         if isinstance(recipe, Mapping) and recipe.get("kind") in _FAMILY_KINDS and not _recipe_errors(recipe):
             errors.extend(_family_binding_errors(step_id, recipe, family_context))
@@ -314,7 +385,8 @@ def _json(content: bytes) -> dict[str, Any]:
     return value
 
 
-def _read(root: Path, relative: str) -> bytes:
+def _read(root: Path, relative: str, *, maximum_bytes: int | None = None) -> bytes:
+    limit = _MAX_FILE_BYTES if maximum_bytes is None else maximum_bytes
     if not _relative(relative):
         raise ValueError("unsafe_input_path")
     path = root / relative
@@ -322,11 +394,11 @@ def _read(root: Path, relative: str) -> bytes:
     if resolved != path or root not in resolved.parents:
         raise ValueError("aliased_or_escaping_input_path")
     info = path.stat()
-    if not stat.S_ISREG(info.st_mode) or info.st_size > _MAX_FILE_BYTES:
+    if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
         raise ValueError("nonregular_or_oversize_input")
     with path.open("rb") as stream:
-        content = stream.read(_MAX_FILE_BYTES + 1)
-    if len(content) > _MAX_FILE_BYTES:
+        content = stream.read(limit + 1)
+    if len(content) > limit:
         raise ValueError("oversize_input")
     return content
 
@@ -335,36 +407,7 @@ def source_recipe_context_reasons() -> list[str]:
     return [f"unsupported_context_present:{key}" for key in _EXTERNAL_CONTEXT_KEYS if key in os.environ]
 
 
-def _family_policy_projection(step_id, contract, inventory, selected, step):
-    """Partial observation policy; never a native completed-reuse identity.
-
-    Keep unknown/shared fields. Only documented other-consumer rows and the
-    preparation-only selector are omitted; raw digests remain provenance.
-    """
-    shared = {k: v for k, v in contract.items() if k not in {
-        "source_recipes", "semantic_closures", "step_dispositions", "validation"}}
-    validation = contract["validation"]
-    shared["validation"] = {k: v for k, v in validation.items() if k != "reviewed_semantic_step_ids"}
-    shared["own_reviewed_membership"] = step_id in validation["reviewed_semantic_step_ids"]
-    shared["own_dispositions"] = sorted(k for k, ids in contract["step_dispositions"].items() if step_id in ids)
-    shared["own_recipe"] = contract["source_recipes"][step_id]
-    shared["own_semantic_closure"] = contract["semantic_closures"].get(step_id)
-    family = shared["own_recipe"]["family"]
-    classification = inventory["classification"]
-    partition = inventory["partition"]
-    projected_inventory = {k: v for k, v in inventory.items() if k not in {
-        "classification", "partition", "profiles", "test_execution"}}
-    projected_inventory["classification"] = {k: v for k, v in classification.items() if k != "overrides"}
-    projected_inventory["selected_classifications"] = {
-        path: name for name, paths in classification["overrides"].items()
-        for path in paths if path in selected}
-    projected_inventory["partition"] = {k: v for k, v in partition.items() if k != "families"}
-    projected_inventory["own_family"] = partition["families"][family]
-    projected_inventory["own_profile"] = inventory["profiles"][shared["own_recipe"]["profile"]]
-    projected_inventory["test_execution"] = {k: v for k, v in inventory["test_execution"].items()
-                                              if k not in {"early_checks", "candidate_preflight"}}
-    return {"kind": "partial_family_input_policy_v1", "shared_dependency_policy": shared,
-            "inventory_policy": projected_inventory, "own_step": step}
+from tools.core.release_family_input_sets import family_policy_projection as _family_policy_projection
 
 
 def observe_family_source_recipe(step_id, *, root, contract, errors, python_resolver):
@@ -378,14 +421,20 @@ def observe_family_source_recipe(step_id, *, root, contract, errors, python_reso
 
     declared = contract.get("source_recipes") if isinstance(contract, Mapping) else None
     recipe = declared.get(step_id) if isinstance(declared, Mapping) else None
-    v2 = isinstance(recipe, Mapping) and recipe.get("kind") == "test_family_input_recipe_v2"
+    v2 = isinstance(recipe, Mapping) and recipe.get("kind") in _FAMILY_KINDS[1:]
+    v3 = isinstance(recipe, Mapping) and recipe.get("kind") == "test_family_input_recipe_v3"
+    from tools.core import release_family_input_sets as input_sets
+    max_files = input_sets.MAX_FILES if v3 else _MAX_FILES
+    max_bytes = input_sets.MAX_TOTAL_BYTES if v3 else _MAX_TOTAL_BYTES
+    def read_input(path):
+        return _read(root, path, maximum_bytes=input_sets.MAX_FILE_BYTES) if v3 else _read(root, path)
     result = {"status": "BLOCKED", "step_id": step_id, "files": [],
               "source_observation_sha256": None, "policy_projection_sha256": None,
               "native_reuse_enabled": False, "family_reuse_eligible": False,
               "coverage_complete": False, "origin_authenticated": False,
               "source_stability_verified": False,
               "authority": "partial_source_observation_only_no_evidence_or_reuse_authority",
-              "admission_blockers": ["family_recipe_v2_is_incomplete" if v2 else "family_recipe_v1_is_incomplete"], "reasons": []}
+              "admission_blockers": ["family_recipe_v3_is_incomplete" if v3 else "family_recipe_v2_is_incomplete" if v2 else "family_recipe_v1_is_incomplete"], "reasons": []}
     reasons = [*errors, *source_recipe_context_reasons()]
     if not isinstance(recipe, Mapping):
         reasons.append("family_recipe_missing")
@@ -401,7 +450,7 @@ def observe_family_source_recipe(step_id, *, root, contract, errors, python_reso
             previous = folded_paths.get(path.casefold())
             if previous is not None and previous != path:
                 raise ValueError("input_paths_ambiguous")
-            if path not in roles and len(roles) >= _MAX_FILES:
+            if path not in roles and len(roles) >= max_files:
                 raise ValueError("input_count_limit")
             folded_paths[path.casefold()] = path
         roles.setdefault(path, set()).add(role)
@@ -409,10 +458,10 @@ def observe_family_source_recipe(step_id, *, root, contract, errors, python_reso
     def capture(path, role):
         note_role(path, role)
         if path not in contents:
-            if len(contents) >= _MAX_FILES:
+            if len(contents) >= max_files:
                 raise ValueError("input_count_limit")
-            content = _read(root, path)
-            if sum(map(len, contents.values())) + len(content) > _MAX_TOTAL_BYTES:
+            content = read_input(path)
+            if sum(map(len, contents.values())) + len(content) > max_bytes:
                 raise ValueError("input_total_size_limit")
             contents[path] = content
         return contents[path]
@@ -444,12 +493,12 @@ def observe_family_source_recipe(step_id, *, root, contract, errors, python_reso
         partitions, _, _ = inventory_owner._resolve_test_partitions_from_payload(
             inventory, recipe["profile"], root=root, alternate_root=True)
         selected = partitions[recipe["family"]]
-        if not selected or len(selected) > _MAX_FILES:
+        if not selected or len(selected) > max_files:
             raise ValueError("family_selection_size_invalid")
         states = conftest_states(selected)
         roots = sorted(set(selected) | set(recipe["launch_python_roots"]) |
                        {p for p, present in states.items() if present})
-        if len(roots) > _MAX_FILES:
+        if len(roots) > max_files:
             raise ValueError("family_python_seed_limit")
         closure = python_resolver(roots, root=root)
         if closure.get("status") != "COMPLETE":
@@ -458,6 +507,11 @@ def observe_family_source_recipe(step_id, *, root, contract, errors, python_reso
             content = capture(row["path"], "python_import_closure")
             if hashlib.sha256(content).hexdigest() != row["sha256"] or len(content) != row["size_bytes"]:
                 raise ValueError("python_closure_changed_during_observation")
+        expanded = input_sets.expand_input_sets(root, recipe["input_sets"]) if v3 else None
+        if expanded:
+            for path, labels in expanded["roles"].items():
+                for label in labels:
+                    capture(path, label)
         for path in selected:
             capture(path, "selected_test")
         for path in recipe["declared_inputs"]:
@@ -493,6 +547,14 @@ def observe_family_source_recipe(step_id, *, root, contract, errors, python_reso
             observed_inputs.update(presence_inputs=presence, manifest_selections=selections)
             result.update(presence_inputs=presence, manifest_selections=selections,
                           path_observation_count=len(roles), captured_file_count=len(contents))
+        if v3:
+            if input_sets.expand_input_sets(root, recipe["input_sets"]) != expanded:
+                raise ValueError("family_input_set_changed_during_observation")
+            if any(read_input(path) != content for path, content in contents.items()):
+                raise ValueError("family_input_changed_during_observation")
+            observed_inputs["input_set_membership"] = expanded["membership"]
+            result["input_set_membership"] = expanded["membership"]
+            observed_inputs["kind"] = "partial_family_source_observation_v3"
         observed_sha = _digest(observed_inputs)
     except (OSError, ValueError, UnicodeError, RuntimeError, KeyError, TypeError, StopIteration) as exc:
         reason = str(exc) if isinstance(exc, ValueError) and re.fullmatch(r"[a-z_]+", str(exc)) else type(exc).__name__
@@ -632,6 +694,32 @@ def observe_process_launch_context(command: list[str], cwd: Path, environment: M
         return {**result, "reasons": ["launch_directory_unavailable"]}
     return {**result, "status": "OBSERVED", "command_sha256": _digest(command),
             "cwd_sha256": _digest(directory), "environment_sha256": _digest(normalized)}
+
+
+def environment_comparison_witness(environment: Mapping[str, str], *, comparison_key: bytes) -> dict:
+    """Private prospective diagnosis only; never feed this into runtime identity.
+
+    The caller supplies the already-built launch environment and privately held
+    key. Keyed digests avoid publishing low-entropy environment values. Witnesses
+    made with different keys are deliberately not comparable.
+    """
+    import hmac
+
+    if (not isinstance(comparison_key, bytes) or len(comparison_key) < 32
+            or not isinstance(environment, Mapping) or len(environment) > 4096
+            or any(not isinstance(k, str) or not k or "=" in k or "\x00" in k
+                   or not isinstance(v, str) or "\x00" in v for k, v in environment.items())):
+        raise ValueError("invalid_private_environment_comparison_inputs")
+    normalized = {(k.upper() if sys.platform == "win32" else k): v for k, v in environment.items()}
+    if len(normalized) != len(environment):
+        raise ValueError("ambiguous_environment_keys")
+    return {"schema": "private_environment_comparison_v1",
+            "authority": "diagnostic_only_not_runtime_identity_or_reuse",
+            "comparison_key_id": hashlib.sha256(comparison_key).hexdigest(),
+            "environment_sha256": _digest(normalized),
+            "keys": {key: hmac.new(comparison_key, _digest([key, value]).encode("ascii"),
+                                   hashlib.sha256).hexdigest()
+                     for key, value in sorted(normalized.items())}}
 
 
 def observe_current_process_context() -> dict[str, Any]:
@@ -816,4 +904,66 @@ def observe_source_recipe(
         result.update(compiled_inputs=compiled_inputs, producer_prerequisite="EXISTING_OUTPUT_FRESHNESS_MATCHED",
                       producer_execution_verified=False,
                       admission_blockers=["producer_order_not_bound", "child_context_not_bound"])
+    return result
+
+
+def reconcile_native_recipe_chain(
+    step_id, prerequisite_id, before, after, prerequisite, consumer, *, contract_sha256
+):
+    """Project native-owner observations; supplied metadata never authenticates origin."""
+    result = {
+        "kind": "native_source_recipe_chain_observation_v1", "status": "REFUSED_NOT_ADMITTED",
+        "step_id": step_id, "prerequisite_step_id": prerequisite_id,
+        "source_stability_verified": False, "prerequisite_execution_verified": False,
+        "consumer_execution_verified": False, "origin_authenticated": False,
+        "native_reuse_enabled": False, "reasons": [],
+    }
+    reasons = []
+    sha = lambda value: isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
+    stable = all(
+        isinstance(value, Mapping) and value.get("status") == "OBSERVED_NOT_ADMITTED"
+        and value.get("step_id") == step_id and sha(value.get("source_observation_sha256"))
+        and sha(contract_sha256) and value.get("dependency_contract_sha256") == contract_sha256
+        for value in (before, after)
+    )
+    stable = bool(stable and before["source_observation_sha256"] == after["source_observation_sha256"])
+    result["source_stability_verified"] = stable
+    if not stable:
+        reasons.append("source_observation_missing_changed_or_unbound")
+    expected = before.get("compiled_inputs") if isinstance(before, Mapping) else None
+    expected = expected[0] if isinstance(expected, list) and len(expected) == 1 and isinstance(expected[0], Mapping) else {}
+
+    def executed(value, expected_id):
+        if not isinstance(value, Mapping):
+            return False
+        summary = value.get("raw_artifact_summary")
+        child = summary.get("source_input_context") if isinstance(summary, Mapping) else None
+        identity = value.get("raw_artifact_identity_after")
+        primary = identity.get("primary_content_identity") if isinstance(identity, Mapping) else None
+        return bool(
+            value.get("id") == expected_id and value.get("execution_status") == "COMPLETED"
+            and value.get("passed") is True and value.get("returncode") == 0
+            and value.get("timed_out") is False and value.get("fresh_artifact_required") is True
+            and value.get("fresh_artifact_produced") is True
+            and isinstance(primary, str) and re.fullmatch(r"sqlite:[0-9a-f]{64}", primary)
+            and isinstance(child, Mapping)
+            and reconcile_process_context(value.get("launch_context"), child.get("process"))["matches"]
+            and sha(expected.get("source_fingerprint")) and sha(expected.get("semantic_sha256"))
+            and child.get("compiled_doctrine_source_fingerprint") == expected["source_fingerprint"]
+            and child.get("compiled_doctrine_semantic_sha256") == expected["semantic_sha256"]
+        )
+
+    result["prerequisite_execution_verified"] = executed(prerequisite, prerequisite_id)
+    result["consumer_execution_verified"] = executed(consumer, step_id)
+    if not result["prerequisite_execution_verified"]:
+        reasons.append("current_prerequisite_execution_unbound")
+    if not result["consumer_execution_verified"]:
+        reasons.append("current_consumer_execution_unbound")
+    if not reasons:
+        result.update(status="OBSERVED_BOUND_NOT_ADMITTED",
+                      source_observation_sha256=before["source_observation_sha256"],
+                      dependency_contract_sha256=contract_sha256,
+                      prerequisite_primary_identity=prerequisite["raw_artifact_identity_after"]["primary_content_identity"],
+                      consumer_primary_identity=consumer["raw_artifact_identity_after"]["primary_content_identity"])
+    result["reasons"] = reasons
     return result

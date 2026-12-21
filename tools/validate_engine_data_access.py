@@ -9,7 +9,10 @@ _ROOT = Path(__file__).resolve().parents[1]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
-from tools.core.config import CODE_MAPS_DIR, RAW_DIR, REPORTS_DIR, save_json_atomic, save_text_atomic
+from tools.core.config import CODE_MAPS_DIR, RAW_DIR, REPORTS_DIR
+from tools.core.release_preflight_outputs import (
+    save_validation_result as save_json_atomic, save_validation_report as save_text_atomic,
+)
 
 
 POLICY_PATH = CODE_MAPS_DIR / "config" / "engine_data_access_policy.json"
@@ -40,7 +43,8 @@ def _is_filesystem_traversal(node: ast.Call, traversal_names: set[str]) -> bool:
     return isinstance(func, ast.Attribute) and func.attr in traversal_names
 
 
-def validate_engine_data_access() -> dict:
+def build_validation() -> dict:
+    """Evaluate the current policy without publishing proof artifacts."""
     policy = json.loads(POLICY_PATH.read_text(encoding="utf-8"))
     validation_contract = _validation_contract(policy)
     scan_roots = [
@@ -120,6 +124,11 @@ def validate_engine_data_access() -> dict:
         "ssot_review_candidates": ssot_review_candidates,
     }
     payload["summary"]["status"] = "PASS" if not undeclared and not contract_errors else "FAIL"
+    return payload
+
+
+def validate_engine_data_access() -> dict:
+    payload = build_validation()
     save_json_atomic(RAW_DIR / "engine_data_access_validation.json", payload)
     save_text_atomic(REPORTS_DIR / "engine_data_access_validation.md", render_report(payload))
     return payload

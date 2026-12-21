@@ -1,5 +1,6 @@
 """Focused static facts/admission tests; no target scripts, components or tests execute."""
 from copy import deepcopy
+import os
 import json
 from pathlib import Path
 
@@ -7,8 +8,255 @@ import pytest
 
 from tools import config_compiler, external_target_preflight as preflight
 from tools.core import repository_observation as observation
+from tools.core import target_inventory
 from tools.core.analysis_scope_authority import runtime_scope_authority
 from tools.orchestrators import discovery, orchestrator
+
+
+@pytest.mark.parametrize("limit", [4, 100])
+def test_inventory_prunes_before_descent_and_preserves_selection(tmp_path, monkeypatch, limit):
+    root = tmp_path / "repo"
+    eligible = {"package.json", ".pytest_cache_extra/keep.ts", "leaf/build", "a/dist/one.ts", "a/first/x.ts",
+                "a/second/y.tsx", "z/first/deep/end.ts", "z/second/main.ts", "z/value.ts"}
+    excluded = {".pytest_cache/root.ts", "a/.pytest_cache/nested.ts", "dist/no.ts", "embedded/app.tsx", "a/NODE_MODULES/pkg/ignored.js"}
+    for name in sorted(eligible | excluded):
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("{}", encoding="utf-8")
+    ordered = [p for p in root.rglob("*") if p.relative_to(root).as_posix() in eligible]
+    forbidden = {root / name for name in (".pytest_cache", "a/.pytest_cache", "dist", "embedded", "a/NODE_MODULES")}
+    scanned = []
+    original = Path.iterdir
+
+    def track(directory):
+        assert not any(directory.is_relative_to(path) for path in forbidden)
+        scanned.append(directory)
+        return original(directory)
+
+    monkeypatch.setattr(Path, "iterdir", track)
+    selected = []
+    traversal = {}
+    result = target_inventory.source_inventory(
+        root, {"file_count_limit": limit, "root_only_skip_dirs": ["dist"]},
+        [], {"node": ["package.json"]}, {}, excluded_roots={root / "embedded"},
+        file_observer=selected.append, traversal_state=traversal,
+    )
+    assert traversal["error"] is None
+    assert selected == ordered[:limit]
+    assert len(scanned) == len(set(scanned)) and scanned[0] == root
+    assert result[0] == len(selected)
+
+
+@pytest.mark.parametrize("denied_path", [".", "src"])
+def test_inventory_listing_error_marks_both_scopes_incomplete(tmp_path, monkeypatch, denied_path):
+    root = tmp_path / "repo"
+    src = root / "src"
+    src.mkdir(parents=True)
+    (src / "required.ts").touch()
+    topology = {"selected_projects": {"MAIN": "src"}, "project_ownership_exclusions": {}}
+    denied = root / denied_path
+    original = Path.iterdir
+
+    def list_directory(directory):
+        if directory == denied:
+            raise PermissionError(13, "Directory listing denied", str(directory))
+        return original(directory)
+
+    monkeypatch.setattr(Path, "iterdir", list_directory)
+    identity = {}
+    repository, selected = target_inventory.repository_and_selected_project_inventory(
+        root, topology, {}, [], {}, {}, observation_state=identity,
+    )
+    assert repository[1] and selected[1]
+    assert identity["status"] == "incomplete"
+    assert "PermissionError" in identity["error"] and str(denied.name) in identity["error"]
+
+
+def test_inventory_cache_contents_do_not_change_target_identity(tmp_path):
+    def identity():
+        return target_inventory.target_observation_identity(tmp_path, {}, [], {})
+
+    src = tmp_path / "src"
+    src.mkdir()
+    comparison = src / ".pytest_cache_extra"
+    comparison.mkdir()
+    original = identity()
+    for parent in (tmp_path, src):
+        cache = parent / ".pytest_cache"
+        cache.mkdir()
+        (cache / "cached.ts").touch()
+    assert original["status"] == "complete"
+    assert identity() == original
+    (comparison / "new.ts").touch()
+    changed = identity()
+    assert changed["status"] == "complete"
+    assert changed["fingerprint"] != original["fingerprint"]
+
+
+def test_inventory_rechecks_directory_destination_before_descent(tmp_path, monkeypatch):
+    subject = tmp_path / "repo"
+    child = subject / "child"
+    child.mkdir(parents=True)
+    (child / "private.ts").touch()
+    original_resolve = Path.resolve
+    original_iterdir = Path.iterdir
+    scanned = []
+
+    def resolve(path, strict=False):
+        if path == child and strict:
+            return tmp_path / "changed"
+        return original_resolve(path, strict=strict)
+
+    def visit(path):
+        scanned.append(path)
+        return original_iterdir(path)
+
+    monkeypatch.setattr(Path, "resolve", resolve)
+    monkeypatch.setattr(Path, "iterdir", visit)
+    identity = {}
+    _, truncated, *_ = target_inventory.source_inventory(subject, {}, [], {}, {}, observation_state=identity)
+    assert scanned == [subject]
+    assert truncated and identity["status"] == "incomplete"
+    assert "changed before traversal" in identity["error"]
+
+
+def test_inventory_directory_aliases_obey_target_boundary(tmp_path, monkeypatch):
+    from tools.core.target_repository_trust import new_target_path_boundary_state
+
+    root = tmp_path / "repo"
+    internal = root / "internal"
+    outside = tmp_path / "outside"
+    internal.mkdir(parents=True)
+    outside.mkdir()
+    (internal / "value.ts").touch()
+    (outside / "never.ts").touch()
+    if os.name == "nt":
+        from _winapi import CreateJunction
+        for link, dest in (("alias", internal), ("outside", outside)):
+            CreateJunction(str(dest), str(root / link))
+    else:
+        (root / "alias").symlink_to(internal, target_is_directory=True)
+        (root / "outside").symlink_to(outside, target_is_directory=True)
+    expected = [p for p in root.rglob("*") if p.name == "value.ts"]
+    original = Path.iterdir
+
+    def contained(directory):
+        assert directory.resolve().is_relative_to(root)
+        return original(directory)
+
+    monkeypatch.setattr(Path, "iterdir", contained)
+    boundary = new_target_path_boundary_state()
+    selected = []
+    traversal = {}
+    target_inventory.source_inventory(root, {}, [], {}, {}, file_observer=selected.append,
+                                      path_boundary_state=boundary, traversal_state=traversal)
+    assert traversal["completed"] and traversal["error"] is None
+    assert selected == expected
+    assert boundary["escaping_path_count"] >= 1
+
+
+def test_preflight_observes_aliases_once_and_keeps_scope(tmp_path, monkeypatch):
+    from unittest.mock import patch
+    from tools.core import config
+
+    target = tmp_path / "workspace"
+    for folder, alias, value in (("app", "@shared/*", "./app/*"),
+                                 ("lib", "@shared/*", "./lib/*"),
+                                 (".pytest_cache", "@ignored/*", "./cache/*")):
+        scope = target / folder
+        scope.mkdir(parents=True)
+        options = {"compilerOptions": {"paths": {alias: [value]}}}
+        (scope / "tsconfig.json").write_text(json.dumps(options), encoding="utf-8")
+    (target / "app.tsx").touch()
+    monkeypatch.setenv("CODEMAPS_TARGET_ROOT", str(target))
+    for key in ("CODEMAPS_TARGET_PREFLIGHT_RECEIPT", "CODEMAPS_TARGET_PREFLIGHT_RECEIPT_SHA256",
+                "CODEMAPS_TARGET_PROJECTS", "CODEMAPS_EXTERNAL_RUN_ID"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(preflight, "EXTERNAL_TARGETS_DIR", tmp_path / "out")
+    inherited = {"environment": {"scoped_path_aliases": ["old-workspace"]}}
+    with patch.object(config, "_observe_target_path_aliases", wraps=config._observe_target_path_aliases) as fallback_walk:
+        pending = config._apply_target_root_override(inherited, defer_workspace_aliases=True)
+        assert pending["_target_root_override"]["workspace_alias_observation"] == "deferred_to_preflight_inventory"
+        assert "observed_path_aliases" not in pending["_target_root_override"]
+        assert "scoped_path_aliases" not in pending["environment"]
+        with patch.object(preflight, "_observe_target_path_aliases_from_files",
+                          wraps=preflight._observe_target_path_aliases_from_files) as inventoried:
+            receipt = preflight.write_preflight(target)
+        inventoried.assert_called_once_with(target, receipt["summary"]["config_files"])
+        fallback_walk.assert_not_called()
+        aliases = receipt["summary"]["runtime_observation"]["observed_path_aliases"]
+        assert aliases["aliases"] == ["@shared/*"]
+        assert aliases["evidence_files"] == ["app/tsconfig.json", "lib/tsconfig.json"]
+        assert [(row["scope_root"], row["path_aliases"]) for row in aliases["scoped_alias_maps"]] == [
+            ("app", {"@shared/*": ["./app/*"]}), ("lib", {"@shared/*": ["./lib/*"]}),
+        ]
+        fallback = config._apply_target_root_override(inherited)
+        fallback_walk.assert_called_once_with(target)
+        assert fallback["environment"]["scoped_path_aliases"] == aliases["scoped_alias_maps"]
+
+        transport = preflight.preflight_receipt_transport(receipt)
+        monkeypatch.setenv("CODEMAPS_TARGET_PREFLIGHT_RECEIPT", transport["path"])
+        monkeypatch.setenv("CODEMAPS_TARGET_PREFLIGHT_RECEIPT_SHA256", transport["sha256"])
+        bound = config._apply_target_root_override(inherited, defer_workspace_aliases=True)
+        assert bound["environment"]["scoped_path_aliases"] == aliases["scoped_alias_maps"]
+        assert bound["_target_root_override"]["observation_source"] == "external_target_preflight_receipt"
+        monkeypatch.setenv("CODEMAPS_TARGET_PREFLIGHT_RECEIPT_SHA256", "0" * 64)
+        with pytest.raises(RuntimeError, match="identity mismatch"):
+            config._apply_target_root_override(inherited, defer_workspace_aliases=True)
+        fallback_walk.assert_called_once_with(target)
+
+
+def test_startup_timing_separates_fallback_from_receipt(tmp_path, monkeypatch, capsys):
+    from tools.core import config, preflight_startup
+
+    target = tmp_path / "repo"
+    target.mkdir()
+    (target / "app.tsx").write_text("export const App = () => null;", encoding="utf-8")
+    monkeypatch.setenv("CODEMAPS_TARGET_ROOT", str(target))
+    for key in ("CODEMAPS_TARGET_PREFLIGHT_RECEIPT", "CODEMAPS_TARGET_PREFLIGHT_RECEIPT_SHA256",
+                "CODEMAPS_EXTERNAL_RUN_ID", "CODEMAPS_TARGET_PROJECTS"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(preflight, "EXTERNAL_TARGETS_DIR", tmp_path / "out")
+    monkeypatch.setattr(preflight_startup, "_started_at", None)
+
+    def markers():
+        streams = capsys.readouterr()
+        assert "[PREFLIGHT_STARTUP]" not in streams.out
+        return [line for line in streams.err.splitlines() if line.startswith("[PREFLIGHT_STARTUP]")]
+
+    # Library and explicit-bypass fallback are quiet unless the standalone entry point starts timing.
+    fallback = config._apply_target_root_override({})
+    assert fallback["_target_root_override"]["observation_source"] == "runtime_recomputed_fallback"
+    assert markers() == []
+    preflight_startup.begin()
+    assert config._apply_target_root_override({}) == fallback
+    receipt = preflight.write_preflight(target)
+    lines = markers()
+    assert [line.split()[1] for line in lines] == [
+        "phase=preflight_imports", "phase=target_override", "phase=receipt_lookup",
+        "phase=dependency_and_config_hints", "phase=workspace_alias_discovery",
+        "phase=plugins_and_architecture", "phase=main_project_scope", "phase=repository_topology",
+        "phase=selected_project_policies", "phase=runtime_projection", "phase=engine_setup", "phase=engine_ready",
+    ]
+    elapsed = [float(line.split("elapsed_seconds=")[1]) for line in lines]
+    assert elapsed == sorted(elapsed)
+    preflight_startup.phase("after_engine_start")
+    assert markers() == []
+
+    transport = preflight.preflight_receipt_transport(receipt)
+    monkeypatch.setenv("CODEMAPS_TARGET_PREFLIGHT_RECEIPT", transport["path"])
+    monkeypatch.setenv("CODEMAPS_TARGET_PREFLIGHT_RECEIPT_SHA256", transport["sha256"])
+    preflight_startup.begin()
+    bound = config._apply_target_root_override({})
+    assert bound["_target_root_override"]["observation_source"] == "external_target_preflight_receipt"
+    preflight_startup.finish()
+    assert [line.split()[1] for line in markers()] == [
+        "phase=preflight_imports", "phase=target_override", "phase=receipt_lookup",
+        "phase=receipt_projection", "phase=runtime_projection", "phase=engine_ready",
+    ]
+    monkeypatch.setenv("CODEMAPS_TARGET_PREFLIGHT_RECEIPT_SHA256", "0" * 64)
+    with pytest.raises(RuntimeError, match="identity mismatch"):
+        config._apply_target_root_override({})
 
 
 @pytest.fixture

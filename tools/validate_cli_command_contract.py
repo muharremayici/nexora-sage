@@ -581,6 +581,9 @@ def validate_cli_command_contract() -> dict[str, Any]:
         _check("release_check_is_distinct_from_proof_bundle", release_bundle_distinct_ok, {"release_check_all": by_id.get("release_check_all"), "release_proof_bundle": by_id.get("release_proof_bundle")}),
         _check("list_steps_is_registry_refresh_not_analysis_run", list_steps_distinct_ok, {"run_list_steps": by_id.get("run_list_steps"), "run_full": by_id.get("run_full")}),
         _check("explicit_step_declares_dependency_closure_contract", explicit_step_contract_ok, {"run_explicit_step": by_id.get("run_explicit_step")}),
+        _check("external_explicit_step_declares_native_scope_finalization",
+               by_id.get("run_explicit_step", {}).get("external_generation_scope_contract")
+               == "pipeline_execution_policy.external_explicit_scope"),
         _check(
             "target_repository_proof_cli_uses_current_generation_and_canonical_builder",
             target_proof_cli_ok,

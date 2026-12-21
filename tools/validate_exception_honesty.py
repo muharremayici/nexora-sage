@@ -11,7 +11,10 @@ _ROOT = Path(__file__).resolve().parents[1]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
-from tools.core.config import CODE_MAPS_DIR, RAW_DIR, REPORTS_DIR, save_json_atomic, save_text_atomic
+from tools.core.config import CODE_MAPS_DIR, RAW_DIR, REPORTS_DIR
+from tools.core.release_preflight_outputs import (
+    save_validation_result as save_json_atomic, save_validation_report as save_text_atomic,
+)
 
 
 POLICY_PATH = CODE_MAPS_DIR / "config" / "exception_handling_policy.json"
@@ -242,7 +245,8 @@ def _render_report(payload: dict) -> str:
     return "\n".join(lines)
 
 
-def validate_exception_honesty() -> dict:
+def build_validation() -> dict:
+    """Evaluate the current policy without publishing proof artifacts."""
     policy = json.loads(POLICY_PATH.read_text(encoding="utf-8"))
     validation_contract = policy.get("validation_contract", {}) if isinstance(policy.get("validation_contract"), dict) else {}
     scan_roots = [CODE_MAPS_DIR / item for item in _string_set(validation_contract.get("scan_roots"))]
@@ -356,6 +360,11 @@ def validate_exception_honesty() -> dict:
         "semantic_policy_unmatched_or_ambiguous": unmatched_semantic_policy,
         "findings": findings,
     }
+    return payload
+
+
+def validate_exception_honesty() -> dict:
+    payload = build_validation()
     save_json_atomic(RAW_DIR / "exception_honesty_validation.json", payload)
     save_text_atomic(REPORTS_DIR / "exception_honesty_validation.md", _render_report(payload))
     return payload

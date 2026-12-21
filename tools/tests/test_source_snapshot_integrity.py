@@ -15,7 +15,9 @@ import pytest
 from tools.core.artifact_store import ArtifactStore
 from tools.core.db import SQLiteManager
 from tools.core import source_evidence, source_snapshot_reader
-from tools.core.source_snapshot_integrity import snapshot_content_status, source_text_hash
+from tools.core.source_snapshot_integrity import (
+    atlas_text_identity_metadata, observe_atlas_text, prepare_atlas_text_read, snapshot_content_status, source_text_hash,
+)
 from tools.core.unmanaged_atomic_io import native_filesystem_path
 from tools.mcp import server as mcp_server
 
@@ -1311,7 +1313,11 @@ def test_safeparse_view_actual_sqlite_machine_brief_and_primary_refusal(tmp_path
                 for lower in lower_priority:
                     isolated.setattr(mcp_server, "project_" + lower, lambda *a, **k: None)
                 older = json.loads(mcp_server.inspect_file("MAIN::Panel.tsx", format="json", target_root=str(target)))
-            assert {key:value for key,value in default.items() if key not in lower_priority} == older
+            # The later JSON-return view has its own residual-budget disclosure.
+            # Every other older field remains covered by the exact equality check.
+            later_optional = {"source_return_relations"}
+            assert {key:value for key,value in default.items() if key not in lower_priority | later_optional} == {
+                key:value for key,value in older.items() if key not in later_optional}
     else:
         assert view["status"] == "unavailable" and view["records"] == [] and view["record_count"] is None
     syntax = {key: value for key, value in machine.items() if key.startswith("client_") and key.endswith("_evidence")
@@ -2250,6 +2256,8 @@ def test_guarded_caller_result_use_real_atlas_sqlite_and_machine_brief(imported_
         return original_read(*args, **kwargs)
     monkeypatch.setattr(mcp_server, "_atlas_read", counted)
     machine = json.loads(mcp_server.get_state_flow(file="Caller.tsx", symbol="Guarded", format="json", target_root=str(target)))
+    print("[guarded-caller-fixture] " + json.dumps(
+        {"atlas_read_count": len(reads), "response": machine}, ensure_ascii=False), flush=True)
     assert len(reads) == 1
     lane = machine["symbol_context"]["local_arrow_result_uses"]
     assert lane["status"] == "observed" and lane["returned"] == 2 and lane["omitted"] == 0
@@ -2270,7 +2278,11 @@ def test_guarded_caller_result_use_real_atlas_sqlite_and_machine_brief(imported_
     assert machine["direct_callees"]["items"] == []
     assert lane["source_hash"] == atlas["MAIN"]["files"]["Caller.tsx"]["hash"]
     brief = mcp_server.get_state_flow(file="Caller.tsx", symbol="Guarded", target_root=str(target))
-    assert '"selected_property": "tables"' in brief and '"selected_property": "rows"' in brief
+    brief_items = [json.loads(line.strip()[2:]) for line in brief.splitlines()
+                   if line.strip().startswith("- {")]
+    assert len(brief_items) == 1
+    brief_lane = brief_items[0]["symbol_context"]["local_arrow_result_uses"]
+    assert [item["selected_property"] for item in brief_lane["items"]] == ["tables", "rows"]
 
 
 @pytest.mark.parametrize("damage", ["none", "caller_drift", "adapter_drift", "caller_snapshot", "adapter_snapshot",
@@ -2936,3 +2948,1258 @@ def test_validator_checks_actual_text_not_just_equal_hash_columns(tmp_path, monk
     assert result["summary"]["status"] == ("FAIL" if tamper else "PASS")
     content_check = next(row for row in result["checks"] if row["name"] == "stored_text_matches_content_identity")
     assert content_check["passed"] is not tamper
+
+
+def _first_read_schema_errors(file_row):
+    from tools.core.artifact_validator import validate_payload
+
+    project = {"name": "P", "language": "typescript", "framework": "", "root": ".",
+               "sequencer_evidence": {"scope": "fixture", "repository_wide_claim": False,
+                                      "claim_boundary": "fixture", "coverage": {}}}
+    return validate_payload("atlas", {"P": {"project": project, "structure": {}, "files": {"a.ts": file_row},
+                                          "dependencies": {}, "symbols": [], "features": {}, "clusters": {},
+                                          "public_contracts": {}}})
+
+
+def test_first_read_stages_only_metadata_and_accepts_legacy_rows(tmp_path):
+    from tools.engines.generate_atlas import _load_atlas_source_entry
+
+    text = "const stagingMarker = 'ordinary';"
+    store, path, atlas = persist(tmp_path, text, algorithm="md5")
+    entry = _load_atlas_source_entry({"full_path": path},
+                                    text_read_window=prepare_atlas_text_read(store.state_payload_part_size_bytes))
+    row = {"type": "typescript", "exports": [], "imports": [], "symbols": [],
+           "hash": atlas["MAIN"]["files"]["a.ts"]["hash"]}
+    assert not _first_read_schema_errors(row)
+    assert atlas_text_identity_metadata(row, row["hash"])["status"] == "unavailable"
+    row["source_text_identity"] = atlas_text_identity_metadata(entry, row["hash"])
+    assert row["source_text_identity"]["sha256"] == hashlib.sha256(text.encode()).hexdigest()
+    assert not _first_read_schema_errors(row)
+    contract = "first-read-fixture"
+    run_id = store.begin_atlas_staging_run(contract)
+    assert store.save_atlas_staging_batch(run_id, contract, "MAIN", [("a.ts", row)])["persisted"] == 1
+    saved = store.load_atlas_staging_files(contract)[("MAIN", "a.ts")]
+    assert saved == row and text not in json.dumps(saved)
+    assert row_for(store)["content_hash"] == row["hash"]
+
+
+@pytest.mark.parametrize("damage", ["role", "raw", "extra", "digest", "size", "status", "unavailable_digest"])
+def test_first_read_schema_rejects_uncertain_or_cross_role_claim(damage):
+    text = "analyzed"
+    entry = {"content": text, "_first_read_text": observe_atlas_text(text, prepare_atlas_text_read(32))}
+    meta = atlas_text_identity_metadata(entry, hashlib.sha256(text.encode()).hexdigest())
+    row = {"type": "typescript", "exports": [], "imports": [], "symbols": [], "source_text_identity": meta}
+    if damage == "unavailable_digest":
+        meta = atlas_text_identity_metadata({}, "")
+        row["source_text_identity"] = meta
+        assert not _first_read_schema_errors(row)
+        meta["sha256"] = "a" * 64
+    else:
+        field, value = {"role": ("role", "raw"), "raw": ("raw_disk_identity", "observed"),
+                        "extra": ("content", text), "digest": ("sha256", "a" * 64 + "\n"),
+                        "size": ("utf8_bytes", -1), "status": ("status", "unknown")}[damage]
+        meta[field] = value
+    assert _first_read_schema_errors(row)
+
+
+@pytest.mark.parametrize(("data", "expected"), [
+    (b"const plain = 1;", "const plain = 1;"),
+    ("ASCII café".encode("utf-8"), "ASCII café"),
+    (b"\xef\xbb\xbfconst bom = 1;", "\ufeffconst bom = 1;"),
+    (b"a\r\nb\rc\n", "a\r\nb\rc\n"),
+    (b"a\xff\xfe\xc3(\xe2\x82", "a("),
+    (b"", ""),
+    ("a😀終".encode("utf-8"), "a😀終"),
+], ids=["ascii", "unicode", "bom", "newlines", "invalid_utf8", "empty", "split_sequence"])
+def test_ordinary_raw_identity_preserves_decoded_text(tmp_path, data, expected):
+    from tools.engines.generate_atlas import _load_atlas_source_entry
+    from tools.core.source_snapshot_integrity import atlas_raw_identity_metadata
+
+    path = tmp_path / "source.ts"
+    path.write_bytes(data)
+    entry = _load_atlas_source_entry({"full_path": path, "size": 999999},
+                                    text_read_window=prepare_atlas_text_read(16))
+    assert entry["content"] == expected
+    text_sha = hashlib.sha256(expected.encode("utf-8")).hexdigest()
+    raw = atlas_raw_identity_metadata(entry, text_sha)
+    assert raw == {"version": "v1", "role": "atlas_source_raw", "status": "observed",
+                   "algorithm": "sha256", "acquisition": "same_forward_read",
+                   "text_relation": "same_entry_decoded_text", "raw_bytes": len(data),
+                   "sha256": hashlib.sha256(data).hexdigest(), "source_text_sha256": text_sha}
+    text = atlas_text_identity_metadata(entry, text_sha)
+    assert text["utf8_bytes"] == len(expected.encode("utf-8"))
+    assert text["raw_disk_identity"] == "not_observed" and text["sha256"] == text_sha
+    legacy = hashlib.md5(expected.encode("utf-8"), usedforsecurity=False).hexdigest()
+    assert atlas_raw_identity_metadata(entry, legacy) == raw
+    assert atlas_text_identity_metadata(entry, legacy) == text
+    assert atlas_raw_identity_metadata(entry, "0" * 64)["reason"] == "atlas_hash_mismatch"
+
+
+@pytest.mark.parametrize("damage", ["content", "path", "token", "text_capture", "private"])
+def test_ordinary_raw_identity_rejects_broken_capture_relation(tmp_path, damage):
+    from tools.engines.generate_atlas import _load_atlas_source_entry
+    from tools.core.source_snapshot_integrity import atlas_raw_identity_metadata
+
+    path = tmp_path / "source.ts"
+    path.write_bytes(b"const held = 1;")
+    entry = _load_atlas_source_entry({"full_path": path}, text_read_window=prepare_atlas_text_read(16))
+    text_sha = hashlib.sha256(entry["content"].encode()).hexdigest()
+    if damage == "content":
+        entry["content"] = "different text"
+    elif damage == "path":
+        entry["full_path"] = tmp_path / "other.ts"
+    elif damage == "token":
+        other = _load_atlas_source_entry({"full_path": path}, text_read_window=prepare_atlas_text_read(16))
+        entry["_first_read_raw"] = other["_first_read_raw"]
+    elif damage == "text_capture":
+        entry["_first_read_text"] = observe_atlas_text(entry["content"], prepare_atlas_text_read(16))
+    else:
+        entry["_private_owned_source"] = object()
+    result = atlas_raw_identity_metadata(entry, text_sha)
+    assert result["status"] == "unavailable" and "sha256" not in result and "raw_bytes" not in result
+    assert result["reason"] == ("held_text_changed" if damage == "content" else
+                                "private_source" if damage == "private" else "capture_relation_mismatch")
+
+
+@pytest.mark.parametrize("unavailable", ["policy", "buffer", "digest"])
+def test_ordinary_raw_observation_failure_preserves_source_read(tmp_path, monkeypatch, unavailable):
+    from tools.engines import generate_atlas as atlas
+    from tools.core import source_snapshot_integrity as identity
+
+    path = tmp_path / "source.ts"
+    path.write_bytes(b"unchanged\xff\r\n")
+    window = prepare_atlas_text_read(16)
+    if unavailable == "policy":
+        policy = json.loads(identity.POLICY_PATH.read_text(encoding="utf-8"))
+        policy["content_identity"].pop("ordinary_raw_first_read")
+        monkeypatch.setattr(identity, "load_json_object_strict_cached", lambda *a, **k: policy)
+    elif unavailable == "buffer":
+        window = None
+    else:
+        begin = identity.prepare_atlas_raw_read
+        class FailedDigest:
+            def update(self, chunk):
+                raise MemoryError("synthetic raw digest failure")
+        def broken(window):
+            observer = begin(window)
+            observer.hasher = FailedDigest()
+            return observer
+        monkeypatch.setattr(atlas, "prepare_atlas_raw_read", broken)
+    entry = atlas._load_atlas_source_entry({"full_path": path}, text_read_window=window)
+    assert entry["content"] == "unchanged\r\n"
+    text_sha = hashlib.sha256(entry["content"].encode()).hexdigest()
+    raw = identity.atlas_raw_identity_metadata(entry, text_sha)
+    assert raw == {"version": "v1", "role": "atlas_source_raw", "status": "unavailable",
+                   "reason": unavailable + "_unavailable"}
+    if unavailable != "buffer":
+        assert atlas_text_identity_metadata(entry, text_sha)["status"] == "observed"
+
+
+@pytest.mark.parametrize("damage", ["extra", "negative", "bool", "role", "digest", "unavailable_digest"])
+def test_ordinary_raw_schema_rejects_uncertain_or_cross_role_metadata(tmp_path, damage):
+    from tools.engines.generate_atlas import _load_atlas_source_entry
+    from tools.core.source_snapshot_integrity import atlas_raw_identity_metadata
+
+    path = tmp_path / "source.ts"
+    path.write_bytes(b"schema source")
+    entry = _load_atlas_source_entry({"full_path": path}, text_read_window=prepare_atlas_text_read(16))
+    text_sha = hashlib.sha256(entry["content"].encode()).hexdigest()
+    row = {"type": "typescript", "exports": [], "imports": [], "symbols": [], "hash": text_sha,
+           "source_text_identity": atlas_text_identity_metadata(entry, text_sha),
+           "source_raw_identity": atlas_raw_identity_metadata(entry, text_sha)}
+    assert not _first_read_schema_errors(row)
+    raw = row["source_raw_identity"]
+    if damage == "unavailable_digest":
+        raw = atlas_raw_identity_metadata({}, text_sha)
+        row["source_raw_identity"] = raw
+        assert not _first_read_schema_errors(row)
+        raw["sha256"] = "a" * 64
+    else:
+        field, value = {"extra": ("content", "must not persist"),
+                        "negative": ("raw_bytes", -1), "bool": ("raw_bytes", True),
+                        "role": ("role", "atlas_source_text"),
+                        "digest": ("sha256", "a" * 64 + "\n")}[damage]
+        raw[field] = value
+    assert _first_read_schema_errors(row)
+
+
+def test_ordinary_raw_read_uses_one_open_and_bounded_forward_chunks(tmp_path, monkeypatch):
+    import builtins
+    from tools.engines import generate_atlas as atlas
+    from tools.core.source_snapshot_integrity import atlas_raw_identity_metadata
+
+    path = tmp_path / "source.ts"
+    path.write_bytes(b"12345")
+    window = prepare_atlas_text_read(16)
+    opened, requests = [], []
+    original = builtins.open
+    class ForwardOnly:
+        def __init__(self, stream):
+            self.stream = stream
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            return self.stream.__exit__(*args)
+        def read(self, size):
+            assert 0 < size <= window
+            requests.append(size)
+            return self.stream.read(size)
+    def tracked(file, mode="r", *args, **kwargs):
+        stream = original(file, mode, *args, **kwargs)
+        if file == path:
+            opened.append(mode)
+            return ForwardOnly(stream)
+        return stream
+    monkeypatch.setattr(builtins, "open", tracked)
+    entry = atlas._load_atlas_source_entry({"full_path": path}, text_read_window=window)
+    assert opened == ["rb"] and requests == [window] * 4
+    raw = atlas_raw_identity_metadata(entry, hashlib.sha256(b"12345").hexdigest())
+    assert raw["raw_bytes"] == 5 and raw["sha256"] == hashlib.sha256(b"12345").hexdigest()
+
+
+def test_ordinary_raw_partial_read_error_preserves_skip_and_telemetry(tmp_path, monkeypatch):
+    import builtins
+    from tools.engines import generate_atlas as atlas
+
+    path = tmp_path / "source.ts"
+    path.write_bytes(b"source")
+    original, events, calls = builtins.open, [], []
+    class BrokenRead:
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            return False
+        def read(self, size):
+            calls.append(size)
+            if len(calls) == 1:
+                return b"so"
+            raise OSError("synthetic interrupted source")
+    def broken(file, *args, **kwargs):
+        return BrokenRead() if file == path else original(file, *args, **kwargs)
+    monkeypatch.setattr(builtins, "open", broken)
+    monkeypatch.setattr(atlas, "record_honesty_event", lambda **kw: events.append(kw))
+    assert atlas._load_atlas_source_entry({"full_path": path}, text_read_window=prepare_atlas_text_read(16)) is None
+    assert len(calls) == 2 and len(events) == 1
+    assert events[0]["fallback"] == "skip_source_entry"
+    assert events[0]["claim_impact"] == "atlas_incomplete_until_rerun"
+
+
+def test_ordinary_raw_identity_stages_only_metadata_and_preserves_legacy(tmp_path):
+    from tools.engines.generate_atlas import _load_atlas_source_entry
+    from tools.core.source_snapshot_integrity import atlas_raw_identity_metadata
+
+    text = "const rawStagingMarker = 'ordinary';"
+    store, path, atlas = persist(tmp_path, text, algorithm="md5")
+    entry = _load_atlas_source_entry({"full_path": path},
+                                    text_read_window=prepare_atlas_text_read(store.state_payload_part_size_bytes))
+    row = {"type": "typescript", "exports": [], "imports": [], "symbols": [],
+           "hash": atlas["MAIN"]["files"]["a.ts"]["hash"]}
+    assert not _first_read_schema_errors(row)
+    assert atlas_raw_identity_metadata(row, row["hash"])["status"] == "unavailable"
+    row["source_text_identity"] = atlas_text_identity_metadata(entry, row["hash"])
+    row["source_raw_identity"] = atlas_raw_identity_metadata(entry, row["hash"])
+    assert row["source_raw_identity"]["raw_bytes"] == len(text.encode("utf-8"))
+    assert not _first_read_schema_errors(row)
+    contract = "raw-first-read-fixture"
+    run_id = store.begin_atlas_staging_run(contract)
+    assert store.save_atlas_staging_batch(run_id, contract, "MAIN", [("a.ts", row)])["persisted"] == 1
+    saved = store.load_atlas_staging_files(contract)[("MAIN", "a.ts")]
+    assert saved == row and text not in json.dumps(saved)
+    assert row_for(store)["content_hash"] == row["hash"]
+
+
+@pytest.mark.parametrize("case", ["observed", "legacy", "relation", "invalid"])
+def test_stored_raw_source_role_for_envelope(tmp_path, case):
+    from tools.engines.generate_atlas import _load_atlas_source_entry
+    from tools.core.source_snapshot_integrity import atlas_raw_identity_metadata, stored_atlas_raw_identity
+
+    path = tmp_path / "source.ts"
+    path.write_bytes(b"const captured = 1;")
+    entry = _load_atlas_source_entry({"full_path": path}, text_read_window=prepare_atlas_text_read(16))
+    digest = hashlib.sha256(entry["content"].encode()).hexdigest()
+    row = {"hash": digest, "source_text_identity": atlas_text_identity_metadata(entry, digest),
+           "source_raw_identity": atlas_raw_identity_metadata(entry, digest)}
+    if case == "observed":
+        assert stored_atlas_raw_identity(row) == row["source_raw_identity"]
+        return
+    if case == "legacy":
+        row.pop("source_raw_identity")
+    elif case == "relation":
+        row["source_raw_identity"]["source_text_sha256"] = "0" * 64
+    else:
+        original = dict(row["source_raw_identity"])
+        row["source_raw_identity"]["extra"] = "refused"
+        assert stored_atlas_raw_identity(row)["status"] == "unavailable"
+        row["source_raw_identity"] = original
+        row["source_raw_identity"]["raw_bytes"] = True
+    assert stored_atlas_raw_identity(row)["status"] == "unavailable"
+
+ 
+def _workspace_package_native_generate(target):
+    import subprocess, sys, re, time
+    from tools.core.config import save_json_atomic
+    # Optional test-only ledger is scoped by the invoking diagnostic process.
+    # Ordinary suites remain independent of private experiment paths/history.
+    ledger_name = os.environ.get("SAGE_WORKSPACE_PACKAGE_TEST_LEDGER")
+    evidence = Path(ledger_name) if ledger_name else target.parent / "workspace_package_runs.json"
+    prefix = evidence.with_suffix("")
+    prior = json.loads(evidence.read_text(encoding="utf-8-sig")) if evidence.exists() else {"runs":[]}
+    assert len(prior["runs"]) < 2, "Approved synthetic producer budget exhausted"
+    env = dict(os.environ)
+    for key in ("CODEMAPS_TARGET_PREFLIGHT_RECEIPT","CODEMAPS_TARGET_PREFLIGHT_RECEIPT_SHA256",
+                "CODEMAPS_TARGET_PREFLIGHT_REUSE_MODE","CODEMAPS_TARGET_PROJECTS","CODEMAPS_EXTERNAL_RUN_ID"):
+        env.pop(key,None)
+    env["CODEMAPS_TARGET_ROOT"] = str(target)
+    started=time.monotonic()
+    failure=None
+    try:
+        run=subprocess.run([sys.executable,"-B","-m","tools.engines.generate_atlas"],cwd=ROOT,
+                           env=env,capture_output=True,text=True,encoding="utf-8",timeout=90)
+        log=run.stdout+run.stderr;exit_code=run.returncode
+    except subprocess.TimeoutExpired as exc:
+        def decoded(value):return value.decode("utf-8",errors="replace") if isinstance(value,bytes) else value or ""
+        log=decoded(exc.stdout)+decoded(exc.stderr);exit_code=None;failure="native_producer_timeout"
+    match=re.search(r"Atlas Node AST lifecycle \| process_starts=(\d+)",log)
+    count=int(match[1]) if match else None
+    log_path=Path(str(prefix)+f"_synthetic_producer_{len(prior['runs'])+1}.log")
+    log_path.write_text(log,encoding="utf-8")
+    prior["runs"].append({"exit_code":exit_code,"elapsed_seconds":round(time.monotonic()-started,3),
+                         "parser_process_starts":count,"parser_start_upper_bound":7,
+                         "failure":failure,"log_path":str(log_path),"target":str(target)})
+    save_json_atomic(evidence,prior)
+    assert exit_code==0,(failure,log[-6000:])
+    assert count is not None, "Native parser-start telemetry unavailable"
+    upper=sum(r["parser_process_starts"] if r["parser_process_starts"] is not None
+              else r["parser_start_upper_bound"] for r in prior["runs"])
+    assert upper<=prior.get("maximum_parser_start_upper_bound",8)
+    return env
+
+
+@pytest.fixture(scope="module")
+def workspace_package_native(tmp_path_factory):
+    from tools.tests.test_react_contracts import _early_return_source
+    from tools.core.external_generation_locator import external_target_output_slug
+    from tools.core.atlas_io import load_atlas_data
+    caller=_early_return_source().replace("{schemaFactory} from './never_execute'",
+        "{make as schemaFactory} from '@unit/lib/factory'")
+    contents={"package.json":json.dumps({"name":"workspace","private":True,"workspaces":["apps/*","packages/*"]}),
+        "apps/app/package.json":json.dumps({"name":"@unit/app","dependencies":{"@unit/lib":"workspace:*"}}),
+        "packages/lib/package.json":json.dumps({"name":"@unit/lib"}),
+        "apps/app/tsconfig.json":json.dumps({"compilerOptions":{"baseUrl":".","paths":{
+            "@declared/*":["../../packages/lib/*"]}}}),
+        "packages/lib/factory.ts":"import {z} from 'never-execute'; export const make = () => z.string(); throw Error('MUST_NOT_EXECUTE');"}
+    for suffix in ("js","ts","tsx"): contents["apps/app/Caller."+suffix]=caller
+    contents["apps/app/Alias.ts"]=caller.replace("@unit/lib/factory","@declared/factory")
+    # An explicitly supplied diagnostic ledger may retain one completed fixture.
+    # Reuse requires the exact native primary and producer plus unchanged inputs;
+    # this test-only continuation never accepts old staging under a new contract.
+    ledger_name=os.environ.get("SAGE_WORKSPACE_PACKAGE_TEST_LEDGER")
+    ledger_path=Path(native_filesystem_path(Path(ledger_name).resolve())) if ledger_name else None
+    retained=json.loads(ledger_path.read_text(encoding="utf-8-sig")).get("completed_fixture") if ledger_path else None
+    if retained is not None:
+        from tools.core.atlas_io import load_atlas_data_with_identity
+        from tools.engines.generate_atlas import atlas_staging_producer_contract
+        assert retained["producer_contract"]==atlas_staging_producer_contract()
+        target=Path(retained["target"])
+        raw=ROOT/"output/external_targets"/external_target_output_slug(str(target))/".raw"
+        observed=load_atlas_data_with_identity(raw)
+        assert observed.primary_verified and observed.identity==retained["primary_identity"]
+        assert Path(observed.data["MAIN"]["project"]["root"]).resolve()==target.resolve()
+        # The native diagnostic owner may have cleaned the previous temporary
+        # source tree. Recreate only this fixture recipe after every byte digest
+        # matches its captured native source/config inventory. Never rebuild Atlas.
+        import tempfile
+        assert target.resolve().is_relative_to(Path(tempfile.gettempdir()).resolve())
+        captured={}
+        for data in observed.data.values():
+            for row in data["files"].values():
+                identity=row["source_raw_identity"]
+                assert identity["status"]=="observed"
+                captured[row["workspace_rel"]]=(identity["sha256"],identity["raw_bytes"])
+            auxiliary=data["typescript_auxiliary_inputs"]
+            project_rel=Path(data["project"]["root"]).relative_to(target)
+            for rel,row in auxiliary["files"].items():
+                assert row["status"]=="ok"
+                captured[(project_rel/rel).as_posix()]=(row["raw_sha256"],row["size_bytes"])
+        material={rel:text.replace("\n",os.linesep).encode("utf-8") for rel,text in contents.items()}
+        assert set(material)==set(captured), "Retained fixture inventory changed"
+        assert all((hashlib.sha256(raw).hexdigest(),len(raw))==captured[rel]
+                   for rel,raw in material.items()), "Synthetic recipe differs from native capture"
+        for rel,raw_bytes in material.items():
+            path=Path(native_filesystem_path(target/rel))
+            if path.exists():
+                assert path.read_bytes()==raw_bytes, "Retained synthetic input drifted"
+        for rel,raw_bytes in material.items():
+            path=Path(native_filesystem_path(target/rel))
+            if not path.exists():
+                path.parent.mkdir(parents=True,exist_ok=True)
+                path.write_bytes(raw_bytes)
+        return target,raw,observed.data
+    target=tmp_path_factory.mktemp("workspace-package")
+    for rel,text in contents.items():
+        path=Path(native_filesystem_path(target/rel));path.parent.mkdir(parents=True,exist_ok=True)
+        path.write_text(text,encoding="utf-8")
+    raw=ROOT/"output/external_targets"/external_target_output_slug(str(target))/".raw"
+    _workspace_package_native_generate(target)
+    return target,raw,load_atlas_data(raw)
+
+
+def _workspace_package_store(tmp_path, original, partitioned, damage="none", *, original_raw):
+    import sqlite3
+    atlas=deepcopy(original)
+    caller=atlas["APP"]["files"]["Caller.ts"]
+    candidate=next(r["workspace_source_candidate"] for r in caller["import_records"] if r.get("name")=="make")
+    if damage=="version": candidate["version"]="future"
+    elif damage=="extra": candidate["runtime_proof"]=True
+    elif damage=="target_hash": candidate["target_source_hash"]="0"*64
+    elif damage=="target_ast": candidate["target_ast_contract_version"]="old"
+    elif damage=="target_path": candidate.update(target_ref="LIB::unrelated.ts",workspace_rel="packages/lib/unrelated.ts")
+    elif damage=="input_identity": candidate["workspace_input_identity"]="0"*64
+    elif damage=="mixed_context": atlas["LIB"]["project"]["workspace_package_sources"]["input_identity"]="0"*64
+    elif damage=="legacy_context": atlas["APP"]["project"].pop("workspace_package_sources")
+    elif damage=="scope": atlas["APP"]["project"]["root"]="../foreign"
+    raw=tmp_path/".raw"
+    raw.mkdir()
+    with sqlite3.connect(native_filesystem_path(original_raw/"codemaps.db")) as source_db, sqlite3.connect(native_filesystem_path(raw/"codemaps.db")) as copied_db:
+        source_db.backup(copied_db)
+    store=ArtifactStore(raw_dir=raw);store.use_sqlite,store.backend=True,"hybrid_sqlite";store._ensure_schema()
+    if partitioned:store.state_payload_inline_limit_bytes=1
+    # Keep the native relational/snapshot projection in the SQLite backup.
+    # These controls vary only primary payload encoding and explicit damage.
+    store._save_payload_to_state_table("atlas",atlas)
+    with sqlite3.connect(native_filesystem_path(raw/"codemaps.db")) as conn:
+        for key,data in atlas.items():
+            conn.execute("UPDATE projects SET path=? WHERE project_key=?",(data["project"]["root"],key))
+        if damage=="corrupt":
+            if partitioned:conn.execute("DELETE FROM state_payload_parts WHERE name='atlas'")
+            else:conn.execute("UPDATE state_payloads SET payload='broken' WHERE name='atlas'")
+    return raw,atlas
+
+
+@pytest.mark.parametrize("partitioned",[False,True])
+@pytest.mark.parametrize("suffix",["js","ts","tsx"])
+def test_workspace_package_native_public_orientation(workspace_package_native,tmp_path,monkeypatch,partitioned,suffix):
+    target,original_raw,original=workspace_package_native
+    raw,atlas=_workspace_package_store(tmp_path,original,partitioned,original_raw=original_raw)
+    monkeypatch.setattr(mcp_server,"_raw_dir_for_target",lambda *a,**k:raw)
+    monkeypatch.setattr(mcp_server,"_atlas",lambda *a,**k:pytest.fail("No whole Atlas or query resolver"))
+    response=json.loads(mcp_server.inspect_file(file_path="APP::Caller."+suffix,
+        target_root=str(target),evidence_focus="safeparse_early_return",format="json"))
+    section=response["safeparse_early_return_evidence"]
+    rows=section["records"]
+    if suffix=="js":
+        # Package-source capture supports JS; this existing focused syntax lane
+        # does not. Preserve that boundary rather than inventing a positive.
+        info=atlas["APP"]["files"]["Caller.js"]
+        assert info["safeparse_early_return_evidence"]["reason"]=="not_applicable_language"
+        route=next(r["workspace_source_candidate"] for r in info["import_records"] if r.get("name")=="make")
+        assert route["target_ref"]=="LIB::factory.ts"
+        assert route["version"]=="v2-declared-workspace-package-source"
+        assert section["status"]=="unavailable" and rows==[],response
+        assert "LIB::factory.ts" not in atlas["APP"]["dependencies"]["Caller.js"]
+        return
+    assert len(rows)==1,response
+    candidate=rows[0]["factory_source_candidate"]
+    assert candidate["status"]=="source_candidate",candidate
+    assert candidate["target"]["atlas_ref"]=="LIB::factory.ts"
+    assert candidate["source_binding"]=="snapshot_and_live_match"
+    assert candidate["workspace_package_input_binding"]["current_resolution"]=="not_rechecked"
+    assert candidate["workspace_package_input_binding"]["status"]=="recorded_same_generation"
+    assert "LIB::factory.ts" not in atlas["APP"]["dependencies"]["Caller."+suffix]
+    from tools.core.state_flow import _focus_direct_export
+    exact,_,_=_focus_direct_export({"status":"target_candidate","target":candidate["target"]},
+        "make",atlas["APP"]["files"],"APP",{},{"make"},32)
+    assert exact["status"]=="unresolved"
+    assert exact["reason"]=="malformed_target_file_identity"
+    if suffix=="ts":
+        alias=next(r["workspace_source_candidate"] for r in atlas["APP"]["files"]["Alias.ts"]["import_records"]
+                   if r.get("name")=="make")
+        assert alias["version"]=="v1-declared-workspace-alias-source"
+        second=json.loads(mcp_server.inspect_file(file_path="APP::Alias.ts",target_root=str(target),
+            evidence_focus="safeparse_early_return",format="json"))
+        assert second["safeparse_early_return_evidence"]["records"][0]["factory_source_candidate"]["status"]=="source_candidate"
+
+
+@pytest.mark.parametrize("partitioned",[False,True])
+@pytest.mark.parametrize("damage",["version","extra","target_hash","target_ast","target_path","input_identity",
+                                  "mixed_context","legacy_context","scope","corrupt","late_primary","live","held_caller","held_target"])
+def test_workspace_package_native_primary_refusals(workspace_package_native,tmp_path,monkeypatch,partitioned,damage):
+    target,original_raw,original=workspace_package_native
+    raw,atlas=_workspace_package_store(tmp_path,original,partitioned,damage,original_raw=original_raw)
+    monkeypatch.setattr(mcp_server,"_atlas",lambda *a,**k:pytest.fail("No whole Atlas fallback"))
+    caller=atlas["APP"]["files"]["Caller.ts"]
+    # The private resolver consumes the existing adapter's binding-shaped
+    # input, not the early-return span row itself. Derive it from native facts.
+    declared=caller["direct_import_binding_evidence"]["records"][0]
+    record={"import_binding":{"source":declared["source"],"imported_name":declared["importedName"],
+        "local_name":declared["localName"],"kind":declared["kind"],"type_only":declared["typeOnly"]}}
+    if damage in {"late_primary","held_caller","held_target"}:
+        original_binding=mcp_server._state_flow_endpoint_binding
+        def changed(*args,**kwargs):
+            result=original_binding(*args,**kwargs)
+            if damage=="held_caller":
+                caller["loc"]+=1
+            elif damage=="held_target":
+                # Mutating the qualified output target must not survive its original anchor.
+                args[1]["symbol"]="unbound"
+            else:
+                atlas["APP"]["files"]["Caller.ts"]["loc"]+=1
+                store=ArtifactStore(raw_dir=raw);store._save_payload_to_state_table("atlas",atlas)
+            return result
+        monkeypatch.setattr(mcp_server,"_state_flow_endpoint_binding",changed)
+    path=Path(native_filesystem_path(target/"packages/lib/factory.ts"))
+    before=path.read_bytes()
+    try:
+        if damage=="live":path.write_bytes(before+b"\n// changed")
+        result=mcp_server._imported_parser_source_candidate(raw,caller,record,"APP",str(target),factory_export=True)
+    finally:
+        if damage=="live":path.write_bytes(before)
+    assert result["status"]=="unresolved",result
+    assert "target" not in result and "source_followup" not in result
+
+
+def test_workspace_package_native_manifest_refresh(workspace_package_native):
+    target,raw,original=workspace_package_native
+    logical_manifest=target/"packages/lib/package.json"
+    manifest=Path(native_filesystem_path(logical_manifest))
+    previous=manifest.read_bytes()
+    try:
+        manifest.write_text(json.dumps({"name":"@unit/lib","exports":{"./factory":None}}),encoding="utf-8")
+        from tools.engines.generate_atlas import finalize_workspace_package_sources
+        from tools.core.atlas_typescript_inputs import capture_auxiliary_inputs
+        current=deepcopy(original)
+        # Owned acquisition takes canonical logical coordinates; the extended
+        # Windows spelling above belongs only to physical file access.
+        current["LIB"]["typescript_auxiliary_inputs"]=capture_auxiliary_inputs(target/"packages/lib",[
+            (str(logical_manifest),"package.json","package.json")])
+        projects={key:Path(data["project"]["root"]) for key,data in current.items()}
+        finalize_workspace_package_sources(target,current,projects)
+        assert current["APP"]["files"]["Caller.ts"]["hash"]==original["APP"]["files"]["Caller.ts"]["hash"]
+        before=original["APP"]["project"]["workspace_package_sources"]["input_identity"]
+        context=current["APP"]["project"]["workspace_package_sources"]
+        assert context["status"]=="captured",context
+        assert context["input_identity"]!=before
+        row=next(r for r in current["APP"]["files"]["Caller.ts"]["import_records"] if r.get("name")=="make")
+        assert "workspace_source_candidate" not in row
+    finally:
+        manifest.write_bytes(previous)
+
+
+@pytest.fixture(scope="module")
+def workspace_parameter_native(tmp_path_factory):
+    """One finite native five-source capture, reusable only with identical recipe bytes."""
+    from tools.core.external_generation_locator import external_target_output_slug
+    from tools.core.atlas_io import load_atlas_data_with_identity
+    from tools.core.config import save_json_atomic
+    from tools.core.unmanaged_atomic_io import native_filesystem_path
+    caller="import {make as build} from '@unit/lib/factory'; export function Caller() { return build(() => 1); }"
+    contents={"package.json":json.dumps({"name":"workspace","private":True,"workspaces":["apps/*","packages/*"]}),
+        "apps/app/package.json":json.dumps({"name":"@unit/app","dependencies":{"@unit/lib":"workspace:*"}}),
+        "packages/lib/package.json":json.dumps({"name":"@unit/lib"}),
+        "apps/app/tsconfig.json":json.dumps({"compilerOptions":{"baseUrl":".","paths":{"@declared/*":["../../packages/lib/*"]}}}),
+        "packages/lib/factory.ts":"export const make = (fn) => () => fn(); throw Error('MUST_NOT_EXECUTE');",
+        "apps/app/Caller.ts":caller,"apps/app/Caller.tsx":caller,
+        "apps/app/Boundary.js":caller,"apps/app/Alias.ts":caller.replace("@unit/lib/factory","@declared/factory")}
+    ledger_name=os.environ.get("SAGE_WORKSPACE_PACKAGE_TEST_LEDGER")
+    ledger=Path(ledger_name) if ledger_name else None
+    prior=json.loads(ledger.read_text(encoding="utf-8-sig")) if ledger and ledger.exists() else {"runs":[]}
+    retained=prior.get("workspace_parameter_fixture")
+    target=Path(retained["target"]) if retained else tmp_path_factory.mktemp("workspace-parameter")
+    raw=Path(retained["raw"]) if retained and "raw" in retained else ROOT/"output/external_targets"/external_target_output_slug(str(target))/".raw"
+    if retained:
+        observed=load_atlas_data_with_identity(raw)
+        assert observed.primary_verified and observed.identity==retained["primary_identity"]
+        assert retained["recipe"]==hashlib.sha256(json.dumps(contents,sort_keys=True).encode()).hexdigest()
+        captured={}
+        for data in observed.data.values():
+            for row in data["files"].values():
+                identity=row["source_raw_identity"];assert identity["status"]=="observed"
+                captured[row["workspace_rel"]]=(identity["sha256"],identity["raw_bytes"])
+            project_rel=Path(data["project"]["root"]).relative_to(target)
+            for rel,row in data["typescript_auxiliary_inputs"]["files"].items():
+                assert row["status"]=="ok"
+                captured[(project_rel/rel).as_posix()]=(row["raw_sha256"],row["size_bytes"])
+            from tools.core.workspace_package_source_contract import package_manifest, SHARED_INPUT_VERSION
+            context=data["project"]["workspace_package_sources"]
+            for row in context["packages"]:
+                manifest=package_manifest(row,shared=context["version"]==SHARED_INPUT_VERSION)
+                captured[manifest["path"]]=(manifest["raw_sha256"],manifest["size_bytes"])
+        material={rel:text.replace("\n",os.linesep).encode() for rel,text in contents.items()}
+        assert set(material)==set(captured)
+        assert all((hashlib.sha256(value).hexdigest(),len(value))==captured[rel] for rel,value in material.items())
+    else:
+        material={rel:text.replace("\n",os.linesep).encode() for rel,text in contents.items()}
+    for rel,value in material.items():
+        path=Path(native_filesystem_path(target/rel))
+        if path.exists():assert path.read_bytes()==value
+        else:path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(value)
+    if not retained:
+        if prior.get("selected_fixture"):
+            assert not prior["runs"],"One approved synthetic fixture only"
+            raw,observed=_selected_scope_native_launch(target)
+        else:
+            _workspace_package_native_generate(target)
+            observed=load_atlas_data_with_identity(raw)
+        assert observed.primary_verified
+        if ledger:
+            prior=json.loads(ledger.read_text(encoding="utf-8-sig"))
+            prior["workspace_parameter_fixture"]={"target":str(target),"raw":str(raw),"primary_identity":observed.identity,
+                "recipe":hashlib.sha256(json.dumps(contents,sort_keys=True).encode()).hexdigest()}
+            save_json_atomic(ledger,prior)
+    return target,raw,observed.data
+
+
+def _workspace_parameter_store(tmp_path,original,partitioned,original_raw,*,suffix="ts",damage="none"):
+    scoped=deepcopy(original)
+    cat=scoped["LIB"]["project"]["workspace_package_importers"]
+    name="Boundary.js" if suffix=="js" else "Caller."+suffix
+    rows=[r for r in cat["records"] if r["caller_ref"]=="APP::"+name]
+    assert len(rows)==1
+    # Scope the fixture rows without upgrading the producer's unknown global count.
+    count=cat["record_count"]
+    cat.update(records=rows,status="partial",record_count=count,
+        omitted=None if count is None else count-len(rows),withheld_reasons={"synthetic_selector_scope":1})
+    if damage=="catalogue_missing":scoped["LIB"]["project"].pop("workspace_package_importers")
+    elif damage=="catalogue_version":cat["version"]="future"
+    elif damage=="catalogue_identity":cat["workspace_input_identity"]="0"*64
+    elif damage=="catalogue_ordinal":rows[0]["caller_import_record_index"]=False
+    elif damage=="catalogue_route":rows[0]["route_fingerprint"]="0"*64
+    elif damage=="catalogue_duplicate":cat["records"]*=2
+    elif damage=="caller_auxiliary":scoped["APP"]["typescript_auxiliary_inputs"]["input_identity"]="0"*64
+    elif damage=="target_auxiliary":scoped["LIB"]["typescript_auxiliary_inputs"]["input_identity"]="0"*64
+    elif damage=="first_formal":
+        from tools.core.returned_callable_source_contract import FIRST_FORMAL_KEY
+        next(s for s in scoped["LIB"]["files"]["factory.ts"]["symbols"] if s.get("name")=="make").pop(FIRST_FORMAL_KEY)
+    elif damage=="argument":
+        from tools.core.source_import_call_contract import ARGUMENT_KEY
+        next(s for s in scoped["APP"]["files"]["Caller.ts"]["symbols"] if s.get("name")=="Caller").pop(ARGUMENT_KEY)
+    underlying=damage if damage in {"mixed_context","target_hash","target_ast","legacy_context"} else "none"
+    return _workspace_package_store(tmp_path,scoped,partitioned,underlying,original_raw=original_raw)
+
+
+def _workspace_parameter_query(raw,target,monkeypatch,**kwargs):
+    monkeypatch.setattr(mcp_server,"_raw_dir_for_target",lambda *a,**k:raw)
+    trace={}
+    ledger_name=os.environ.get("SAGE_WORKSPACE_PACKAGE_TEST_LEDGER")
+    if ledger_name:
+        from tools.core import source_reverse_import_relations as reverse,source_returned_callable_relations as returned
+        original_core=reverse.project_workspace_import_relations
+        original_bundle=returned.project_parameter_use_bundle
+        original_pair=mcp_server._state_flow_workspace_pair
+        def observed_core(*a,**k):
+            value=original_core(*a,**k)
+            trace["core"]={"view":value["view"],"visited_records":value["visited_records"],
+                "current":callable(value.get("current")) and value["current"]()}
+            return value
+        def observed_bundle(*a,**k):
+            value=original_bundle(*a,**k)
+            trace["bundle"]={key:value[key] for key in ("paths","workspace_supply","workspace_older_paths","withheld_reason")}
+            return value
+        def observed_pair(*a,**k):
+            value=original_pair(*a,**k);trace["pair_qualified"]=value is not None
+            return value
+        monkeypatch.setattr(reverse,"project_workspace_import_relations",observed_core)
+        monkeypatch.setattr(returned,"project_parameter_use_bundle",observed_bundle)
+        monkeypatch.setattr(mcp_server,"_state_flow_workspace_pair",observed_pair)
+    response=json.loads(mcp_server.get_state_flow(project="LIB",file="factory.ts",symbol="make",
+        target_root=str(target),format="machine",source_depth=2,max_items=1,**kwargs))
+    if ledger_name:
+        from tools.core.config import save_json_atomic
+        ledger=Path(ledger_name);evidence=json.loads(ledger.read_text(encoding="utf-8-sig"))
+        observations=evidence.setdefault("query_observations",[])
+        observations.append({"response":response,"stages":trace})
+        save_json_atomic(ledger,evidence)
+    return response
+
+
+@pytest.mark.parametrize("partitioned",[False,True])
+@pytest.mark.parametrize("suffix",["ts","tsx"])
+def test_workspace_parameter_native_public_chain(workspace_parameter_native,tmp_path,monkeypatch,partitioned,suffix):
+    target,original_raw,original=workspace_parameter_native
+    raw,atlas=_workspace_parameter_store(tmp_path,original,partitioned,original_raw,suffix=suffix)
+    response=_workspace_parameter_query(raw,target,monkeypatch)
+    view=response.get("source_workspace_import_relations",{})
+    assert view.get("records"),response
+    assert view["current_resolution"]=="not_rechecked" and view["runtime_value_transfer"]=="not_established"
+    child=view["argument_parameter_companion"]["records"][0]
+    parent=view["records"][0]
+    returned=response["source_returned_callable_relations"]
+    paths=returned["parameter_use_paths"]["records"]
+    path=next(r for r in paths if r["supplied"]["view"]=="source_workspace_import_relations.argument_parameter_companion")
+    supply=view["argument_parameter_companion"]["records"][path["supplied"]["record_index"]]
+    use=next(r for r in returned["records"] if r["record_index"]==path["use"]["record_index"])
+    assert supply["parent_call"]["record_index"]==parent["record_index"]
+    a={r["id"]:r for r in supply["nodes"]};b={r["id"]:r for r in use["nodes"]}
+    # Role labels remain independent; qualified declaration identity is shared.
+    assert a["parameter_declaration"]["kind"]=="formal_parameter"
+    assert b["parameter_declaration"]["kind"]=="parameter_declaration"
+    assert all(a["parameter_declaration"][key]==b["parameter_declaration"][key] for key in ("span","basis"))
+    assert a["argument"]["basis"]["target_ref"]=="APP::Caller."+suffix
+    assert a["parameter_declaration"]["basis"]["target_ref"]=="LIB::factory.ts"
+    assert any(r["kind"]=="declared_workspace_import_export_source_association" for r in parent["relations"])
+    assert "LIB::factory.ts" not in atlas["APP"]["dependencies"]["Caller."+suffix]
+
+
+@pytest.mark.parametrize("partitioned",[False,True])
+def test_workspace_parameter_native_js_boundary(workspace_parameter_native,tmp_path,monkeypatch,partitioned):
+    target,original_raw,original=workspace_parameter_native
+    raw,atlas=_workspace_parameter_store(tmp_path,original,partitioned,original_raw,suffix="js")
+    response=_workspace_parameter_query(raw,target,monkeypatch)
+    # This lane already has native JS syntax witnesses; do not borrow the
+    # unrelated TS-only safeParse lane's refusal as a language-wide claim.
+    info=atlas["APP"]["files"]["Boundary.js"]
+    assert info["parser_evidence"]["status"]=="observed"
+    view=response.get("source_workspace_import_relations",{})
+    assert view.get("records"),response
+    assert view["runtime_execution"]=="not_performed"
+    assert view["runtime_value_transfer"]=="not_established"
+    assert info["import_records"][0]["workspace_source_candidate"]["target_ref"]=="LIB::factory.ts"
+
+
+@pytest.mark.parametrize("partitioned",[False,True])
+@pytest.mark.parametrize("damage",["catalogue_missing","catalogue_version","catalogue_identity","catalogue_ordinal",
+    "catalogue_route","catalogue_duplicate","caller_auxiliary","target_auxiliary","first_formal","argument",
+    "mixed_context","target_hash","target_ast","legacy_context","live_caller","late_primary"])
+def test_workspace_parameter_native_refusals(workspace_parameter_native,tmp_path,monkeypatch,partitioned,damage):
+    target,original_raw,original=workspace_parameter_native
+    raw,atlas=_workspace_parameter_store(tmp_path,original,partitioned,original_raw,damage=damage)
+    changed=Path(native_filesystem_path(target/"apps/app/Caller.ts"));before=changed.read_bytes()
+    if damage=="late_primary":
+        original_pair=mcp_server._workspace_package_source_frames
+        def wrong(*a,**k):
+            from dataclasses import replace
+            frames=original_pair(*a,**k)
+            return tuple(replace(f,identity="sqlite:foreign") for f in frames) if frames else None
+        monkeypatch.setattr(mcp_server,"_workspace_package_source_frames",wrong)
+    try:
+        if damage=="live_caller":changed.write_bytes(before+b"\n// changed")
+        response=_workspace_parameter_query(raw,target,monkeypatch)
+    finally:
+        if damage=="live_caller":changed.write_bytes(before)
+    assert not response.get("source_workspace_import_relations",{}).get("argument_parameter_companion",{}).get("records"),response
+    paths=response.get("source_returned_callable_relations",{}).get("parameter_use_paths",{}).get("records",[])
+    assert all(r["supplied"]["view"]!="source_workspace_import_relations.argument_parameter_companion" for r in paths)
+
+
+def test_workspace_parameter_native_manifest_and_prior_depth(workspace_parameter_native,tmp_path,monkeypatch):
+    target,original_raw,original=workspace_parameter_native
+    raw,atlas=_workspace_parameter_store(tmp_path,original,False,original_raw)
+    monkeypatch.setattr(mcp_server,"_raw_dir_for_target",lambda *a,**k:raw)
+    response=json.loads(mcp_server.get_state_flow(project="LIB",file="factory.ts",symbol="make",
+        target_root=str(target),format="json",source_depth=1,max_items=1))
+    assert "source_workspace_import_relations" not in response
+    manifest=Path(native_filesystem_path(target/"packages/lib/package.json"));before=manifest.read_bytes()
+    try:
+        manifest.write_text(json.dumps({"name":"@unit/lib","exports":{"./factory":None}}),encoding="utf-8")
+        # No query-side manifest resolver: retained source association remains explicitly recorded.
+        current=_workspace_parameter_query(raw,target,monkeypatch)
+        assert current.get("source_workspace_import_relations",{}).get("current_resolution")=="not_rechecked",current
+    finally:manifest.write_bytes(before)
+
+
+def test_workspace_parameter_native_whole_wire_budget(workspace_parameter_native,tmp_path,monkeypatch):
+    target,original_raw,original=workspace_parameter_native
+    raw,atlas=_workspace_parameter_store(tmp_path,original,False,original_raw)
+    monkeypatch.setattr(mcp_server,"DEFAULT_AGENT_PACKET_BUDGET_TOKENS",512)
+    response=_workspace_parameter_query(raw,target,monkeypatch)
+    assert not response.get("source_workspace_import_relations",{}).get("records"),response
+    paths=response.get("source_returned_callable_relations",{}).get("parameter_use_paths",{}).get("records",[])
+    assert all(r["supplied"]["view"]!="source_workspace_import_relations.argument_parameter_companion" for r in paths)
+
+
+def _selected_scope_native_evidence(target):
+    name=os.environ.get("SAGE_SCOPE_ADMISSION_EVIDENCE")
+    return Path(native_filesystem_path(Path(name).resolve())) if name else target.parent/"selected_scope_native.json"
+
+
+def _selected_scope_native_launch(target, *, surgical=False):
+    """Two finite synthetic invocations; persist observations before assertions."""
+    import subprocess,sys,time,re
+    from tools.core.config import save_json_atomic
+    from tools.core.external_generation_locator import external_target_output_slug,resolve_current_external_target_generation
+    from tools.core.atlas_io import load_atlas_data_with_identity
+    evidence=_selected_scope_native_evidence(target)
+    prior=json.loads(evidence.read_text(encoding="utf-8-sig")) if evidence.exists() else {"runs":[]}
+    assert len(prior["runs"])<2,"Synthetic generation budget exhausted"
+    assert not any(r.get("exit_code")!=0 for r in prior["runs"]),"Prior producer failure retained; no automatic retry"
+    env=dict(os.environ)
+    for k in ("CODEMAPS_TARGET_PREFLIGHT_RECEIPT","CODEMAPS_TARGET_PREFLIGHT_RECEIPT_SHA256",
+              "CODEMAPS_TARGET_PREFLIGHT_REUSE_MODE","CODEMAPS_TARGET_ROOT","CODEMAPS_TARGET_PROJECTS","CODEMAPS_EXTERNAL_RUN_ID"):
+        env.pop(k,None)
+    if surgical:
+        env["CODEMAPS_TARGET_ROOT"]=str(target)
+        command=[sys.executable,"-B","-c",
+                 "from tools.engines.generate_atlas import generate_atlas; generate_atlas(surgical_files=['APP::Caller.ts'])"]
+    else:
+        command=[sys.executable,"-B","sage.py","run","--target-root",str(target),
+                 "--projects","APP,LIB","--step","Atlas","--skip-audit"]
+    started=time.monotonic();failure=None
+    try:
+        run=subprocess.run(command,cwd=ROOT,env=env,capture_output=True,timeout=180)
+        log=(run.stdout+run.stderr).decode("utf8",errors="replace");code=run.returncode
+    except subprocess.TimeoutExpired as exc:
+        log=((exc.stdout or b"")+(exc.stderr or b"")).decode("utf8",errors="replace")
+        code=None;failure="native_timeout"
+    match=re.search(r"Atlas Node AST lifecycle [|] process_starts=([0-9]+)",log)
+    count=int(match[1]) if match else None
+    log_path=evidence.with_name(evidence.stem+f"_producer_{len(prior['runs'])+1}.log")
+    log_path.write_text(log,encoding="utf8")
+    observation={"kind":"native_surgical_api" if surgical else "native_cli_projects",
+                 "target":str(target),"exit_code":code,"parser_starts":count,
+                 "seconds":round(time.monotonic()-started,3),"log":str(log_path),"failure":failure}
+    prior["runs"].append(observation);save_json_atomic(evidence,prior)
+    assert code==0,(observation,log[-6000:])
+    assert count is not None,("Missing native lifecycle observation",observation)
+    assert sum(r["parser_starts"] for r in prior["runs"])<=8
+    target_dir=ROOT/"output/external_targets"/external_target_output_slug(str(target))
+    if surgical:raw=target_dir/".raw"
+    else:
+        generation,pointer,status=resolve_current_external_target_generation(target_dir,expected_target_root=target)
+        assert status=="validated_current",(pointer,status)
+        raw=generation/".raw"
+    observed=load_atlas_data_with_identity(raw)
+    assert observed.primary_verified
+    return raw,observed
+
+
+@pytest.fixture(scope="module")
+def selected_scope_native(tmp_path_factory):
+    from tools.core.config import save_json_atomic
+    from tools.core.atlas_io import load_atlas_data_with_identity
+    from tools.engines.generate_atlas import atlas_staging_producer_contract
+    contents={
+        "package.json":json.dumps({"name":"workspace","private":True,"workspaces":["apps/*","packages/*"]}),
+        "apps/app/package.json":json.dumps({"name":"@unit/app","dependencies":{"@unit/lib":"workspace:*","react":"*"}}),
+        "packages/lib/package.json":json.dumps({"name":"@unit/lib"}),
+        "apps/app/Caller.ts":"import {make as build} from '@unit/lib/factory'; export function Caller() { return build(() => 1); }",
+        "packages/lib/factory.ts":"export const make = (fn) => () => fn(); throw Error('MUST_NOT_EXECUTE');"}
+    material={k:v.encode("utf8") for k,v in contents.items()}
+    evidence_name=os.environ.get("SAGE_SCOPE_ADMISSION_EVIDENCE")
+    evidence=Path(native_filesystem_path(Path(evidence_name).resolve())) if evidence_name else None
+    prior=json.loads(evidence.read_text(encoding="utf-8-sig")) if evidence and evidence.exists() else {"runs":[]}
+    retained=prior.get("positive")
+    target=Path(retained["target"]) if retained else tmp_path_factory.mktemp("selected-workspace")
+    recipe=hashlib.sha256(json.dumps(contents,sort_keys=True).encode()).hexdigest()
+    if retained:
+        assert retained["recipe"]==recipe
+        assert retained["producer_recipe"]==atlas_staging_producer_contract()
+        raw=Path(retained["raw"]);observed=load_atlas_data_with_identity(raw)
+        assert observed.primary_verified and observed.identity==retained["identity"]
+        assert retained["input_pins"]=={k:hashlib.sha256(v).hexdigest() for k,v in material.items()}
+    for rel,value in material.items():
+        path=Path(native_filesystem_path(target/rel))
+        if path.exists():assert path.read_bytes()==value
+        else:path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(value)
+    if not retained:
+        raw,observed=_selected_scope_native_launch(target)
+        evidence=_selected_scope_native_evidence(target);prior=json.loads(evidence.read_text(encoding="utf-8-sig"))
+        prior["native_primary_observation"]={"target":str(target),"raw":str(raw),"identity":observed.identity,
+            "recipe":recipe,"producer_recipe":atlas_staging_producer_contract()}
+        save_json_atomic(evidence,prior)
+        captured={}
+        for project in observed.data.values():
+            root=Path(project["project"]["root"]).relative_to(target)
+            for name,row in project["files"].items():
+                identity=row["source_raw_identity"];assert identity["status"]=="observed"
+                captured[(root/name).as_posix()]=identity["sha256"]
+            for name,row in project["typescript_auxiliary_inputs"]["files"].items():
+                assert row["status"]=="ok"
+                captured[(root/name).as_posix()]=row["raw_sha256"]
+            context=project["project"].get("workspace_package_sources",{})
+            if context.get("status")=="captured":
+                for row in context["packages"]:
+                    from tools.core.workspace_package_source_contract import package_manifest, SHARED_INPUT_VERSION
+                    manifest=package_manifest(row,shared=context["version"]==SHARED_INPUT_VERSION)
+                    captured[manifest["path"]]=manifest["raw_sha256"]
+        assert all(captured.get(k)==hashlib.sha256(v).hexdigest() for k,v in material.items()),captured
+        prior["positive"]={"target":str(target),"raw":str(raw),"identity":observed.identity,
+                           "recipe":recipe,"producer_recipe":atlas_staging_producer_contract(),
+                           "input_pins":{k:hashlib.sha256(v).hexdigest() for k,v in material.items()}}
+        save_json_atomic(evidence,prior)
+    return target,raw,observed.data,contents
+
+
+@pytest.mark.parametrize("case",["source","catalogue","primary","forward","reverse","path","surgical","scope_status"])
+def test_selected_workspace_native_entry(selected_scope_native,tmp_path_factory,monkeypatch,case):
+    target,raw,atlas,contents=selected_scope_native
+    context=atlas["LIB"]["project"]["workspace_package_sources"]
+    assert context["status"]=="captured",context
+    if case=="source":
+        from tools.core.workspace_package_source_contract import SHARED_INPUT_VERSION
+        assert context["version"]==SHARED_INPUT_VERSION
+        assert set(context["scope_admission"]["captures"])=={"APP","LIB"}
+    elif case=="catalogue":
+        cat=atlas["LIB"]["project"]["workspace_package_importers"]
+        assert cat["status"]=="partial" and cat["record_count"] is None and cat["omitted"] is None
+        assert cat["records"] and cat["withheld_reasons"]["selected_project_scope"]==1
+    elif case=="primary":
+        from tools.core.atlas_io import load_atlas_file_context_with_identity
+        from tools.core.package_contracts import workspace_package_policy,workspace_scope_admission_policy,workspace_metadata_policy
+        from tools.core.workspace_package_source_contract import context_valid
+        frame=load_atlas_file_context_with_identity(raw,"LIB","factory.ts",sqlite_only=True)
+        assert frame.primary_verified and context_valid(frame.project_metadata("LIB")["workspace_package_sources"],
+            workspace_package_policy(),project="LIB",admission_policy=workspace_scope_admission_policy(),metadata_policy=workspace_metadata_policy(input_version=frame.project_metadata("LIB")["workspace_package_sources"]["version"]))
+    elif case=="forward":
+        candidate=next(r["workspace_source_candidate"] for r in atlas["APP"]["files"]["Caller.ts"]["import_records"] if r.get("name")=="make")
+        assert candidate["target_ref"]=="LIB::factory.ts"
+        assert "LIB::factory.ts" not in atlas["APP"]["dependencies"]["Caller.ts"]
+    elif case in {"reverse","path"}:
+        response=_workspace_parameter_query(raw,target,monkeypatch)
+        evidence=_selected_scope_native_evidence(target)
+        payload=json.loads(evidence.read_text(encoding="utf-8-sig"));payload["response_"+case]=response
+        from tools.core.config import save_json_atomic
+        save_json_atomic(evidence,payload)
+        assert response.get("source_workspace_import_relations",{}).get("records"),response
+        if case=="path":
+            paths=response["source_returned_callable_relations"]["parameter_use_paths"]["records"]
+            assert any(r["supplied"]["view"]=="source_workspace_import_relations.argument_parameter_companion" for r in paths),response
+    elif case=="surgical":
+        # Use the actual producer output at the surgical admission boundary.
+        # This is not a second full surgical pipeline or another Atlas generation.
+        from tools.engines.generate_atlas import finalize_workspace_package_sources
+        before=deepcopy(atlas);partial=deepcopy(atlas)
+        roots={k:Path(v["project"]["root"]) for k,v in partial.items()}
+        finalize_workspace_package_sources(target,partial,roots,bounded=True,scope_inputs=None)
+        assert all(p["project"]["workspace_package_sources"]["status"]=="unavailable" for p in partial.values())
+        assert all(not r.get("workspace_source_candidate") for p in partial.values()
+                   for info in p["files"].values() for r in info["import_records"])
+        assert atlas==before
+    else:
+        proof=context["scope_admission"]
+        assert proof["claim"]=="positive_source_associations_only"
+        assert proof["authority"]["provenance_kind"]=="external_target_preflight_receipt"
+        assert set(proof["authority"]["effective_projects"])=={"APP","LIB"}
+
+
+@pytest.mark.parametrize("partitioned",[False,True])
+@pytest.mark.parametrize("damage",["none","mixed_context","target_hash","target_ast","legacy_context","input_identity","scope","corrupt"])
+def test_selected_workspace_native_pair_refusals(selected_scope_native,tmp_path,monkeypatch,partitioned,damage):
+    from tools.core.config import save_json_atomic
+    target,original_raw,atlas,_=selected_scope_native
+    raw,_=_workspace_package_store(tmp_path,atlas,partitioned,damage,original_raw=original_raw)
+    response=_workspace_parameter_query(raw,target,monkeypatch)
+    evidence=_selected_scope_native_evidence(target);payload=json.loads(evidence.read_text(encoding="utf-8-sig"))
+    payload.setdefault("pair_controls",[]).append({"partitioned":partitioned,"damage":damage,"response":response})
+    save_json_atomic(evidence,payload)
+    records=response.get("source_workspace_import_relations",{}).get("records",[])
+    assert bool(records)==(damage=="none"),response
+    if damage=="none":
+        paths=response["source_returned_callable_relations"]["parameter_use_paths"]["records"]
+        assert any(p["supplied"]["view"]=="source_workspace_import_relations.argument_parameter_companion" for p in paths),response
+
+
+@pytest.fixture(scope="module")
+def metadata_native(tmp_path_factory):
+    """One mixed finite fixture; retain native identity before view assertions."""
+    from tools.core.config import save_json_atomic
+    from tools.core.atlas_io import load_atlas_data_with_identity
+    from tools.engines.generate_atlas import atlas_staging_producer_contract
+    contents={
+        "package.json":json.dumps({"name":"workspace","private":True,"workspaces":["apps/*","packages/*","packages/group/*"]}),
+        "apps/app/package.json":json.dumps({"name":"@unit/app","dependencies":{"@unit/lib":"workspace:*",
+            **{f"ordinary_dependency_{i:03d}":"1.0.0" for i in range(220)}}}),
+        "packages/lib/package.json":json.dumps({"name":"@unit/lib"}),
+        "packages/group/helper/package.json":json.dumps({"name":"@unit/helper"}),
+        "packages/notes/README.md":"Synthetic non-package directory, not executable input.",
+        "apps/app/Caller.ts":"import {make as build} from '@unit/lib/factory'; export function Caller() { return build(() => 1); }",
+        "packages/lib/factory.ts":"export const make = (fn) => () => fn(); throw Error('MUST_NOT_EXECUTE');"}
+    name=os.environ.get("SAGE_SCOPE_ADMISSION_EVIDENCE")
+    home=tmp_path_factory.mktemp("metadata-v4-home")
+    evidence=Path(native_filesystem_path(Path(name).resolve())) if name else home/"selected_scope_native.json"
+    prior=json.loads(evidence.read_text(encoding="utf-8-sig")) if evidence.exists() else {"runs":[]}
+    retained=prior.get("metadata_native")
+    material={k:v.encode("utf8") for k,v in contents.items()}
+    if retained:
+        assert retained["producer_recipe"]==atlas_staging_producer_contract()
+        assert retained["inputs"]=={k:hashlib.sha256(v).hexdigest() for k,v in material.items()}
+        target,raw=Path(retained["target"]),Path(retained["raw"])
+        observed=load_atlas_data_with_identity(raw)
+        assert observed.primary_verified and observed.identity==retained["identity"]
+    else:
+        assert not prior["runs"],"Do not replay a failed native generation to repair an observer"
+        target=home/"workspace";target.mkdir()
+    for rel,value in material.items():
+        path=Path(native_filesystem_path(target/rel))
+        if path.exists():assert path.read_bytes()==value
+        else:path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(value)
+    if not retained:
+        raw,observed=_selected_scope_native_launch(target)
+        prior=json.loads(evidence.read_text(encoding="utf-8-sig"))
+        prior["metadata_native"]={"target":str(target),"raw":str(raw),"identity":observed.identity,
+            "producer_recipe":atlas_staging_producer_contract(),
+            "inputs":{rel:hashlib.sha256(value).hexdigest() for rel,value in material.items()}}
+        save_json_atomic(evidence,prior)
+    return target,raw,observed.data,evidence
+
+
+@pytest.mark.parametrize("case",["context","container","compact","schema","forward","reverse","path","early_order"])
+def test_workspace_metadata_native_v3(metadata_native,monkeypatch,case):
+    from tools.core import package_contracts as pc
+    from tools.core.workspace_package_source_contract import context_valid,source_scope_valid,SHARED_INPUT_VERSION
+    target,raw,atlas,evidence=metadata_native
+    header=atlas["APP"]["project"];context=header["workspace_package_sources"]
+    assert context["status"]=="captured",context
+    if case=="context":
+        assert context_valid(context,pc.workspace_package_policy(),project="APP",
+            admission_policy=pc.workspace_scope_admission_policy(),metadata_policy=pc.workspace_metadata_policy(input_version=context["version"]))
+        assert source_scope_valid(context,header.get("workspace_package_source_scope"))
+    if case=="container":
+        projection=context["metadata_projection"]
+        roots=(projection["absent_roots"] if context["version"]==SHARED_INPUT_VERSION else
+            [p["root"] for p in projection.get("directory_observations",projection.get("container_probes",[]))])
+        assert roots==["packages/group","packages/notes"]
+        assert "packages/group" not in [r["root"] for r in context["packages"]]
+    if case=="compact":
+        row=next(r for r in context["packages"] if r["root"]=="apps/app")
+        assert row["dependencies"]=={"@unit/lib":"workspace:*"}
+        unsupported=(row["unsupported_intents"] if context["version"]==SHARED_INPUT_VERSION else
+            row["dependency_projection"]["unsupported_count"])
+        assert unsupported==220
+        assert context["metrics"]["manifest_reads"]==6
+    if case=="schema":
+        from tools.core.artifact_validator import _validate
+        schema=json.loads((ROOT/"config/schemas/atlas.schema.json").read_text(encoding="utf-8-sig"))
+        errors=[];_validate(context,schema["$defs"]["workspace_package_source_inputs"],schema,["context"],errors)
+        assert not errors,errors
+    if case=="forward":
+        candidate=next(r["workspace_source_candidate"] for r in atlas["APP"]["files"]["Caller.ts"]["import_records"] if r.get("name")=="make")
+        assert candidate["target_ref"]=="LIB::factory.ts"
+    if case in {"reverse","path"}:
+        response=_workspace_parameter_query(raw,target,monkeypatch)
+        from tools.core.config import save_json_atomic
+        saved=json.loads(evidence.read_text(encoding="utf-8-sig"))
+        saved["metadata_response_"+case]=response;save_json_atomic(evidence,saved)
+        assert response.get("source_workspace_import_relations",{}).get("records"),response
+        if case=="path":
+            paths=response["source_returned_callable_relations"]["parameter_use_paths"]["records"]
+            assert any(r["supplied"]["view"]=="source_workspace_import_relations.argument_parameter_companion" for r in paths),response
+    if case=="early_order":
+        saved=json.loads(evidence.read_text(encoding="utf-8-sig"));log=Path(saved["runs"][0]["log"]).read_text()
+        assert log.index("[WORKSPACE_METADATA]")<log.index("[ATLAS_STAGING]")
+        assert log.count("[WORKSPACE_METADATA]")==1
+
+
+@pytest.mark.parametrize("partitioned",[False,True])
+@pytest.mark.parametrize("damage",[
+ "none","target_hash","target_ast","input_identity","mixed_context","scope","corrupt",
+ "header_missing","header_scope","header_recipe","header_selection","header_materialized",
+ "context_policy","context_projection","selected_downgrade","legacy_downgrade"])
+def test_workspace_metadata_native_pair_v3(metadata_native,tmp_path,monkeypatch,partitioned,damage):
+    from tools.core.workspace_package_source_contract import context_identity,source_scope_descriptor,SHARED_INPUT_VERSION
+    from tools.core.config import save_json_atomic
+    target,original_raw,native,evidence=metadata_native
+    atlas=deepcopy(native)
+    header=atlas["LIB"]["project"];context=header["workspace_package_sources"]
+    if damage=="header_missing":header.pop("workspace_package_source_scope")
+    if damage=="header_scope":header["workspace_package_source_scope"]["source_scope"]="unfiltered_legacy"
+    if damage=="header_recipe":header["workspace_package_source_scope"]["producer_recipe"]="0"*64
+    if damage=="header_selection":header["workspace_package_source_scope"]["selection_identity"]="0"*64
+    if damage=="header_materialized":header["workspace_package_source_scope"]["materialized_projects"]=["LIB"]
+    if damage=="context_policy":context["metadata_projection"]["policy_sha256"]="0"*64
+    if damage=="context_projection":
+        package=context["packages"][1]
+        if context["version"]==SHARED_INPUT_VERSION:package["unsupported_intents"]+=1
+        else:package["dependency_projection"]["positive_count"]+=1
+    if damage=="selected_downgrade":
+        context["scope_admission"]=None;context["metadata_projection"]["source_scope"]="unfiltered_legacy"
+        context["input_identity"]=context_identity(context)
+    if damage=="legacy_downgrade":
+        context.pop("metadata_projection");context.pop("scope_admission")
+        context["version"]="v1-declared-workspace-package-inputs"
+        # This is deliberately unbound downgraded metadata, not a valid native v1 claim.
+        for row in context["packages"]:row.pop("dependency_projection",None)
+        context["input_identity"]=context_identity(context)
+    raw,_=_workspace_package_store(tmp_path,atlas,partitioned,damage,original_raw=original_raw)
+    response=_workspace_parameter_query(raw,target,monkeypatch)
+    saved=json.loads(evidence.read_text(encoding="utf-8-sig"))
+    saved.setdefault("metadata_pair_controls",[]).append({"partitioned":partitioned,"damage":damage,"response":response})
+    save_json_atomic(evidence,saved)
+    assert bool(response.get("source_workspace_import_relations",{}).get("records"))==(damage=="none"),response
+
+
+@pytest.mark.parametrize("case",["context","memberships","forward","reverse_path","early_summary","catalogue"])
+def test_workspace_membership_native_v4(metadata_native,monkeypatch,case):
+    from tools.core import package_contracts as pc
+    from tools.core.workspace_package_source_contract import context_valid,source_scope_valid,joint_metadata_size,MEMBERSHIP_INPUT_VERSION,SHARED_INPUT_VERSION
+    from tools.core.config import save_json_atomic
+    target,raw,atlas,evidence=metadata_native
+    header=atlas["APP"]["project"];ctx=header["workspace_package_sources"]
+    assert ctx["status"]=="captured" and ctx["version"] in {MEMBERSHIP_INPUT_VERSION,SHARED_INPUT_VERSION},ctx
+    if case=="context":
+        assert context_valid(ctx,pc.workspace_package_policy(),project="APP",
+            admission_policy=pc.workspace_scope_admission_policy(),
+            metadata_policy=pc.workspace_metadata_policy(input_version=ctx["version"]))
+        assert source_scope_valid(ctx,header["workspace_package_source_scope"])
+    if case=="memberships":
+        if ctx["version"]==SHARED_INPUT_VERSION:
+            # V5 factors absent-manifest roots from the already captured member roster.
+            assert ctx["metadata_projection"]["absent_roots"]==["packages/group","packages/notes"]
+            assert any(r["root"].startswith("packages/group/") for r in ctx["packages"])
+            assert not any(r["root"].startswith("packages/notes/") for r in ctx["packages"])
+        else:
+            probes=ctx["metadata_projection"]["directory_observations"]
+            assert {p["root"]:p["disposition"] for p in probes}=={
+                "packages/group":"declared_container","packages/notes":"non_package_at_observed_root"}
+        assert "packages/notes" not in [r["root"] for r in ctx["packages"]]
+    if case=="forward":
+        candidate=next(r["workspace_source_candidate"] for r in atlas["APP"]["files"]["Caller.ts"]["import_records"] if r.get("name")=="make")
+        assert candidate["target_ref"]=="LIB::factory.ts"
+    if case=="reverse_path":
+        response=_workspace_parameter_query(raw,target,monkeypatch)
+        saved=json.loads(evidence.read_text(encoding="utf-8-sig"));saved["membership_response"]=response;save_json_atomic(evidence,saved)
+        assert response.get("source_workspace_import_relations",{}).get("records"),response
+        paths=response["source_returned_callable_relations"]["parameter_use_paths"]["records"]
+        assert any(p["supplied"]["view"]=="source_workspace_import_relations.argument_parameter_companion" for p in paths),response
+    if case=="early_summary":
+        saved=json.loads(evidence.read_text(encoding="utf-8-sig"));log=Path(saved["runs"][0]["log"]).read_text()
+        assert log.index("[WORKSPACE_METADATA]")<log.index("[ATLAS_STAGING]")
+        assert log.count("[WORKSPACE_METADATA]")==1 and '"first_failure": null' in log
+        assert ctx["metrics"]["manifest_reads"]==6
+    if case=="catalogue":
+        cat=header["workspace_package_importers"]
+        assert cat["status"]=="partial" and cat["record_count"] is None
+        assert joint_metadata_size(ctx,cat)<=pc.workspace_package_policy()["max_catalog_metadata_bytes"]
+
+
+@pytest.mark.parametrize("partitioned",[False,True])
+@pytest.mark.parametrize("damage",["none","target_hash","target_ast","input_identity","missing_header",
+                                   "header_scope","context_policy","caller_boundary","callee_boundary"])
+def test_workspace_membership_native_pair_v4(metadata_native,tmp_path,monkeypatch,partitioned,damage):
+    from tools.core.config import save_json_atomic
+    target,original_raw,native,evidence=metadata_native;atlas=deepcopy(native)
+    if damage=="missing_header":atlas["LIB"]["project"].pop("workspace_package_source_scope")
+    if damage=="header_scope":atlas["LIB"]["project"]["workspace_package_source_scope"]["source_scope"]="unfiltered_legacy"
+    if damage=="context_policy":atlas["LIB"]["project"]["workspace_package_sources"]["metadata_projection"]["policy_sha256"]="0"*64
+    if damage=="caller_boundary":atlas["APP"]["files"]["Caller.ts"]["workspace_rel"]="packages/notes/Caller.ts"
+    if damage=="callee_boundary":atlas["LIB"]["files"]["factory.ts"]["workspace_rel"]="packages/notes/factory.ts"
+    raw,_=_workspace_package_store(tmp_path,atlas,partitioned,damage,original_raw=original_raw)
+    response=_workspace_parameter_query(raw,target,monkeypatch)
+    saved=json.loads(evidence.read_text(encoding="utf-8-sig"))
+    saved.setdefault("membership_pair_controls",[]).append({"partitioned":partitioned,"damage":damage,"response":response})
+    save_json_atomic(evidence,saved)
+    assert bool(response.get("source_workspace_import_relations",{}).get("records"))==(damage=="none"),response
+
+
+@pytest.mark.parametrize("damage",["primary","candidate","import"])
+def test_query_workspace_pair_refuses_changed_witness_before_storage(tmp_path,monkeypatch,damage):
+    from types import SimpleNamespace
+    from tools.tests.workspace_source_fixtures import _query_source_fixture
+    from tools.core.state_flow import plan_workspace_import_sources
+    from tools.core import package_contracts as pc
+    from tools.mcp import server
+    from tools.core.config import workspace_query_source_policy
+    atlas,ctx,guard,focus,meta=_query_source_fixture(tmp_path)
+    identity="sqlite:"+"8"*64
+    plan=plan_workspace_import_sources(atlas,focus,pc.workspace_package_policy(),limit=1,budget=50000,
+        source_caller="APP::z/Caller.ts",alias_guard=guard,primary_identity=identity,
+        namespace_limit=8*1024*1024,admission_policy=pc.workspace_scope_admission_policy(),metadata_policy=meta,
+        query_policy=workspace_query_source_policy())
+    assert len(plan["entries"])==1,plan["view"]
+    entry=plan["entries"][0]
+    if damage=="candidate":entry["candidate"]["target_source_hash"]="f"*64
+    if damage=="import":entry["import_record"]["name"]="other"
+    read=SimpleNamespace(identity="sqlite:"+"9"*64 if damage=="primary" else identity)
+    monkeypatch.setattr(server,"_workspace_package_source_frames",lambda *a,**k:(_ for _ in ()).throw(AssertionError("unexpected storage access")))
+    assert server._state_flow_workspace_pair(tmp_path,entry,read,focus,{}, {},str(tmp_path),{}) is None
+
+
+@pytest.mark.parametrize("case", ["inline","partitioned","wire","alias","latepair","late_current","noargument"])
+def test_exact_caller_native_bundle_outcome(selected_scope_native,tmp_path,monkeypatch,case):
+    from tools.core.source_relation_projection import expand_relation_source_bases
+    from tools.core import config as cfg
+    # Exact caller authority comes from the existing selected native CLI fixture.
+    target,original_raw,original,_=selected_scope_native
+    raw,atlas=_workspace_parameter_store(tmp_path,original,case=="partitioned",original_raw,
+        damage="argument" if case=="noargument" else "none")
+    # Keep only canonical native immutable observation material; no live refresh.
+    context=atlas["APP"]["project"]["workspace_package_sources"]
+    run=context["scope_admission"]["authority"]["provenance_run_id"]
+    receipt=Path(native_filesystem_path(original_raw/"runs"/(run+".json"))).read_bytes()
+    copy=Path(native_filesystem_path(raw/"runs"/(run+".json")));copy.parent.mkdir(parents=True,exist_ok=True)
+    copy.write_bytes(receipt)
+    if case=="wire":monkeypatch.setattr(mcp_server,"DEFAULT_AGENT_PACKET_BUDGET_TOKENS",512)
+    if case=="alias":
+        def unavailable(*a,**k):raise ValueError("fixture_alias_unavailable")
+        monkeypatch.setattr(cfg,"load_recorded_workspace_alias_guard",unavailable)
+    if case=="latepair":monkeypatch.setattr(mcp_server,"_state_flow_workspace_pair",lambda *a,**k:None)
+    if case=="late_current":
+        # The test trace must not add currentness probes to this stateful fault.
+        # Fixture acquisition above is still journaled and remains unchanged.
+        monkeypatch.delenv("SAGE_WORKSPACE_PACKAGE_TEST_LEDGER",raising=False)
+        original_pair=mcp_server._state_flow_workspace_pair
+        visits=[]
+        def qualifying(*a,**k):
+            pair=original_pair(*a,**k)
+            if pair is None:return None
+            def changing():
+                visits.append(1)
+                return len(visits)<4 and pair.current()
+            return pair._replace(current=changing)
+        monkeypatch.setattr(mcp_server,"_state_flow_workspace_pair",qualifying)
+    response=_workspace_parameter_query(raw,target,monkeypatch,source_caller="APP::Caller.ts")
+    outcome=response["source_relation_request_outcomes"]["records"][0]
+    assert outcome["provider"]=="workspace_imported_inline_arrow" and outcome["reason"]
+    view=response.get("source_workspace_import_relations",{})
+    paths=response.get("source_returned_callable_relations",{}).get("parameter_use_paths",{}).get("records",[])
+    retained=case in {"inline","partitioned"}
+    assert (outcome["retention"]=="retained")==retained,response
+    if retained:
+        assert outcome["qualification"]=="qualified" and view["records"],response
+        path=next(r for r in paths if r["supplied"]["view"]=="source_workspace_import_relations.argument_parameter_companion")
+        supplied=view["argument_parameter_companion"]["records"][path["supplied"]["record_index"]]
+        use=response["source_returned_callable_relations"]["records"][path["use"]["record_index"]]
+        a={r["id"]:r for r in expand_relation_source_bases(supplied)["nodes"]}
+        b={r["id"]:r for r in expand_relation_source_bases(use)["nodes"]}
+        assert a["parameter_declaration"]["basis"]==b["parameter_declaration"]["basis"]
+        assert a["parameter_declaration"]["span"]==b["parameter_declaration"]["span"]
+        assert response["visited_records"]<=mcp_server._state_flow_brief_policy()["focus_scan_limit"]
+    else:
+        assert not view.get("records")
+        assert all(r["supplied"]["view"]!="source_workspace_import_relations.argument_parameter_companion" for r in paths)
+        if case=="latepair":assert outcome["qualification"]=="unavailable" and outcome["withheld_reasons"]
+        if case=="late_current":
+            assert len(visits)>=4
+            assert outcome["qualification"]=="qualified" and outcome["retention"]=="withheld"
+            assert outcome["reason"]=="workspace_bundle_not_retained"
+
+
+@pytest.mark.parametrize("case",["inline","partitioned","policy","optional_wire","optional_work"])
+def test_source_impact_paths_native_bundle(metadata_native,tmp_path,monkeypatch,case):
+    from tools.core import source_impact_projection as nav
+    # Explicit caller queries require the existing genuinely selected native capture.
+    target,original_raw,original,_=metadata_native
+    raw,_=_workspace_parameter_store(tmp_path,original,case=="partitioned",original_raw)
+    atlas=original
+    context=atlas["APP"]["project"]["workspace_package_sources"]
+    run=context["scope_admission"]["authority"]["provenance_run_id"]
+    receipt=Path(native_filesystem_path(original_raw/"runs"/(run+".json"))).read_bytes()
+    copy=Path(native_filesystem_path(raw/"runs"/(run+".json")));copy.parent.mkdir(parents=True,exist_ok=True)
+    copy.write_bytes(receipt)
+    if case=="policy":
+        original_policy=mcp_server._state_flow_brief_policy
+        def policy():
+            value=deepcopy(original_policy());value["source_impact"].pop("source_paths");return value
+        monkeypatch.setattr(mcp_server,"_state_flow_brief_policy",policy)
+    if case in {"optional_wire","optional_work"}:
+        project=nav.project_source_impact_paths
+        def large(*a,**k):
+            value=project(*a,**k)
+            if case=="optional_wire":value["reason"]="x"*40000
+            else:value["visited_records"]=k["budget"]
+            return value
+        monkeypatch.setattr(nav,"project_source_impact_paths",large)
+    response=_workspace_parameter_query(raw,target,monkeypatch,source_caller="APP::Caller.ts")
+    outcome=response["source_relation_request_outcomes"]["records"][0]
+    assert outcome["retention"]=="retained",response
+    graph=response["source_impact_neighborhood"];paths=graph.get("source_paths",{})
+    if case in {"inline","partitioned"}:
+        assert paths.get("shown")==1,paths
+        ref=paths["records"][0]
+        actual=response["source_returned_callable_relations"]["parameter_use_paths"]["records"]
+        assert any(p["record_index"]==ref["path_ref"]["record_index"] for p in actual)
+        assert any(node["id"]==ref["anchor"]["impact_node"] for node in graph["nodes"])
+    else:
+        assert not paths.get("records"),paths
+        if paths:assert paths["status"]=="unavailable"
+    assert graph["reached_depth"]==0 and not graph["records"]
+    assert response["visited_records"]<=mcp_server._state_flow_brief_policy()["focus_scan_limit"]

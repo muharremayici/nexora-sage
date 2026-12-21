@@ -12,7 +12,8 @@ from typing import Any
 
 from tools.core.unmanaged_atomic_io import native_filesystem_path, save_unmanaged_json_atomic
 
-RUN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+from tools.core.external_generation_locator import (RUN_ID_RE, external_target_output_slug,
+    _run_dir, _strict_json, resolve_current_external_target_generation)
 INVALID_CURRENT_SENTINEL = ".invalid-current"
 GENERATED_RUN_ID_HEX_CHARS = 16
 TERMINAL_GENERATION_STATES = {
@@ -22,16 +23,6 @@ TERMINAL_GENERATION_STATES = {
     "COMPLETED_UNPROMOTED",
 }
 KNOWN_GENERATION_STATES = TERMINAL_GENERATION_STATES | {"ACTIVE"}
-
-
-def external_target_output_slug(target_root: str) -> str:
-    """Return the stable, backward-compatible output identity for one target."""
-
-    target_path = Path(target_root)
-    stem = target_path.name or "external_target"
-    safe = "".join(ch.lower() if ch.isalnum() else "_" for ch in stem).strip("_") or "external_target"
-    digest = hashlib.sha256(str(target_path).encode("utf-8")).hexdigest()[:10]
-    return f"{safe}_{digest}"
 
 
 def _utc_now() -> str:
@@ -59,53 +50,10 @@ def new_external_target_run_id(prefix: str = "sage-run") -> str:
     return run_id
 
 
-def _run_dir(target_dir: Path, run_id: str) -> Path:
-    if not RUN_ID_RE.fullmatch(str(run_id or "")):
-        raise ValueError("External target generation run_id is invalid")
-    return Path(target_dir) / "generations" / run_id
-
-
 def _save_json_atomic(path: Path, payload: dict[str, Any]) -> None:
     # External generation manifests and pointers sit outside managed .raw
     # storage, so they must not import the runtime config/SQLite proxy layer.
     save_unmanaged_json_atomic(path, payload)
-
-
-def resolve_current_external_target_generation(
-    target_dir: Path,
-) -> tuple[Path | None, dict[str, Any], str]:
-    """Resolve only a validated, manifest-bound current generation."""
-    target_dir = Path(target_dir)
-    pointer_path = target_dir / "current.json"
-    try:
-        pointer = _strict_json(pointer_path)
-    except (OSError, ValueError, json.JSONDecodeError) as exc:
-        return None, {}, f"current_pointer_unavailable:{type(exc).__name__}"
-    if pointer.get("meta", {}).get("kind") != "external_target_current_generation":
-        return None, pointer, "current_pointer_kind_invalid"
-
-    run_id = str(pointer.get("run_id") or "")
-    if not RUN_ID_RE.fullmatch(run_id):
-        return None, pointer, "current_run_id_invalid"
-    expected_relative = f"generations/{run_id}"
-    if str(pointer.get("generation_path") or "").replace("\\", "/") != expected_relative:
-        return None, pointer, "current_generation_path_mismatch"
-    generation = _run_dir(target_dir, run_id)
-    try:
-        generation.resolve().relative_to((target_dir / "generations").resolve())
-        manifest = _strict_json(generation / "generation.json")
-    except (OSError, ValueError, json.JSONDecodeError) as exc:
-        return None, pointer, f"current_generation_unavailable:{type(exc).__name__}"
-    if manifest.get("meta", {}).get("kind") != "external_target_generation":
-        return None, pointer, "current_generation_kind_invalid"
-    if manifest.get("state") != "VALIDATED" or str(manifest.get("run_id") or "") != run_id:
-        return None, pointer, "current_generation_not_validated"
-    expected_manifest_sha = str(pointer.get("generation_manifest_sha256") or "")
-    if not expected_manifest_sha or _sha256(generation / "generation.json") != expected_manifest_sha:
-        return None, pointer, "current_generation_manifest_identity_mismatch"
-    if pointer.get("sqlite") != manifest.get("sqlite"):
-        return None, pointer, "current_sqlite_identity_mismatch"
-    return generation, pointer, "validated_current"
 
 
 def external_target_generation_history(
@@ -313,13 +261,6 @@ def close_external_target_generation_without_promotion(
     return manifest
 
 
-def _strict_json(path: Path) -> dict[str, Any]:
-    payload = json.loads(Path(native_filesystem_path(path)).read_text(encoding="utf-8"))
-    if not isinstance(payload, dict):
-        raise ValueError(f"{path.name} must contain a JSON object")
-    return payload
-
-
 def _sha256(path: Path) -> str:
     digest = hashlib.sha256()
     with Path(native_filesystem_path(path)).open("rb") as handle:
@@ -361,14 +302,25 @@ def finalize_external_target_generation(
     exit_code: int,
     require_audit: bool = True,
     require_preflight: bool = True,
+    typescript_diagnostic=None,
+    execution_scope_request=None,
+    execution_scope_admission=None,
 ) -> dict[str, Any]:
     run_dir = _run_dir(target_dir, run_id)
     manifest_path = run_dir / "generation.json"
-    manifest = _strict_json(manifest_path)
-    if manifest.get("meta", {}).get("kind") != "external_target_generation":
+    if typescript_diagnostic is None:
+        manifest = _strict_json(manifest_path)
+    else:
+        active_bytes = Path(native_filesystem_path(manifest_path)).read_bytes()
+        manifest = json.loads(active_bytes)
+        active_digest = hashlib.sha256(active_bytes).hexdigest()
+    if not isinstance(manifest, dict) or manifest.get("meta", {}).get("kind") != "external_target_generation":
         raise ValueError("External target generation manifest kind is invalid")
     if str(manifest.get("run_id") or "") != run_id or manifest.get("state") != "ACTIVE":
         raise ValueError("External target generation is not the exact active attempt")
+    if typescript_diagnostic is not None:
+        from tools.core.typescript_diagnostic_receipt import diagnostic_for_promotion
+        typescript_diagnostic = diagnostic_for_promotion(typescript_diagnostic, run_id, active_digest)
     manifest["exit_code"] = int(exit_code)
     manifest["finished_at"] = _utc_now()
     if int(exit_code) != 0:
@@ -384,10 +336,25 @@ def finalize_external_target_generation(
         required.append(raw_dir / "audit_report.json")
     shadows: list[dict[str, str]] = []
     try:
+        scope_shadow = None
+        if execution_scope_request is not None or execution_scope_admission is not None:
+            from tools.core.external_execution_scope import promotion_requirements
+            # One held byte image binds the carrier, parsed receipt and recorded shadow.
+            raw_shadow = Path(native_filesystem_path(raw_dir / "pipeline_run_receipt.json")).read_bytes()
+            scope_shadow = (json.loads(raw_shadow), hashlib.sha256(raw_shadow).hexdigest())
+            require_audit, require_preflight = promotion_requirements(
+                execution_scope_request, execution_scope_admission, run_id=run_id,
+                canonical_root=manifest["target_root"], shadow_sha256=scope_shadow[1])
+            required = [raw_dir / "pipeline_run_receipt.json"]
+            if require_preflight:
+                required.insert(0, raw_dir / "external_target_preflight.json")
+            if require_audit:
+                required.append(raw_dir / "audit_report.json")
         for path in required:
             if not Path(native_filesystem_path(path)).is_file():
                 raise ValueError(f"Required external target artifact is missing: {path.name}")
-            payload = _strict_json(path)
+            held_scope = scope_shadow if path.name == "pipeline_run_receipt.json" else None
+            payload = held_scope[0] if held_scope else _strict_json(path)
             if path.name == "external_target_preflight.json":
                 preflight_target = str((payload.get("target") or {}).get("root") or "")
                 preflight_output = str((payload.get("target") or {}).get("output_dir") or "")
@@ -398,7 +365,7 @@ def finalize_external_target_generation(
             elif path.name == "pipeline_run_receipt.json":
                 if payload.get("status") != "PASS" or payload.get("run_id") != run_id:
                     raise ValueError("Pipeline receipt is not a PASS for this exact generation")
-            shadows.append({"path": f".raw/{path.name}", "sha256": _sha256(path)})
+            shadows.append({"path": f".raw/{path.name}", "sha256": held_scope[1] if held_scope else _sha256(path)})
         sqlite_identity = _sqlite_identity(raw_dir / "codemaps.db")
     except (OSError, ValueError, json.JSONDecodeError, sqlite3.Error) as exc:
         manifest["state"] = "VALIDATION_FAILED"
@@ -406,6 +373,10 @@ def finalize_external_target_generation(
         _save_json_atomic(manifest_path, manifest)
         return manifest
 
+    # Only the trusted producer channel can supply this field. An existing manifest field is not evidence.
+    manifest.pop("recorded_typescript_diagnostic", None)
+    if typescript_diagnostic is not None and typescript_diagnostic["atlas_sha256"] == sqlite_identity["atlas_payload_sha256"]:
+        manifest["recorded_typescript_diagnostic"] = typescript_diagnostic
     manifest.update({
         "state": "VALIDATED",
         "validated_at": _utc_now(),
@@ -425,3 +396,27 @@ def finalize_external_target_generation(
     }
     _save_json_atomic(Path(target_dir) / "current.json", pointer)
     return manifest
+
+def pin_atlas_carry_forward_source(target_dir: Path, target_root: Path, destination_run_id: str):
+    """Pin only an existing closed source; input admission belongs to cache_manager."""
+    source, pointer, reason = resolve_current_external_target_generation(target_dir, expected_target_root=target_root)
+    if source is None or pointer.get("run_id") == destination_run_id:
+        return None, {"reason": reason if source is None else "same_generation"}
+    sqlite = pointer.get("sqlite", {})
+    if not sqlite.get("sha256") or not sqlite.get("atlas_payload_sha256"):
+        return None, {"reason": "source_primary_identity_unavailable"}
+    return source, {"source_run_id": pointer["run_id"],
+                    "source_manifest_sha256": pointer["generation_manifest_sha256"],
+                    "source_sqlite_sha256": sqlite["sha256"],
+                    "source_atlas_sha256": sqlite["atlas_payload_sha256"]}
+
+def atlas_carry_source_matches(source: Path, binding: dict) -> bool:
+    """A closed store is an anchor, never an executing-writer snapshot."""
+    try:
+        database = source / ".raw" / "codemaps.db"
+        wal = Path(native_filesystem_path(str(database) + "-wal"))
+        return (not wal.exists() or wal.stat().st_size == 0) and (
+            _sha256(source / "generation.json") == binding["source_manifest_sha256"]
+            and _sha256(database) == binding["source_sqlite_sha256"])
+    except (OSError, KeyError):
+        return False

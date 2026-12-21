@@ -1,0 +1,147 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "version": {
+      "enum": [
+        "v1-private-query-path-refusal"
+      ]
+    },
+    "status": {
+      "enum": [
+        "PRIVATE_QUERY_PATH_REFUSAL_NOT_ADMITTED"
+      ]
+    },
+    "operation": {
+      "enum": [
+        "fileExists",
+        "readFile",
+        "directoryExists",
+        "getDirectories",
+        "realpath"
+      ]
+    },
+    "candidate_type": {
+      "enum": [
+        "string",
+        "undefined",
+        "object",
+        "boolean",
+        "number",
+        "bigint",
+        "symbol",
+        "function"
+      ]
+    },
+    "candidate_utf8_bytes": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "candidate_sha256": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "has_backslash": {
+      "type": "boolean"
+    },
+    "has_colon": {
+      "type": "boolean"
+    },
+    "has_control_characters": {
+      "type": "boolean"
+    },
+    "host_calls_before_refusal": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "metadata_bytes_before_refusal": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "image_sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "envelope_sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "production_enabled": {
+      "type": "boolean",
+      "const": false
+    },
+    "semantic_lineage": {
+      "type": "boolean",
+      "const": false
+    },
+    "native_project_equivalent": {
+      "type": "boolean",
+      "const": false
+    },
+    "cache_eligible": {
+      "type": "boolean",
+      "const": false
+    }
+  },
+  "required": [
+    "version",
+    "status",
+    "operation",
+    "candidate_type",
+    "candidate_utf8_bytes",
+    "candidate_sha256",
+    "has_backslash",
+    "has_colon",
+    "has_control_characters",
+    "host_calls_before_refusal",
+    "metadata_bytes_before_refusal",
+    "image_sha256",
+    "envelope_sha256",
+    "production_enabled",
+    "semantic_lineage",
+    "native_project_equivalent",
+    "cache_eligible"
+  ],
+  "allOf": [
+    {
+      "if": {
+        "type": "object",
+        "properties": {
+          "candidate_type": {
+            "const": "string"
+          }
+        }
+      },
+      "then": {
+        "type": "object",
+        "properties": {
+          "candidate_utf8_bytes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "candidate_sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          }
+        }
+      },
+      "else": {
+        "type": "object",
+        "properties": {
+          "candidate_utf8_bytes": {
+            "type": "null"
+          },
+          "candidate_sha256": {
+            "type": "null"
+          }
+        }
+      }
+    }
+  ]
+}

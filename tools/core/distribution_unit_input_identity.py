@@ -1,4 +1,4 @@
-"""Pure v2 diagnostic input projections; no reads, execution or evidence admission."""
+"""Pure input projections and unit/file policies; no reads, execution or evidence admission."""
 from __future__ import annotations
 
 import hashlib
@@ -228,3 +228,75 @@ def validate_persisted_unit_policy(policy, specs):
                    or specs[unit].get("canonical_profile_reuse_enabled") is not False for unit in units)):
         raise ValueError("persisted_unit_reuse_inputs_unreviewed")
     return policy
+
+
+CANONICAL_FILE_POLICY_SCHEMA = "nexora_sage_canonical_file_admission_policy_v2"
+FAMILY_RUNTIME_POINTER = "config/release_validation_dependency_contract.json#/family_runtime_input_capture"
+
+def validate_canonical_file_policy(contract):
+    value = contract.get("canonical_family_file_admission")
+    if value is None:
+        return None
+    if value != {"schema": CANONICAL_FILE_POLICY_SCHEMA, "enabled": True, "profile": "canonical_all",
+                 "authority": TEST_EVIDENCE_AUTHORITY, "incomplete_inputs": "execute_fresh", "granularity": "test_file",
+                 "runtime_contract": "config/release_validation_dependency_contract.json#/family_runtime_input_capture"}:
+        raise ValueError("canonical_file_admission_policy_invalid")
+    return value
+
+
+def _native_relative_path(value):
+    from pathlib import PurePosixPath, PureWindowsPath
+    if not isinstance(value, str) or not value or value.strip() != value:
+        return False
+    path = PurePosixPath(value)
+    return (":" not in value and chr(92) not in value and chr(0) not in value
+            and not path.is_absolute() and not PureWindowsPath(value).drive
+            and ".." not in path.parts and path.as_posix() == value and value != ".")
+
+
+def _validate_owned_program(program, spec, legacy):
+    if (not _native_relative_path(program) or not re.fullmatch(r"tools/engines/[a-z0-9_]+\.cjs", program)
+            or program in legacy or not isinstance(spec, dict)
+            or set(spec) != {"schema", "modules", "inputs", "consumers", "typescript"}
+            or spec["schema"] != "owned_typescript_sources_v1"):
+        raise ValueError("canonical_owned_source_program_invalid")
+    modules, inputs, consumers = spec["modules"], spec["inputs"], spec["consumers"]
+    def pin(value):
+        return isinstance(value, str) and re.fullmatch(r"[a-f0-9]{64}", value)
+    if (not isinstance(modules, dict) or program not in modules or len(modules) > 64
+            or any(not isinstance(p, str) or not re.fullmatch(r"tools/engines/[a-z0-9_]+\.cjs", p)
+                   or not pin(h) for p, h in modules.items())
+            or not isinstance(spec["typescript"], dict)
+            or set(spec["typescript"]) != {"typescript/package.json", "typescript/lib/typescript.js"}
+            or not all(pin(h) for h in spec["typescript"].values())):
+        raise ValueError("canonical_owned_source_modules_invalid")
+    if (not isinstance(inputs, list) or not 1 <= len(inputs) <= 64
+            or any(not _native_relative_path(p) or not p.endswith(".json") for p in inputs)
+            or len(inputs) != len(set(inputs)) or "tools/engines/package.json" not in inputs):
+        raise ValueError("canonical_owned_source_inputs_invalid")
+    if not isinstance(consumers, dict) or not 1 <= len(consumers) <= 256:
+        raise ValueError("canonical_owned_source_consumers_invalid")
+    for path, consumer in consumers.items():
+        if (not isinstance(path, str) or not re.fullmatch(r"tools/tests/test_[a-z0-9_]+\.py", path)
+                or not isinstance(consumer, dict) or set(consumer) != {"mode", "sha256"}
+                or consumer["mode"] not in ("single", "pair_metrics_results_only") or not pin(consumer["sha256"])):
+            raise ValueError("canonical_owned_source_consumer_invalid")
+
+
+def validate_native_contract(value):
+    if (not isinstance(value, dict) or set(value) - {"owned_source_programs"} != {"schema", "programs", "inputs"}
+            or value["schema"] != "nexora_sage_reviewed_native_fixture_inputs_v1"
+            or not isinstance(value["programs"], dict) or not isinstance(value["inputs"], list)):
+        raise ValueError("canonical_native_fixture_contract_invalid")
+    import re
+    for p, sha in value["programs"].items():
+        if not _native_relative_path(p) or re.fullmatch(r"[0-9a-f]{64}", str(sha)) is None:
+            raise ValueError("canonical_native_fixture_program_invalid")
+    if any(not _native_relative_path(p) for p in value["inputs"]) or len(value["inputs"]) != len(set(value["inputs"])):
+        raise ValueError("canonical_native_fixture_inputs_invalid")
+    owned = value.get("owned_source_programs", {})
+    if not isinstance(owned, dict) or len(owned) > 32 or ("owned_source_programs" in value and not owned):
+        raise ValueError("canonical_owned_source_profiles_invalid")
+    for program, spec in owned.items():
+        _validate_owned_program(program, spec, value["programs"])
+    return value

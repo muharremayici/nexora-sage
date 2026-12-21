@@ -70,8 +70,8 @@ def _packet_before_context(packet, key):
     return baseline
 
 
-def _packet_at_context_budget_check(query, key, monkeypatch):
-    """Observe the true predecessor before later stages compact its disclosure."""
+def _capture_packet_context_budget_check(query, key, monkeypatch):
+    """Hold the first real stage packet without a second source observation."""
     from tools.mcp import server
     profile = server.context_budget_profile
     captured = []
@@ -79,14 +79,171 @@ def _packet_at_context_budget_check(query, key, monkeypatch):
     def observe(text, **kwargs):
         packet = json.loads(text)
         if not captured and key in packet.get('symbol_context', {}):
-            captured.append(_packet_before_context(packet, key))
+            captured.append({
+                'baseline': _packet_before_context(packet, key),
+                'original_lane': deepcopy(packet['symbol_context'][key]),
+            })
         return profile(text, **kwargs)
 
     with monkeypatch.context() as observation:
         observation.setattr(server, 'context_budget_profile', observe)
-        query()
+        completed = query()
     assert captured, 'The requested stage must reach its real budget check'
+    captured[0]['completed_packet'] = json.loads(completed) if isinstance(completed, str) else None
     return captured[0]
+
+
+def _packet_at_context_budget_check(query, key, monkeypatch):
+    """Keep the original baseline-only API for existing sibling fixtures."""
+    return _capture_packet_context_budget_check(query, key, monkeypatch)['baseline']
+
+
+def _assert_optional_lane_packet(baseline, original_lane, limited, key, budget,
+                                 exhausted_reason, omission_word):
+    """Check predecessor identity and honest optional detail within one cap."""
+    from tools.core.agent_packet_budget import context_budget_profile
+    context = limited.get('symbol_context', {})
+    lane = context.get(key) if isinstance(context, dict) else None
+    meter = context_budget_profile(json.dumps(limited, ensure_ascii=False),
+                                   budget_tokens=budget)
+    settlement = {'status', 'reason', 'items', 'returned', 'omitted', 'visited_records'}
+    metadata = lambda section: {
+        name: value for name, value in section.items() if name not in settlement
+    } if isinstance(section, dict) else None
+    prior = baseline['symbol_context']
+    witness = {
+        'field': key, 'budget_tokens': budget, 'meter': meter,
+        'original_returned': original_lane.get('returned'),
+        'limited_status': lane.get('status') if isinstance(lane, dict) else None,
+        'limited_reason': lane.get('reason') if isinstance(lane, dict) else None,
+        'limited_returned': lane.get('returned') if isinstance(lane, dict) else None,
+        'limited_omitted': lane.get('omitted') if isinstance(lane, dict) else None,
+        'metadata_equal': metadata(lane) == metadata(original_lane),
+        'prior_equal': {name: isinstance(context, dict) and name in context
+                        and context[name] == value for name, value in prior.items()},
+    }
+    try:
+        assert original_lane['status'] == 'observed'
+        assert type(original_lane['returned']) is int
+        assert original_lane['returned'] == len(original_lane['items']) > 0
+        assert type(original_lane['omitted']) is int and original_lane['omitted'] >= 0
+        assert isinstance(context, dict) and all(name in context for name in prior)
+        assert {name: context[name] for name in prior} == prior
+        assert meter['status'] == 'pass'
+        if lane is None:
+            assert key not in context
+            action = limited['next_action'].lower()
+            assert omission_word.lower() in action and 'absence' in action
+        else:
+            assert isinstance(lane, dict) and lane['status'] == 'incomplete_scan'
+            assert lane['reason'] == exhausted_reason
+            assert type(lane['returned']) is int
+            assert 0 <= lane['returned'] < original_lane['returned']
+            assert lane['returned'] == len(lane['items'])
+            assert lane['items'] == original_lane['items'][:lane['returned']]
+            assert type(lane['omitted']) is int
+            assert lane['omitted'] == original_lane['omitted'] + original_lane['returned'] - lane['returned']
+            assert metadata(lane) == metadata(original_lane)
+    except AssertionError:
+        print('[optional-context-held-witness] ' + json.dumps(witness, sort_keys=True))
+        raise
+
+
+def _assert_optional_context_budget(query, key, monkeypatch, *,
+                                    exhausted_reason, omission_word, expected_original_omitted=None):
+    """Use the existing two queries and one held predecessor for the contract."""
+    from tools.mcp import server
+    from tools.core.agent_packet_budget import context_budget_profile
+    held = _capture_packet_context_budget_check(query, key, monkeypatch)
+    if expected_original_omitted is not None:
+        assert held['original_lane']['omitted'] == expected_original_omitted
+    # Both predecessor envelopes must fit. Later fields can increase the final
+    # size, while a shortened final notice can make the earlier stage larger.
+    assert isinstance(held['completed_packet'], dict)
+    stage = held['baseline']
+    baseline = deepcopy(held['completed_packet'])
+    baseline['symbol_context'] = stage['symbol_context']
+    budget = max(context_budget_profile(json.dumps(packet, ensure_ascii=False))['estimated_tokens']
+                 for packet in (stage, baseline))
+    monkeypatch.setattr(server, 'DEFAULT_AGENT_PACKET_BUDGET_TOKENS', budget)
+    limited = json.loads(query())
+    _assert_optional_lane_packet(
+        baseline, held['original_lane'], limited, key, budget,
+        exhausted_reason, omission_word)
+
+
+@pytest.mark.parametrize('larger_envelope', ['completed', 'stage'])
+def test_optional_context_budget_charges_larger_predecessor_envelope(monkeypatch, larger_envelope):
+    from tools.core.agent_packet_budget import context_budget_profile
+    from tools.mcp import server
+    original = {
+        'status': 'observed', 'items': [{'id': 'a'}, {'id': 'b'}],
+        'returned': 2, 'omitted': 0, 'source_hash': 'a' * 64,
+        'runtime_execution': 'not_established',
+    }
+    stage = {'symbol_context': {'older': {'items': [{'id': 'held'}]}, 'focus': original},
+             'next_action': 'Focus detail omitted; no absence proof.'}
+    completed = deepcopy(stage)
+    if larger_envelope == 'completed':
+        completed['late_envelope'] = 'x' * 160
+        larger = completed
+    else:
+        stage['next_action'] += ' ' + 'x' * 160
+        larger = stage
+    expected = context_budget_profile(json.dumps(
+        _packet_before_context(larger, 'focus'), ensure_ascii=False))['estimated_tokens']
+    before = deepcopy((stage, completed))
+    calls = []
+
+    def query():
+        calls.append(None)
+        if len(calls) == 1:
+            server.context_budget_profile(json.dumps(stage),
+                budget_tokens=server.DEFAULT_AGENT_PACKET_BUDGET_TOKENS)
+            return json.dumps(completed)
+        assert len(calls) == 2
+        assert server.DEFAULT_AGENT_PACKET_BUDGET_TOKENS == expected
+        packet = deepcopy(completed)
+        packet['symbol_context'].pop('focus')
+        return json.dumps(packet)
+
+    _assert_optional_context_budget(query, 'focus', monkeypatch,
+        exhausted_reason='fixture_budget_exhausted', omission_word='focus')
+    assert len(calls) == 2
+    assert (stage, completed) == before
+
+
+@pytest.mark.parametrize('case', [
+    'removed', 'partial', 'predecessor', 'item', 'omission', 'metadata', 'meter', 'reason',
+])
+def test_optional_lane_oracle_accepts_only_preserved_evidence(case):
+    key, reason = 'focus', 'fixture_budget_exhausted'
+    baseline = {'symbol_context': {'older': {'items': [{'id': 'older'}], 'omitted': 1}}}
+    original = {
+        'status': 'observed', 'items': [{'id': 'a'}, {'id': 'b'}],
+        'returned': 2, 'omitted': 0, 'source_hash': 'a' * 64,
+        'source_binding': 'snapshot_and_live_match',
+        'runtime_execution': 'not_established',
+    }
+    lane = {**deepcopy(original), 'status': 'incomplete_scan', 'reason': reason,
+            'items': [deepcopy(original['items'][0])], 'returned': 1, 'omitted': 1}
+    limited = {**deepcopy(baseline), 'next_action': 'Focus detail omitted; no absence proof.'}
+    if case != 'removed':
+        limited['symbol_context'][key] = lane
+    if case == 'predecessor': limited['symbol_context']['older']['items'][0]['id'] = 'changed'
+    elif case == 'item': lane['items'][0]['id'] = 'substituted'
+    elif case == 'omission': lane['omitted'] = 2
+    elif case == 'metadata': lane['source_hash'] = 'b' * 64
+    elif case == 'reason': lane['reason'] = 'wrong_reason'
+    budget = 1 if case == 'meter' else 10000
+    before = deepcopy((baseline, original, limited))
+    args = (baseline, original, limited, key, budget, reason, 'focus')
+    if case in {'removed', 'partial'}:
+        _assert_optional_lane_packet(*args)
+    else:
+        with pytest.raises(AssertionError):
+            _assert_optional_lane_packet(*args)
+    assert (baseline, original, limited) == before
 
 
 @pytest.mark.parametrize('later', [
@@ -332,18 +489,12 @@ def test_real_sqlite_mcp_and_cap(callback_atlas_run):
 
 def test_exact_settled_packet_cap_preserves_prior_lanes(callback_atlas_run, monkeypatch):
     from tools.mcp import server
-    from tools.core.agent_packet_budget import context_budget_profile
     target, _, _ = callback_atlas_run
-    full = json.loads(server.get_state_flow(file='Panel.ts', symbol='owner', target_root=str(target), format='json'))
-    baseline = _packet_before_context(full, 'returned_local_callbacks')
-    budget = context_budget_profile(json.dumps(baseline, ensure_ascii=False))['estimated_tokens']
-    monkeypatch.setattr(server, 'DEFAULT_AGENT_PACKET_BUDGET_TOKENS', budget)
-    limited = json.loads(server.get_state_flow(file='Panel.ts', symbol='owner', target_root=str(target), format='json'))
-    assert 'returned_local_callbacks' not in limited['symbol_context']
-    assert limited['symbol_context'] == baseline['symbol_context']
-    profile = context_budget_profile(json.dumps(limited, ensure_ascii=False), budget_tokens=budget)
-    assert profile['status'] == 'pass', (profile, limited['next_action'], baseline['next_action'])
-    assert 'returned callback' in limited['next_action'].lower() and 'absence' in limited['next_action']
+    _assert_optional_context_budget(
+        lambda: server.get_state_flow(file='Panel.ts', symbol='owner', target_root=str(target), format='json'),
+        'returned_local_callbacks', monkeypatch,
+        exhausted_reason='focus_returned_callback_context_budget_exhausted',
+        omission_word='returned callback')
 
 
 def _assert_budgeted_callback_semantics(packet, source_hash, expected_omitted):

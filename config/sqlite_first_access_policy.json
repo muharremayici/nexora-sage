@@ -147,7 +147,12 @@
         "tools/tests/test_target_runtime_repository_override_advisory.py": "Repository override tests inspect their own isolated external-target Atlas fixture to verify failed-parse fallback remains advisory rather than confirmed runtime defect",
         "tools/tests/test_engine_contracts.py": "test fixture and contract assertions",
         "tools/tests/test_target_repository_lesson_projection.py": "target lesson projection test records Atlas as fixture provenance without consuming the runtime shadow",
-        "tools/validate_target_repository_lesson_projection.py": "isolated target lesson projection fixture records Atlas provenance without consuming the runtime shadow"
+        "tools/validate_target_repository_lesson_projection.py": "isolated target lesson projection fixture records Atlas provenance without consuming the runtime shadow",
+        "tools/tests/test_agent_artifact_query_contract.py": "Isolated Atlas primary-context fixtures exercise JSON/SQLite identity, one-read selection, corruption/shadow refusal and bounded immutable metadata; references are test-only fixture setup/guards, never production runtime shadow authority.",
+        "tools/tests/test_react_corpus_precision_contracts.py": "React corpus contract fixtures exercise isolated Atlas and source/hash evidence; these test fixture references do not authorize production shadow reads, runtime truth or corpus refresh.",
+        "tools/tests/test_sink_forward_export_targets.py": "Isolated same-capture JS/TS and inline/partitioned SQLite fixtures deliberately corrupt their own Atlas JSON shadow to verify selected-primary precedence and source-bound import/export associations. Test-only setup; no production shadow reader, runtime identity or mutation authority.",
+        "tools/tests/test_native_source_output_cli.py": "Isolated source/output CLI tests write synthetic Atlas/commit companions to exercise explicit lineage and refusal paths; no production runtime JSON rescue or implicit target reads",
+        "tools/tests/test_lesson_projection.py": "Current-work Atlas policy-selector tests name the artifact in an isolated in-memory policy dictionary to verify one policy capture per eligible request and explicit unavailable-scope refusal; fixture metadata only, never production Atlas shadow-read authority."
       }
     },
     "genome": {
@@ -193,7 +198,8 @@
         "tools/generate_ssot_optimization_plan.py": "SSOT validator reads validator outputs and documents Genome migration actions",
         "tools/validate_genome_sqlite_first_access.py": "self-validator searches for genome.json string references by design",
         "tools/validate_step_isolation.py": "step isolation validator hashes shadow artifacts intentionally to prove write boundaries",
-        "tools/tests/test_engine_contracts.py": "test fixture and contract assertions"
+        "tools/tests/test_engine_contracts.py": "test fixture and contract assertions",
+        "tools/tests/test_sqlite_read_only_uri.py": "Reviewed Atlas change-selector negative fixture contains genome.json as a non-Atlas string; no Genome artifact is read. Unknown references and hot production reads remain governed by the unchanged Genome validator."
       }
     },
     "fractal": {
@@ -559,6 +565,12 @@
     "tools/validate_signal_regression.py": "signal regression validator references dead-code artifact path as validation input",
     "tools/validate_source_contracts.py": "source contract validator checks central policy coverage, not runtime payload truth",
     "tools/validate_step_isolation.py": "validator hashes tracked shadow files to assert step isolation, not runtime artifact truth",
-    "tools/validate_test_impact_change_integrity.py": "test-impact validator checks declared evidence-artifact messaging"
+    "tools/validate_test_impact_change_integrity.py": "test-impact validator checks declared evidence-artifact messaging",
+    "tools/tests/test_native_source_scope.py": "Isolated synthetic namespace/Atlas/native receipt fixtures only; no production JSON shadow fallback, target tool execution, or historical authority",
+    "tools/tests/test_native_source_scope_cli.py": "Isolated synthetic namespace/Atlas/native receipt fixtures only; no production JSON shadow fallback, target tool execution, or historical authority",
+    "tools/tests/test_cli_external_execution_scope.py": "Isolated synthetic external-generation CLI fixtures create authored audit shadows beneath tmp_path; no production raw artifact read or fallback is admitted.",
+    "tools/tests/test_contextos_signal_validation.py": "Authored Quant input dictionaries supply synthetic audit, blast-radius and circular-dependency fixture payloads through a monkeypatched loader; no production raw artifact read.",
+    "tools/tests/test_react_corpus_precision_contracts.py": "Synthetic native Atlas/React report assertions consume the strict SQLite primary; artifact names identify fixture outputs and do not authorize JSON shadow reads.",
+    "tools/tests/test_typescript_semantic_input_gaps.py": "Temporary synthetic local-reference compiler fixtures seed and check frontier output files; no production artifact read or fallback is admitted."
   }
 }

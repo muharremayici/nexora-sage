@@ -11,7 +11,7 @@ if str(CODE_MAPS_DIR) not in sys.path:
     sys.path.insert(0, str(CODE_MAPS_DIR))
 
 from tools.core.config import CONFIG_DIR, RAW_DIR, REPORTS_DIR, save_json_atomic, save_text_atomic
-from tools.core.json_io import load_json_file
+from tools.core.json_io import capture_unmanaged_json_text
 
 
 ENGINE_PATH = CODE_MAPS_DIR / "tools" / "engines" / "react_runtime_intelligence.py"
@@ -29,8 +29,8 @@ def _check(name: str, passed: bool, details: str, evidence: Any = None) -> dict[
 
 def run_validation() -> dict[str, Any]:
     engine_text = ENGINE_PATH.read_text(encoding="utf-8", errors="replace")
-    policy_text = POLICY_PATH.read_text(encoding="utf-8", errors="replace") if POLICY_PATH.exists() else ""
-    policy = load_json_file(POLICY_PATH, {})
+    policy_capture = capture_unmanaged_json_text(POLICY_PATH, {})
+    policy_text, policy = policy_capture.text, policy_capture.data
     if not isinstance(policy, dict):
         policy = {}
 

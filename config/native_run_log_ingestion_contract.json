@@ -8,15 +8,15 @@
   "manifest_schema": "config/schemas/native_run_log_manifest.schema.json",
   "brief_schema": "config/schemas/native_run_log_brief.schema.json",
   "brief": {
-    "version": "v1",
-    "format_id": "eslint_9_39_1_json_v1",
+    "version": "v2",
     "input_scope": "same_invocation_validated_receipt_only",
     "limits": {
       "result_files": 8,
       "diagnostic_rows": 16,
       "output_characters": 6000
     },
-    "boundary": "Captured reported observations only. Positions are not source-verified; current input matches do not verify historical execution or complete inputs. Empty, suppressed-only, unresolved or omitted detail never establishes cleanliness, absence, causality or gate/mutation authority."
+    "boundary": "Captured reported observations only. Positions are not source-verified; current input matches do not verify historical execution or complete inputs. Empty, suppressed-only, unresolved or omitted detail never establishes cleanliness, absence, causality or gate/mutation authority.",
+    "parser": "eslint_json_result_array_v1"
   },
   "atlas_source_correspondence": {
     "scope": "analysis_time_declared_source_text_only",
@@ -70,6 +70,19 @@
           "boundary": "Reported identifier correspondence only. Read current MATCH/MISMATCH/UNAVAILABLE from the referenced input row; this does not prove historical bytes, import edges, causal production faults or Atlas lineage."
         },
         "boundary": "Exact single-line reporter warning with optional SGR colors and CRLF. Wrapped, translated or changed formats are not inferred. Tool/run metadata remains caller-reported; warning bytes do not prove source edges, production faults or performance impact."
+      },
+      "eslint_9_39_4_json_v1": {
+        "tool": {
+          "name": "eslint",
+          "version": "9.39.4"
+        },
+        "parser": "eslint_json_result_array_v1",
+        "rule_id_pattern": "@?[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*",
+        "source": "https://github.com/eslint/eslint/blob/v9.39.4/lib/cli-engine/formatters/json.js",
+        "result_contract": "https://github.com/eslint/eslint/blob/v9.39.4/lib/types/index.d.ts#L1712",
+        "coverage": "declared_eslint_json_results_only",
+        "budgets": "Existing stream/total bytes, input_files result rows, occurrences active+suppressed items and line_characters identity/message fields. JSON depth/values additionally bound decoding. Counts and known optional fields form a conservative supported subset, not the full plugin/processor schema.",
+        "boundary": "Opt-in captured stdout JSON only; stderr is hashed but never interpreted. The exact version is caller-reported, not authenticated or a recommended installation. Active/suppressed/fatal/unlocated results remain distinct. Exact declared-source identifier correspondence is not position verification, physical/processor origin, historical source/config/plugin execution, complete coverage or cleanliness. Raw messages, source/output, fixes, suppression justifications and host paths are not copied to diagnostics. No native runner, autofix, combined governance or gate authority."
       }
     }
   },
@@ -91,5 +104,88 @@
     "changed_behavior": "not_established",
     "release_or_gate_authority": "none"
   },
-  "claim_boundary": "INGESTED means the supplied stream bytes match their caller-reported hashes. Tool, command, timestamps and exit code remain unverified declarations. Current source/config byte correspondence is not historical run proof, complete compiler inputs, Atlas lineage, clean diagnostics, changed-effect coverage or production attribution. Raw command, source and log content is not persisted in this receipt. Ordinary bounded local input only; no hostile-input isolation or confidentiality guarantee."
+  "claim_boundary": "INGESTED means the supplied stream bytes match their caller-reported hashes. Tool, command, timestamps and exit code remain unverified declarations. Current source/config byte correspondence is not historical run proof, complete compiler inputs, Atlas lineage, clean diagnostics, changed-effect coverage or production attribution. Raw command, source and log content is not persisted in this receipt. Ordinary bounded local input only; no hostile-input isolation or confidentiality guarantee.",
+  "source_output_correspondence": {
+    "version": "v1-declared-source-output-correspondence",
+    "scope": "supplied_declared_correspondence_only",
+    "schema": "config/schemas/source_output_correspondence.schema.json",
+    "limit_refs": {
+      "source_inputs": "limits.input_files",
+      "metadata_bytes": "limits.manifest_bytes"
+    }
+  },
+  "source_output_correspondence_consumer": {
+    "version": "v1",
+    "format": "correspondence",
+    "scope": "same_invocation_declared_only_output",
+    "character_limit_ref": "brief.limits.output_characters",
+    "byte_limit_ref": "limits.manifest_bytes",
+    "serialization": "compact_json_one_document"
+  },
+  "review_capture_schema": "config/schemas/native_run_log_review_capture.schema.json",
+  "review_capture": {
+    "version": "v1",
+    "scope": "validated_external_generation_unredirected",
+    "representation": "registered_json_companions",
+    "primary_requirement": "absent_in_read_snapshot",
+    "budget_source": "explicit_caller_byte_limits",
+    "authority": "capture_identity_only",
+    "retry": false,
+    "database_writes": false,
+    "source_admission": "separate_held_atlas_required"
+  },
+  "atlas_review_context_schema": "config/schemas/native_atlas_review_context.schema.json",
+  "atlas_review_context": {
+    "version": "v1",
+    "scope": "captured_external_generation_unredirected",
+    "atlas_backend": "sqlite_primary_only",
+    "commit_representation": "same_snapshot_inline_primary",
+    "native_pair": "registered_json_primary_absent_only",
+    "budget_source": "explicit_caller_byte_limits",
+    "authority": "recorded_source_association_only",
+    "mcp_enabled": false,
+    "retry": false,
+    "database_writes": false
+  },
+  "source_binding_profiles": {
+    "repository_project_inputs_v2": {
+      "profile": "repository_project_inputs_v2",
+      "scope": "analysis_time_declared_input_roles_only",
+      "inventory_adapter": "declared_test_imports_v1",
+      "source_limit_ref": "limits.input_files",
+      "metadata_limit_ref": "limits.manifest_bytes",
+      "test_identity_owner": "tools.core.declared_test_imports:captured_test_source_index",
+      "all_inputs_required": true,
+      "partial_binding": false
+    }
+  },
+  "mcp_review": {
+    "version": "v1",
+    "context_profile": "mcp_v1",
+    "enabled": true,
+    "family": "eslint",
+    "formats": [
+      "brief",
+      "json"
+    ],
+    "request_limits": {
+      "target_root_characters": 4096,
+      "project_characters": 128
+    },
+    "capture_limits": {
+      "document_bytes_ref": "limits.manifest_bytes",
+      "total_bytes_ref": "limits.total_bytes",
+      "atlas_bytes_ref": "limits.total_bytes",
+      "maximum_parts": 16
+    },
+    "presentation": {
+      "inner_brief_characters": 4000,
+      "final_characters_ref": "brief.limits.output_characters"
+    },
+    "freshness": "captured_current_at_request_start",
+    "authority": "recorded_declared_source_association_only",
+    "retry": false,
+    "target_execution": false,
+    "source_reads": false
+  }
 }

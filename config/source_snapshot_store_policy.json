@@ -8,6 +8,9 @@
     "fail_closed": "Source snapshot validation must fail when the expected schema contract is missing or incomplete."
   },
   "content_identity": {
+    "ordinary_first_read": "atlas_source_text_v1",
+    "ordinary_raw_first_read": "atlas_source_raw_v1",
+    "raw_observation_rule": "Optional same-forward-acquisition raw byte count and SHA-256, related to the exact held decoded text. This separate metadata role is not a resource cap, atomic filesystem snapshot, complete scope or cache/semantic admission. Never reconstruct it from stat, stored text or another read.",
     "hash_basis": "utf8_source_text_without_newline_normalization",
     "digest_algorithms": {
       "32": "md5",

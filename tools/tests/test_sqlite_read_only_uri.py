@@ -479,3 +479,150 @@ def test_fixture_clone_preserves_native_storage(tmp_path, monkeypatch, driver, s
 @pytest.mark.parametrize("driver", ["packet", "lease", "watchdog"])
 def test_fixture_clone_refuses_missing_source(tmp_path, monkeypatch, driver):
     _exercise_fixture_clone(tmp_path, monkeypatch, driver, "short", missing=True)
+
+
+@pytest.mark.parametrize(("relative", "content", "expected", "reads"), [
+    ("config/sqlite_first_access_policy.json", None, True, 0),
+    ("tools/core/sqlite_first_access_policy.py", None, True, 0),
+    ("tools/validate_atlas_sqlite_first_access.py", None, True, 0),
+    ("tools/hot.py", None, True, 0),
+    ("tools/consumer.py", b'value = "atlas.json"', True, 1),
+    ("tools/comments.py", b'# atlas.json\n  # atlas.json\n', False, 1),
+    ("tools/other.py", b'value = "genome.json"', False, 1),
+    ("tools/syntax.py", b') atlas.json', True, 1),
+    ("tools/encoding.py", b'\xff\nvalue = "atlas.json"', True, 1),
+    ("tools/empty.py", b'', False, 1),
+    ("tools/missing.py", None, False, 0),
+    ("docs/consumer.py", b'value = "atlas.json"', False, 0),
+    ("tools/consumer.txt", b'value = "atlas.json"', False, 0),
+    ("tools/../else.py", None, False, 0),
+    ("__absolute__", None, False, 0),
+    ("tools/consumer.PY", b'value = "atlas.json"', False, 0),
+    ("tools/mixed.py", b'# atlas.json\nvalue = "atlas.json"', True, 1),
+    ("toolshed/consumer.py", b'value = "atlas.json"', False, 0),
+])
+def test_atlas_core_selector_preserves_path_and_reference_decisions(tmp_path, monkeypatch, relative, content, expected, reads):
+    from tools import validate_atlas_sqlite_first_access as validator
+    from tools.core import sqlite_first_access_policy as policy
+
+    relative = str(tmp_path / "absolute.py") if relative == "__absolute__" else relative
+    if content is not None:
+        source = tmp_path / relative
+        source.parent.mkdir(parents=True, exist_ok=True)
+        source.write_bytes(content)
+    monkeypatch.setattr(policy, "sqlite_first_artifact_policy", lambda *a, **k: pytest.fail("explicit policy overrides reread"))
+    monkeypatch.setattr(validator, "ROOT", tmp_path)
+    monkeypatch.setattr(validator, "ARTIFACT_FILE", "atlas.json")
+    monkeypatch.setattr(validator, "HOT_ATLAS_CONSUMERS", {"tools/hot.py"})
+    captured_reads = []
+    original = Path.read_text
+
+    def read(path, *args, **kwargs):
+        captured_reads.append(path)
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read)
+    selector = policy.sqlite_first_atlas_change_selector(root=tmp_path, artifact_file="atlas.json", hot_consumers={"tools/hot.py"})
+    actual = selector(relative)
+    print({"path": relative, "decision": actual, "reads": len(captured_reads)})
+    assert actual is expected and len(captured_reads) == reads
+    captured_reads.clear()
+    assert validator.affected_by_change(relative) is expected
+    assert len(captured_reads) == reads
+
+
+def test_atlas_core_selector_captures_policy_once_and_refreshes_next_operation(tmp_path, monkeypatch):
+    from tools.core import sqlite_first_access_policy as policy
+
+    payload = {"artifact_file": "atlas.json", "hot_consumers": ["tools/old.py"]}
+    calls = []
+
+    def load(artifact_id):
+        calls.append(artifact_id)
+        return payload
+
+    monkeypatch.setattr(policy, "sqlite_first_artifact_policy", load)
+    old = policy.sqlite_first_atlas_change_selector(root=tmp_path)
+    payload["hot_consumers"][:] = ["tools/new.py"]
+    payload["artifact_file"] = "next.json"
+    assert old("tools/old.py") is True
+    assert old("tools/new.py") is False
+    assert old("tools/missing.py") is False
+    assert calls == ["atlas"]
+    new = policy.sqlite_first_atlas_change_selector(root=tmp_path)
+    assert new("tools/new.py") is True and new("tools/old.py") is False
+    assert calls == ["atlas", "atlas"]
+
+
+def test_atlas_core_selector_owns_explicit_hot_set_without_policy_read(tmp_path, monkeypatch):
+    from tools.core import sqlite_first_access_policy as policy
+
+    monkeypatch.setattr(policy, "sqlite_first_artifact_policy", lambda *a: pytest.fail("unexpected policy acquisition"))
+    hot = {"tools/old.py"}
+    selector = policy.sqlite_first_atlas_change_selector(root=tmp_path, artifact_file="atlas.json", hot_consumers=hot)
+    hot.clear()
+    hot.add("tools/new.py")
+    assert selector("tools/old.py") is True and selector("tools/new.py") is False
+
+
+@pytest.mark.parametrize("override", ["artifact", "hot"])
+def test_atlas_core_selector_partial_override_uses_one_owned_policy(tmp_path, monkeypatch, override):
+    from tools.core import sqlite_first_access_policy as policy
+
+    calls = []
+    monkeypatch.setattr(policy, "sqlite_first_artifact_policy", lambda artifact: calls.append(artifact) or {"artifact_file": "atlas.json", "hot_consumers": ["tools/policy.py"]})
+    kwargs = {"artifact_file": "custom.json"} if override == "artifact" else {"hot_consumers": {"tools/explicit.py"}}
+    selector = policy.sqlite_first_atlas_change_selector(root=tmp_path, **kwargs)
+    expected = "tools/policy.py" if override == "artifact" else "tools/explicit.py"
+    assert selector(expected) is True and calls == ["atlas"]
+
+
+@pytest.mark.parametrize("case", ["empty_policy", "invalid_hot"])
+def test_atlas_core_selector_preserves_existing_policy_projection_fallbacks(tmp_path, monkeypatch, case):
+    from tools.core import sqlite_first_access_policy as policy
+
+    (tmp_path / "tools").mkdir()
+    (tmp_path / "tools/source.py").write_text("value = 1", encoding="utf-8")
+    payload = {} if case == "empty_policy" else {"artifact_file": "atlas.json", "hot_consumers": 42}
+    monkeypatch.setattr(policy, "sqlite_first_artifact_policy", lambda *a: payload)
+    if case == "invalid_hot":
+        with pytest.raises(TypeError):
+            policy.sqlite_first_atlas_change_selector(root=tmp_path)
+    else:
+        # Legacy empty artifact-name matching is conservative advisory selection,
+        # not evidence that the missing policy is valid.
+        selector = policy.sqlite_first_atlas_change_selector(root=tmp_path)
+        assert selector("tools/source.py") is True
+
+
+@pytest.mark.parametrize("error", [OSError, PermissionError])
+def test_atlas_core_selector_keeps_source_io_failures_explicit(tmp_path, monkeypatch, error):
+    from tools.core import sqlite_first_access_policy as policy
+
+    path = tmp_path / "tools/source.py"
+    path.parent.mkdir()
+    path.write_text('value = "atlas.json"')
+    original = Path.read_text
+
+    def read(candidate, *args, **kwargs):
+        if candidate == path:
+            raise error("isolated read failure")
+        return original(candidate, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read)
+    selector = policy.sqlite_first_atlas_change_selector(root=tmp_path, artifact_file="atlas.json", hot_consumers=set())
+    with pytest.raises(error):
+        selector("tools/source.py")
+
+
+def test_atlas_core_selector_refuses_resolved_escape_before_source_read(tmp_path, monkeypatch):
+    from tools.core import sqlite_first_access_policy as policy
+
+    source = tmp_path / "tools/source.py"
+    source.parent.mkdir()
+    source.write_text('value = "atlas.json"')
+    original = Path.resolve
+    monkeypatch.setattr(Path, "resolve", lambda path, *a, **k: tmp_path.parent / "outside.py" if path == source else original(path, *a, **k))
+    monkeypatch.setattr(Path, "read_text", lambda *a, **k: pytest.fail("escaped source read"))
+    selector = policy.sqlite_first_atlas_change_selector(root=tmp_path, artifact_file="atlas.json", hot_consumers=set())
+    assert selector("tools/source.py") is False

@@ -15,6 +15,7 @@ import re
 import sys
 import uuid
 from collections import Counter
+from collections.abc import Callable
 from types import ModuleType
 
 
@@ -22,6 +23,7 @@ ROOT = Path(__file__).resolve().parents[2]
 CONTEXT_ENV = "SAGE_DISTRIBUTION_TEST_CONTEXT"
 JOURNAL_ENV = "SAGE_DISTRIBUTION_TEST_JOURNAL"
 PLUGIN = "tools.core.distribution_test_execution"
+FILE_COST_PROTOCOL = "pytest_family_file_phase_cost_us_v1"
 PREFLIGHT_CONFIG_NAME = "pytest.ini"
 from tools.core.distribution_test_selection import (
     _STARTUP_PROTOCOLS, _STARTUP_COMPONENT_HASHES,
@@ -68,19 +70,88 @@ def child_environment(inherited: dict[str, str], tests: list[str], contract: dic
     return env, {"synthetic_signing_applied": applied, "contract_sha256": digest(contract)}
 
 
-def early_consumer_tests(changed: list[str], payload: dict) -> list[str]:
+def early_consumer_selection(changed: list[str], payload: dict, *, root: Path = ROOT,
+                             fixture_plan: list | None = None) -> tuple[list[str], set[str]]:
+    """Select reviewed tests and return the input paths with no test mapping."""
     contract = execution_contract(payload)
     affected = set(changed)
-    selected = set()
+    unmapped = affected.copy()
+    selected, catalogue_cache = set(), {}
     for row in contract["early_checks"]:
         changed_tests = affected.intersection(row["test_paths"])
-        if changed_tests or affected.intersection(row["changed_paths"]):
+        changed_sources = affected.intersection(row["changed_paths"])
+        if changed_tests or changed_sources:
+            from tools.core.distribution_test_selection import reviewed_consumer_coverage
+            reviewed_consumer_coverage(row, root=root, cache=catalogue_cache)
+            unmapped.difference_update(changed_tests, changed_sources)
             # Editing a test file retains its full reviewed consumer set. Only
             # declared source changes may use an explicitly reviewed short slice.
             selected.update(row["test_paths"] if changed_tests else
                             row.get("development_test_nodes", row["test_paths"]))
+    from tools.core.distribution_test_selection import registered_test_edit_selection
+    registered_edits = registered_test_edit_selection(unmapped, payload, root=root)
+    selected.update(registered_edits)
+    unmapped.difference_update(registered_edits)
+    from tools.core.distribution_test_selection import development_fixture_plan
+    probes = development_fixture_plan(affected, payload, root=root, cache=catalogue_cache)
+    if fixture_plan is not None:
+        fixture_plan.extend(probes)
+    for probe in probes:
+        selected.update(probe["tests"])
     full_files = {test for test in selected if "::" not in test}
-    return sorted(test for test in selected if "::" not in test or test.split("::", 1)[0] not in full_files)
+    tests = sorted(test for test in selected if "::" not in test or test.split("::", 1)[0] not in full_files)
+    return tests, unmapped
+
+
+def early_consumer_tests(changed: list[str], payload: dict, *, root: Path = ROOT) -> list[str]:
+    tests, _ = early_consumer_selection(changed, payload, root=root)
+    return tests
+
+
+def changed_file_preflight_projection(changed: list[str], payload: dict,
+                                atlas_affected: Callable[[str], bool], *, root: Path = ROOT) -> dict:
+    """Project reviewed selection including unmapped paths; never admit execution."""
+    from tools.core.distribution_test_selection import development_source_check_contract, preflight_relative_path
+    if "public_projection" in payload:
+        raise ValueError("development_source_selection_requires_maintainer_source")
+    if not isinstance(changed, list) or not changed:
+        raise ValueError("changed_file_selection_requires_paths")
+    affected = {preflight_relative_path(path) for path in changed}
+    contract = execution_contract(payload)
+    probes = []
+    tests, unmapped = early_consumer_selection(sorted(affected), payload, root=root, fixture_plan=probes)
+    selected, guarded_paths = [], set()
+    for row in development_source_check_contract(contract):
+        matched = affected.intersection(row["changed_paths"])
+        if matched:
+            selected.append(row["id"]); guarded_paths.update(matched)
+    atlas_paths = {path for path in sorted(affected) if atlas_affected(path)}
+    unmapped -= atlas_paths | guarded_paths
+    selection = {"selected_tests":tests, "atlas_guard":bool(atlas_paths),
+                 "development_source_checks":sorted(selected), "unmapped_paths":sorted(unmapped)}
+    if probes:
+        selection["fixture_probes"] = probes
+    return selection
+
+
+def changed_file_preflight_plan(changed: list[str], payload: dict,
+                                atlas_affected: Callable[[str], bool], *, root: Path = ROOT) -> dict:
+    """Resolve all reviewed inputs before any guard, environment capture or test."""
+    selection = changed_file_preflight_projection(changed, payload, atlas_affected, root=root)
+    if selection["unmapped_paths"]:
+        raise ValueError("Unmapped changed file in preflight request; no global-suite fallback\n"
+                         + json.dumps(selection))
+    return selection
+
+
+def changed_file_preflight_tests(
+    changed: list[str], payload: dict, atlas_affected: Callable[[str], bool], *, root: Path = ROOT
+) -> tuple[list[str], bool]:
+    """Legacy test/Atlas tuple cannot silently discard a new source-static role."""
+    plan = changed_file_preflight_plan(changed, payload, atlas_affected, root=root)
+    if plan["development_source_checks"]:
+        raise ValueError("development_source_guards_require_complete_selection_plan")
+    return plan["selected_tests"], plan["atlas_guard"]
 
 
 def build_execution_identity(root: Path) -> dict:
@@ -96,7 +167,9 @@ def build_execution_identity(root: Path) -> dict:
 def prepare_launch(root: Path, tests: list[str], inherited: dict[str, str],
                    contract: dict, *, identity: dict, collect_only: bool,
                     preflight: dict | None = None,
-                    family_parent_context_sha256: str | None = None) -> tuple[dict, Path, dict]:
+                    family_parent_context_sha256: str | None = None,
+                    input_capture: dict | None = None,
+                    temp_width: int | None = None) -> tuple[dict, Path, dict]:
     env, overlay = child_environment(inherited, tests, contract)
     # Only source-owned test paths enter the journal; parameter text never does.
     paths = sorted({test.split("::", 1)[0] for test in tests})
@@ -112,13 +185,22 @@ def prepare_launch(root: Path, tests: list[str], inherited: dict[str, str],
                 or not re.fullmatch(r"[0-9a-f]{64}", family_parent_context_sha256)):
             raise ValueError("invalid_family_journal_context")
         context["family_parent_context_sha256"] = family_parent_context_sha256
+        if not collect_only:
+            context["file_cost_protocol"] = FILE_COST_PROTOCOL
+    if input_capture is not None:
+        if family_parent_context_sha256 is None or collect_only or preflight is not None or len(paths) != 1:
+            raise ValueError("canonical_input_capture_requires_single_family_file")
+        context["input_capture_sha256"] = digest(input_capture)
     if contract['diagnostics'].get('startup_observation') is not None:
         context['launch_root_sha256'] = digest(str(root.resolve()))
-    if preflight is not None:
+    if temp_width is not None:
+        context["temp_envelope"] = {"utf16_units": temp_width, "canonical_startup_equivalent": False}
+    if preflight is not None or temp_width is not None:
         env.pop("PYTEST_ADDOPTS", None)
         env.pop("PYTEST_PLUGINS", None)
         env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
         overlay["preflight_filtering_disabled"] = True
+    if preflight is not None:
         context["candidate_preflight"] = {"protocol": preflight["protocol"],
             "maximum_cases": preflight["maximum_cases"], "selected_nodes": list(tests),
             "config_sha256": hashlib.sha256(b"[pytest]\n").hexdigest()}
@@ -126,10 +208,14 @@ def prepare_launch(root: Path, tests: list[str], inherited: dict[str, str],
     if not directory.resolve().is_relative_to(root.resolve()):
         raise ValueError("test_journal_path_escapes_installation")
     directory.mkdir(parents=True, exist_ok=False)
-    if preflight is not None:
+    if preflight is not None or temp_width is not None:
         with (directory / PREFLIGHT_CONFIG_NAME).open("xb") as out:
             out.write(b"[pytest]\n")
     journal = directory / "events.jsonl"
+    if input_capture is not None:
+        env["CODEMAPS_LOG_DIR"] = str(directory / "logs")
+        overlay["owned_logging"] = {"protocol":"owned_child_log_directory_v1",
+                                     "path_sha256":digest(env["CODEMAPS_LOG_DIR"])}
     header = json.dumps({"event": "launch", "context": context,
                          "context_sha256": digest(context)}, ensure_ascii=False) + "\n"
     if len(header.encode("utf-8")) > contract["diagnostics"]["maximum_line_bytes"]:
@@ -142,6 +228,13 @@ def prepare_launch(root: Path, tests: list[str], inherited: dict[str, str],
     # also avoids Windows' per-variable size limit for canonical_all.
     env[CONTEXT_ENV] = digest(context)
     env[JOURNAL_ENV] = str(journal.resolve())
+    if input_capture is not None:
+        from tools.core.distribution_test_readset import ENV
+        settings_path = journal.parent / "input_capture.json"
+        with settings_path.open("x", encoding="utf-8") as stream:
+            json.dump({**input_capture, "output": str(journal.parent / "input_readset.json"),
+                       "launch_context_sha256": digest(context)}, stream)
+        env[ENV] = str(settings_path)
     return env, journal, context
 
 
@@ -350,6 +443,52 @@ def _valid_owned_probe_detail(detail: object, policy: dict) -> bool:
                      "invalid_properties", "duplicate_property", "invalid_observation", "oversized_observation"})))
 
 
+def _valid_file_phase_costs(costs, context: dict, phases: dict) -> bool:
+    if (context.get("file_cost_protocol") != FILE_COST_PROTOCOL
+            or not context.get("family_parent_context_sha256") or context.get("collect_only") is not False
+            or "candidate_preflight" in context or not isinstance(costs, dict) or not costs
+            or not costs.keys() <= set(context["test_paths"])):
+        return False
+    reports = calls = 0
+    for row in costs.values():
+        if (not isinstance(row, dict) or set(row) != {"phase_reports", "call_reports", "duration_us"}
+                or any(type(n) is not int or n < 0 for n in row.values())
+                or not row["phase_reports"] or row["call_reports"] > row["phase_reports"]):
+            return False
+        reports += row["phase_reports"]
+        calls += row["call_reports"]
+    return reports == sum(phases.values()) and calls == sum(n for k, n in phases.items() if k.startswith("call:"))
+
+
+_ERROR_TYPES = (OSError, PermissionError, FileNotFoundError, FileExistsError,
+                NotADirectoryError, TimeoutError, ValueError, TypeError, KeyError,
+                AssertionError, AttributeError, NameError, RuntimeError, ImportError, ModuleNotFoundError)
+
+
+def _error_site(info) -> dict:
+    """Group by throw site, never by exception text, values or parameter IDs."""
+    kind = next((cls.__name__ for cls in _ERROR_TYPES if info.type is cls), "other")
+    frame = info.traceback[-1] if info.traceback else None
+    site = digest([str(frame.path), frame.lineno]) if frame is not None else None
+    summary = {"kind": kind, "site_sha256": site}
+    if isinstance(info.value, OSError) and kind != "other":
+        for key in ("errno", "winerror"):
+            value = getattr(info.value, key, None)
+            if type(value) is int and 0 <= value <= 65535:
+                summary[key] = value
+    return summary
+
+
+def _valid_error_site(value) -> bool:
+    return (type(value) is dict and {"kind", "site_sha256"} <= value.keys()
+            and value.keys() <= {"kind", "site_sha256", "errno", "winerror"}
+            and value["kind"] in ["other", *(cls.__name__ for cls in _ERROR_TYPES)]
+            and (value["site_sha256"] is None or (type(value["site_sha256"]) is str
+                 and re.fullmatch("[0-9a-f]{64}", value["site_sha256"]) is not None))
+            and all(type(value[k]) is int and 0 <= value[k] <= 65535
+                    for k in ("errno", "winerror") if k in value))
+
+
 def observe_journal(path: Path, context: dict, returncode: int | None = None) -> dict:
     """Read bounded metadata. Missing terminal evidence stays incomplete."""
     limit = context["diagnostics"]["maximum_failure_events"]
@@ -389,6 +528,10 @@ def observe_journal(path: Path, context: dict, returncode: int | None = None) ->
                 startup = row['observation']
             elif event == "failure":
                 fields = {"event", "context_sha256", "test_path", "case_name", "nodeid_sha256", "stage"}
+                if "error_site" in row:
+                    if row.get("stage") == "collection" or not _valid_error_site(row["error_site"]):
+                        raise ValueError("invalid_test_error_site")
+                    fields.add("error_site")
                 if "diagnostic_observation" in row:
                     if (probe_policy is None or row.get("test_path") not in probe_policy["producer_paths"]
                             or row.get("stage") not in {"setup", "call", "teardown"}
@@ -418,7 +561,10 @@ def observe_journal(path: Path, context: dict, returncode: int | None = None) ->
                         or not re.fullmatch(r"[a-f0-9]{64}", str(row["nodeid_sha256"]))):
                     raise ValueError("invalid_preflight_case_metadata")
             elif event == "finish":
-                if (set(row) != {"event", "context_sha256", "exitstatus", "phase_counts", "failure_events", "omitted_failure_events"}
+                fields = {"event", "context_sha256", "exitstatus", "phase_counts", "failure_events", "omitted_failure_events"}
+                if "file_phase_costs" in row:
+                    fields.add("file_phase_costs")
+                if (set(row) != fields
                         or any(type(row[k]) is not int for k in ["exitstatus", "failure_events", "omitted_failure_events"])
                         or row["failure_events"] < 0
                         or row["omitted_failure_events"] != max(0, row["failure_events"] - limit)
@@ -427,6 +573,8 @@ def observe_journal(path: Path, context: dict, returncode: int | None = None) ->
                         or any(not re.fullmatch(r"(?:setup|call|teardown):(?:passed|failed|skipped)", k)
                                or type(v) is not int or v < 0 for k, v in row["phase_counts"].items())):
                     raise ValueError("invalid_test_finish_metadata")
+                if "file_phase_costs" in row and not _valid_file_phase_costs(row["file_phase_costs"], context, row["phase_counts"]):
+                    raise ValueError("invalid_file_phase_costs")
                 finished = True
             else:
                 raise ValueError("invalid_test_journal_event")
@@ -450,18 +598,31 @@ def observe_journal(path: Path, context: dict, returncode: int | None = None) ->
 class _FailureJournal:
     def __init__(self, path: Path, context: dict):
         self.context = context
+        self.input_observer = None
         self.path = path
         self.limit = context["diagnostics"]["maximum_failure_events"]
         self.failures = 0
+        self.pending_site = None
         self.counts: Counter[str] = Counter()
         self.preparation = context.get("candidate_preflight")
         self.completed_cases = 0
         self.startup_recorded = False
+        self.file_costs = None
+        if context.get("file_cost_protocol") == FILE_COST_PROTOCOL:
+            self.file_costs = {p: {"phase_reports": 0, "call_reports": 0, "duration_us": 0}
+                               for p in context["test_paths"]}
 
     def write(self, **row: object) -> None:
+        row["context_sha256"] = digest(self.context)
+        line = json.dumps(row)
+        # json.dumps emits ASCII. Optional diagnostics must fit the existing
+        # physical line budget, including the translated newline on Windows.
+        if "file_phase_costs" in row and len(line) + len(os.linesep) > self.context["diagnostics"]["maximum_line_bytes"]:
+            del row["file_phase_costs"]
+            line = json.dumps(row)
         try:
             with self.path.open("a", encoding="utf-8") as out:
-                out.write(json.dumps({**row, "context_sha256": digest(self.context)}) + "\n")
+                out.write(line + "\n")
                 out.flush()
                 os.fsync(out.fileno())
         except OSError:
@@ -475,10 +636,19 @@ class _FailureJournal:
         return {"test_path": path, "case_name": name,
                 "nodeid_sha256": hashlib.sha256(nodeid.encode("utf-8")).hexdigest()}
 
+    def pytest_runtest_makereport(self, item, call):
+        # Observe only. The first-result hook must return None so pytest retains
+        # complete ownership of report creation and outcome classification.
+        self.pending_site = None
+        if call.excinfo is not None and self.failures < self.limit:
+            self.pending_site = (item.nodeid, call.when, _error_site(call.excinfo))
+
     def failure(self, nodeid: str, stage: str, properties: object = None) -> None:
         self.failures += 1
         if self.failures <= self.limit:
             fields = self.case_fields(nodeid)
+            if self.pending_site and self.pending_site[:2] == (nodeid, stage):
+                fields["error_site"] = self.pending_site[2]
             policy = self.context["diagnostics"].get("owned_probe_failure_observation")
             if (policy is not None and fields["test_path"] in policy["producer_paths"]
                     and stage in {"setup", "call", "teardown"}):
@@ -504,8 +674,18 @@ class _FailureJournal:
 
     def pytest_runtest_logreport(self, report):
         self.counts[report.when + ":" + report.outcome] += 1
+        if self.file_costs is not None:
+            cost = self.file_costs.get(report.nodeid.partition("::")[0])
+            duration = getattr(report, "duration", None)
+            if cost is None or type(duration) not in (float, int) or not 0 <= duration <= sys.maxsize:
+                self.file_costs = None  # Never publish a partial total as a complete observation.
+            else:
+                cost["phase_reports"] += 1
+                cost["call_reports"] += int(report.when == "call")
+                cost["duration_us"] += round(duration * 1_000_000)
         if report.failed:
             self.failure(report.nodeid, report.when, getattr(report, "user_properties", []))
+        self.pending_site = None
         if self.preparation is not None and report.when == "call" and report.passed:
             self.completed_cases += 1
             if self.completed_cases > self.preparation["maximum_cases"]:
@@ -513,9 +693,13 @@ class _FailureJournal:
             self.write(event="preflight_case", **self.case_fields(report.nodeid))
 
     def pytest_sessionfinish(self, session, exitstatus):
+        if self.input_observer is not None:
+            self.input_observer.finish()
         self.startup(session.config if session is not None else None)
+        costs = {p: row for p, row in (self.file_costs or {}).items() if row["phase_reports"]}
         self.write(event="finish", exitstatus=int(exitstatus), phase_counts=dict(self.counts),
-                   failure_events=self.failures, omitted_failure_events=max(0, self.failures - self.limit))
+                   failure_events=self.failures, omitted_failure_events=max(0, self.failures - self.limit),
+                   **({"file_phase_costs": costs} if costs else {}))
 
     def startup(self, config):
         if not self.startup_recorded and self.context['diagnostics'].get('startup_observation') is not None:
@@ -539,4 +723,18 @@ def pytest_configure(config):
             raise ValueError("invalid_launch")
     except (OSError, KeyError, ValueError, TypeError):
         raise RuntimeError("owned_test_launch_context_required") from None
-    config.pluginmanager.register(_FailureJournal(path, context), "sage-owned-failure-journal")
+    journal = _FailureJournal(path, context)
+    if "input_capture_sha256" in context:
+        from tools.core.distribution_test_readset import ENV, install
+        settings_path = Path(os.environ.pop(ENV))
+        if settings_path != path.parent / "input_capture.json":
+            raise RuntimeError("canonical_input_capture_path_mismatch")
+        settings = json.loads(settings_path.read_text(encoding="utf-8"))
+        if (digest({k: v for k, v in settings.items() if k not in {"output", "launch_context_sha256"}}) != context["input_capture_sha256"]
+                or settings["launch_context_sha256"] != digest(context)
+                or Path(settings["output"]) != path.parent / "input_readset.json"
+                or Path(settings["root"]).resolve() != Path.cwd().resolve()
+                or context["test_paths"] != [Path(settings["test_path"]).relative_to(Path.cwd()).as_posix()]):
+            raise RuntimeError("canonical_input_capture_context_mismatch")
+        journal.input_observer = install(settings)
+    config.pluginmanager.register(journal, "sage-owned-failure-journal")

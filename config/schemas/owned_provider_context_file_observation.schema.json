@@ -1,0 +1,271 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "status",
+    "binding",
+    "scope",
+    "source_observed",
+    "source_label",
+    "counts",
+    "groups",
+    "unknowns",
+    "claim_boundary",
+    "actual_accepted",
+    "origin_authenticated",
+    "production_enabled",
+    "semantic_lineage",
+    "native_project_equivalent",
+    "cache_eligible",
+    "publication_authority",
+    "source_grounded_for_inspection",
+    "one_shot_edit_ready",
+    "mutation_proposed"
+  ],
+  "properties": {
+    "version": {
+      "type": "string",
+      "const": "v1-private-provider-context-file-observation"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "PRIVATE_FILE_CONTEXT_NOT_ADMITTED",
+        "PRIVATE_FILE_CONTEXT_EMPTY_WITHIN_SELECTION",
+        "PRIVATE_FILE_SOURCE_MEMBERSHIP_UNAVAILABLE"
+      ]
+    },
+    "binding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "parent_view_sha256",
+        "full_observation_sha256",
+        "source_inventory_sha256",
+        "source_path_sha256",
+        "source_text_sha256",
+        "source_text_role",
+        "request_sha256",
+        "policy_sha256",
+        "schema_bundle_sha256"
+      ],
+      "properties": {
+        "parent_view_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "full_observation_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "source_inventory_sha256": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "source_path_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "source_text_sha256": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "source_text_role": {
+          "type": "string",
+          "const": "compiler_host_text_sha256"
+        },
+        "request_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "policy_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "schema_bundle_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        }
+      }
+    },
+    "scope": {
+      "type": "string",
+      "const": "selected_no_file_resolution_provider_occurrences"
+    },
+    "source_observed": {
+      "type": [
+        "boolean",
+        "null"
+      ],
+      "enum": [
+        true,
+        null
+      ]
+    },
+    "source_label": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "minLength": 1
+    },
+    "counts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "parent_considered",
+        "parent_selected",
+        "parent_excluded",
+        "parent_declaration_references",
+        "parent_unique_declarations",
+        "source_selected",
+        "source_excluded",
+        "source_groups",
+        "source_declaration_references",
+        "source_unique_declarations",
+        "occurrences_shown",
+        "occurrences_omitted",
+        "groups_shown",
+        "groups_omitted",
+        "shown_declaration_references",
+        "shown_unique_declarations"
+      ],
+      "properties": {
+        "parent_considered": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "parent_selected": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "parent_excluded": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "parent_declaration_references": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "parent_unique_declarations": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "source_selected": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "source_excluded": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "source_groups": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "source_declaration_references": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "source_unique_declarations": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "occurrences_shown": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "occurrences_omitted": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "groups_shown": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "groups_omitted": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "shown_declaration_references": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "shown_unique_declarations": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "groups": {
+      "$ref": "owned_provider_context_brief_observation.schema.json#/properties/groups"
+    },
+    "unknowns": {
+      "$ref": "owned_provider_context_brief_observation.schema.json#/properties/unknowns"
+    },
+    "claim_boundary": {
+      "$ref": "owned_provider_context_brief_observation.schema.json#/properties/claim_boundary"
+    },
+    "actual_accepted": {
+      "$ref": "owned_provider_context_brief_observation.schema.json#/properties/actual_accepted"
+    },
+    "origin_authenticated": {
+      "$ref": "owned_provider_context_brief_observation.schema.json#/properties/origin_authenticated"
+    },
+    "production_enabled": {
+      "$ref": "owned_provider_context_brief_observation.schema.json#/properties/production_enabled"
+    },
+    "semantic_lineage": {
+      "$ref": "owned_provider_context_brief_observation.schema.json#/properties/semantic_lineage"
+    },
+    "native_project_equivalent": {
+      "$ref": "owned_provider_context_brief_observation.schema.json#/properties/native_project_equivalent"
+    },
+    "cache_eligible": {
+      "$ref": "owned_provider_context_brief_observation.schema.json#/properties/cache_eligible"
+    },
+    "publication_authority": {
+      "$ref": "owned_provider_context_brief_observation.schema.json#/properties/publication_authority"
+    },
+    "source_grounded_for_inspection": {
+      "type": "boolean",
+      "const": false
+    },
+    "one_shot_edit_ready": {
+      "type": "boolean",
+      "const": false
+    },
+    "mutation_proposed": {
+      "type": "boolean",
+      "const": false
+    }
+  }
+}

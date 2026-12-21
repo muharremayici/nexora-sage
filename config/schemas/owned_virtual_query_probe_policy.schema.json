@@ -1,0 +1,99 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "schema",
+    "request_schema",
+    "expected_schema",
+    "observation_schema",
+    "default_enabled",
+    "production_enabled",
+    "semantic_lineage",
+    "scheme",
+    "source_scope",
+    "reference_kinds",
+    "anchor_semantics",
+    "operations",
+    "namespace",
+    "result_semantics",
+    "budget_owner"
+  ],
+  "properties": {
+    "version": {
+      "type": "string",
+      "const": "v1-private-declared-node-query-probes"
+    },
+    "schema": {
+      "type": "string",
+      "const": "config/schemas/owned_virtual_query_probe_policy.schema.json"
+    },
+    "request_schema": {
+      "type": "string",
+      "const": "config/schemas/owned_virtual_query_probe_request.schema.json"
+    },
+    "expected_schema": {
+      "type": "string",
+      "const": "config/schemas/owned_virtual_query_probe_expected.schema.json"
+    },
+    "observation_schema": {
+      "type": "string",
+      "const": "config/schemas/owned_virtual_query_probe_observation.schema.json"
+    },
+    "default_enabled": {
+      "type": "boolean",
+      "const": false
+    },
+    "production_enabled": {
+      "type": "boolean",
+      "const": false
+    },
+    "semantic_lineage": {
+      "type": "boolean",
+      "const": false
+    },
+    "scheme": {
+      "type": "string",
+      "const": "node"
+    },
+    "source_scope": {
+      "type": "string",
+      "const": "admitted_package_declaration_sourcefile"
+    },
+    "reference_kinds": {
+      "type": "array",
+      "const": [
+        "import",
+        "side_effect_import",
+        "export",
+        "import_equals",
+        "import_type"
+      ]
+    },
+    "anchor_semantics": {
+      "type": "string",
+      "const": "declared_root_taint_region"
+    },
+    "operations": {
+      "type": "array",
+      "const": [
+        "fileExists",
+        "readFile",
+        "directoryExists",
+        "getDirectories"
+      ]
+    },
+    "namespace": {
+      "type": "string",
+      "const": "closed_virtual_slash"
+    },
+    "result_semantics": {
+      "type": "string",
+      "const": "owned_virtual_absence_only"
+    },
+    "budget_owner": {
+      "type": "string",
+      "const": "existing_image_limits"
+    }
+  }
+}

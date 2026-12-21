@@ -1,9 +1,19 @@
 from __future__ import annotations
 
 import json
+import hashlib
+import math
 import os
 import re
 import time
+from tempfile import TemporaryDirectory
+from contextlib import nullcontext
+from tools.core.typescript_config_owner import collector_config_owner_inputs
+from tools.core.typescript_collector_source_envelope import (
+    build_source_envelope, normalize_source_envelope, source_observations_match,
+)
+from tools.core.typescript_collector_output import (output_request, output_arguments, read_output,
+    output_unavailable, projected_counts, display_count)
 from uuid import uuid4
 
 from collections import Counter, defaultdict
@@ -11,18 +21,25 @@ from pathlib import Path
 from typing import Any
 
 from tools.core.config import CODE_MAPS_DIR, CONFIG_DIR, CONFIG_FILE, DYNAMIC_CONFIG, RAW_DIR, REPORTS_DIR, ROOT, save_json_atomic, save_text_atomic
-from tools.core.atlas_io import load_atlas_data
+from tools.core.atlas_io import ATLAS_SELECTION_ONLY, load_atlas_data, load_atlas_data_with_identity, read_generation_file_text_identity
+from tools.core.external_target_generation import external_target_output_slug, resolve_current_external_target_generation
 from tools.core.engine_progress import EngineProgress
-from tools.core.json_io import load_json_file, load_json_object_strict
+from tools.core.json_io import load_json_file, load_json_object_strict, load_json_object_strict_cached
 from tools.core.logger import logger
 from tools.core.react_evidence import atlas_evidence_kinds, attach_react_evidence_contract, first_pattern_line
 from tools.core.report_surface_limits import report_surface_limit
 from tools.core.source_snapshot_reader import load_source_text
 from tools.core.source_snapshot_integrity import source_text_hash
-from tools.core.analysis_snapshot_lineage import write_current_atlas_lineage
+from tools.core.analysis_snapshot_lineage import load_atlas_commit, write_current_atlas_lineage
+from tools.core.atlas_integrity import validate_atlas_commit, payload_sha256
+from tools.core.source_snapshot_integrity import snapshot_hash_algorithms
 from tools.core.subprocess_telemetry import run_observed_subprocess
+from tools.core.operational_limits import react_frontier_ts_diagnostics_timeout_seconds
 from tools.core.runtime_project_scope import project_runtime_atlas
-from tools.core.typescript_source_binding import capture_compiler_library_inputs, reconcile_compiler_library_inputs
+from tools.core.typescript_source_binding import (
+    capture_compiler_library_inputs, hold_semantic_input_context,
+    project_semantic_input_gaps, reconcile_compiler_library_inputs,
+)
 
 
 REACT_EXTENSIONS = (".ts", ".tsx", ".js", ".jsx")
@@ -60,6 +77,8 @@ POLICY_PATH = CONFIG_DIR / "react_frontier_policy.json"
 _POLICY_CACHE: dict[str, Any] | None = None
 TS_DIAGNOSTICS_PATH = RAW_DIR / "ts_diagnostics.json"
 TS_COLLECTOR = CODE_MAPS_DIR / "tools" / "engines" / "ts_diagnostics_collector.cjs"
+EXTERNAL_TARGETS_DIR = CODE_MAPS_DIR / "output" / "external_targets"
+TS_DIAGNOSTICS_TIMEOUT_SECONDS = react_frontier_ts_diagnostics_timeout_seconds()
 
 
 def _policy_string_list(section: dict[str, Any], key: str) -> list[str]:
@@ -590,39 +609,165 @@ def _hot_profiler_entries(payload: Any) -> list[str]:
     return [f"{name}={duration:.1f}ms" for name, duration in sorted(rows, key=lambda item: -item[1])[:12]]
 
 
-def _collect_ts_diagnostics(timeout_seconds: int = 90, projects: list[str] | None = None, *, semantic: bool = False) -> dict[str, Any]:
+
+def _collector_workload_policy(view=None):
+    """One count-policy owner shared with Node, not source or actor authority."""
+    p = (load_json_object_strict_cached(
+        CONFIG_DIR / "analysis_snapshot_lineage_contract.json", label="Analysis snapshot lineage")
+        ["artifacts"]["ts_diagnostics"].get("collector_workload")) if view is None else view
+    if (not isinstance(p, dict) or p.get("version") != "v1"
+            or p.get("root_identity_version") != "v1-parse-root-sequence"
+            or p.get("qualification") != "counts_and_declared_deadline_only_not_coverage"):
+        raise ValueError("collector_workload_policy_unavailable")
+    diagnostics = p.get("diagnostics_per_project")
+    if not isinstance(diagnostics, dict) or set(diagnostics) != {"pipeline", "standalone"}:
+        raise ValueError("collector_workload_entrypoints_invalid")
+    if any(type(value) is not int or not 0 < value <= 2**53 - 1
+           for value in [p.get("root_files_per_project"), *diagnostics.values()]):
+        raise ValueError("collector_workload_count_invalid")
+    return {**p, "diagnostics_per_project": dict(diagnostics)}
+
+
+def _collector_timeout(value):
+    effective = react_frontier_ts_diagnostics_timeout_seconds() if value is None else value
+    if type(effective) not in (int, float) or not math.isfinite(effective) or effective <= 0:
+        raise ValueError("collector_workload_timeout_invalid")
+    return effective
+
+
+def _collector_workload_context(policy, *, semantic, timeout_seconds):
+    p = _collector_workload_policy(policy)
+    return {"version": p["version"], "policy_sha256": payload_sha256(p),
+            "entry_point": "pipeline", "mode": "semantic" if semantic else "syntax",
+            "root_files_per_project": p["root_files_per_project"],
+            "diagnostics_per_project": p["diagnostics_per_project"]["pipeline"],
+            "count_scope": "per_project", "supervisor_timeout_seconds": _collector_timeout(timeout_seconds),
+            "timeout_scope": "invocation", "qualification": p["qualification"]}
+
+
+def _diagnostic_output_request(budget, run_id, semantic):
+    policy = load_json_object_strict_cached(
+        CONFIG_DIR / "analysis_snapshot_lineage_contract.json", label="Analysis snapshot lineage")["artifacts"]["ts_diagnostics"].get("syntax_diagnostic_output_budget")
+    return output_request(budget, run_id=run_id, policy=policy, policy_sha256=payload_sha256(policy), semantic=semantic)
+
+
+def _syntax_source_envelope_settings():
+    settings = load_json_object_strict_cached(
+        CONFIG_DIR / "analysis_snapshot_lineage_contract.json", label="Analysis snapshot lineage")["artifacts"]["ts_diagnostics"]
+    return settings.get("syntax_source_byte_envelope"), settings["atlas_auxiliary_inputs"]["declaration_contract_evidence"]["supported_suffixes"]
+
+def _collect_ts_diagnostics(timeout_seconds: int | float | None = None, projects: list[str] | None = None, *, semantic: bool = False, atlas=None, _source_read_chunk_bytes=None, _output_budget=None) -> dict[str, Any]:
     if not TS_COLLECTOR.exists():
+        if _output_budget is not None: return output_unavailable("COLLECTOR_MISSING")
         return {"status": "COLLECTOR_MISSING", "path": str(TS_COLLECTOR), "summary": {"total_diagnostics": 0, "projects": 0}}
+    workload_policy = _collector_workload_policy()
+    timeout_seconds = _collector_timeout(timeout_seconds)
     run_id = str(uuid4())
+    source_request = None
+    if _source_read_chunk_bytes is not None:
+        if semantic or not isinstance(atlas, dict):
+            raise ValueError("syntax_source_envelope_requires_syntax_atlas")
+        source_policy, suffixes = _syntax_source_envelope_settings()
+        source_request = build_source_envelope(atlas, projects if projects is not None else sorted(atlas),
+            run_id=run_id, read_chunk_bytes=_source_read_chunk_bytes, policy=source_policy,
+            policy_sha256=payload_sha256(source_policy), declaration_suffixes=suffixes)
+    if _output_budget is not None:
+        _diagnostic_output_request(_output_budget, run_id, semantic)
     compiler_inputs = capture_compiler_library_inputs(CODE_MAPS_DIR, run_id) if semantic else None
+    # Explicit Atlas/target context uses compiled roots. Targetless callers
+    # without owner metadata retain their existing disk-config contract.
+    compiled_runtime = atlas is not None or "_target_root_override" in DYNAMIC_CONFIG
+    directory_owner = TemporaryDirectory(prefix="sage-ts-runtime-") if compiled_runtime else nullcontext(None)
+    with directory_owner as directory:
+        runtime_config = CONFIG_FILE
+        if directory is not None:
+            runtime_config = Path(directory) / "config.json"
+            save_json_atomic(runtime_config, {
+                "workspace_root": str(ROOT),
+                "variations": DYNAMIC_CONFIG["variations"],
+            })
+        payload = _run_ts_collector(run_id, runtime_config, TS_DIAGNOSTICS_PATH, projects=projects,
+                                    semantic=semantic, timeout_seconds=timeout_seconds,
+                                    config_owner_inputs=collector_config_owner_inputs(atlas, projects) if isinstance(atlas, dict) else None,
+                                    _workload_policy=workload_policy,
+                                    **({"_source_envelope": source_request} if source_request is not None else {}),
+                                    **({"_output_budget": _output_budget} if _output_budget is not None else {}))
+    if "collector_exit_code" in payload:
+        if compiler_inputs is not None:
+            payload["compiler_library_input_binding"] = reconcile_compiler_library_inputs(payload, compiler_inputs)
+        save_json_atomic(TS_DIAGNOSTICS_PATH, payload)
+    return payload
+
+
+def _run_ts_collector(run_id: str, config_path: Path, output_path: Path, *, projects: list[str] | None = None,
+                      semantic: bool, observe_reference_declaration: bool = False,
+                      timeout_seconds: int | float | None = None, config_owner_inputs=None, _workload_policy=None, _source_envelope=None, _output_budget=None) -> dict[str, Any]:
+    policy = _collector_workload_policy(_workload_policy)
+    timeout_seconds = _collector_timeout(timeout_seconds)
+    workload = _collector_workload_context(policy, semantic=semantic, timeout_seconds=timeout_seconds)
+    output = _diagnostic_output_request(_output_budget, run_id, semantic) if _output_budget is not None else None
+    native_output = output_path.with_name(output_path.name + ".syntax-native-" + str(uuid4()) + ".json") if output is not None else output_path
+    source_request = wire = wire_sha = None
+    if _source_envelope is not None:
+        if semantic:
+            raise ValueError("syntax_source_envelope_requires_syntax")
+        source_policy, _ = _syntax_source_envelope_settings()
+        source_request = normalize_source_envelope(_source_envelope, run_id=run_id,
+            policy=source_policy, policy_sha256=payload_sha256(source_policy))
+        wire = json.dumps(source_request, sort_keys=True, ensure_ascii=False,
+                          separators=(",", ":"), allow_nan=False).encode("utf-8")
+        wire_sha = hashlib.sha256(wire).hexdigest()
     cmd = [
         "node",
         str(TS_COLLECTOR),
         "--config",
-        str(CONFIG_FILE),
+        str(config_path),
         "--out",
-        str(TS_DIAGNOSTICS_PATH),
+        str(native_output),
         "--maxDiagnostics",
-        "250",
+        str(workload["diagnostics_per_project"]),
         "--maxFiles",
-        "260",
+        str(workload["root_files_per_project"]),
+        "--workloadEntry",
+        workload["entry_point"],
+        "--workloadPolicySha256",
+        workload["policy_sha256"],
+        "--workloadTimeoutSeconds",
+        str(timeout_seconds),
         "--semantic",
         "true" if semantic else "false",
         "--requestId",
         run_id,
     ]
+    if output is not None:
+        cmd.extend(output_arguments(output))
     if projects:
         cmd.extend(["--projects", ",".join(projects)])
+    if observe_reference_declaration:
+        cmd.extend(["--observeReferenceDeclaration", "true"])
     try:
-        safe_env = {k: v for k, v in os.environ.items() if k in {"PATH", "SYSTEMROOT", "COMSPEC", "TEMP", "TMP"}}
-        result, duration = run_observed_subprocess(
-            cmd,
-            cwd=CODE_MAPS_DIR,
-            label="react_frontier_ts_diagnostics",
-            timeout=timeout_seconds,
-            env=safe_env,
-            log=logger.info,
-        )
+        owner_directory = TemporaryDirectory(prefix="sage-ts-owner-") if config_owner_inputs or source_request is not None else nullcontext(None)
+        with owner_directory as temporary:
+            if source_request is not None:
+                source_path = Path(temporary) / "syntax-source-envelope.json"
+                if source_path.write_bytes(wire) != len(wire):
+                    raise OSError("source_envelope_write_incomplete")
+                cmd.extend(["--sourceEnvelope", str(source_path), "--sourceEnvelopeBytes", str(len(wire)),
+                            "--sourceEnvelopeSha256", wire_sha,
+                            "--sourceEnvelopeChunkBytes", str(source_request["read_chunk_bytes"])])
+            if config_owner_inputs:
+                owners_path = Path(temporary) / "config-owners.json"
+                save_json_atomic(owners_path, {"version": "v1", "collector_run_id": run_id, "projects": config_owner_inputs})
+                cmd.extend(["--configOwners", str(owners_path)])
+            safe_env = {k: v for k, v in os.environ.items() if k in {"PATH", "SYSTEMROOT", "COMSPEC", "TEMP", "TMP"}}
+            result, duration = run_observed_subprocess(
+                cmd,
+                cwd=CODE_MAPS_DIR,
+                label="react_frontier_ts_diagnostics",
+                timeout=timeout_seconds,
+                env=safe_env,
+                log=logger.info,
+            )
         logger.info(
             "React Frontier TS diagnostics collector finished rc=%s duration_seconds=%.3f timeout_seconds=%s",
             result.returncode,
@@ -630,11 +775,18 @@ def _collect_ts_diagnostics(timeout_seconds: int = 90, projects: list[str] | Non
             timeout_seconds,
         )
     except FileNotFoundError:
+        if output is not None: return output_unavailable("NODE_MISSING")
         return {"status": "NODE_MISSING", "summary": {"total_diagnostics": 0, "projects": 0}}
     if result.returncode == 124:
-        return {"status": "TIMEOUT", "timeout_seconds": timeout_seconds, "summary": {"total_diagnostics": 0, "projects": 0}}
+        if output is not None: return output_unavailable("TIMEOUT")
+        return {"status": "TIMEOUT", "timeout_seconds": timeout_seconds, "workload": workload,
+                "scope_observation": "unavailable", "summary": {"total_diagnostics": 0, "projects": 0}}
 
-    payload = load_json_file(TS_DIAGNOSTICS_PATH, {}, bypass_proxy=True)
+    if output is not None:
+        payload = read_output(native_output, result, output, payload_sha256(output))
+        if payload.get("output_status") == "UNAVAILABLE": return payload
+    else:
+        payload = load_json_file(output_path, {}, bypass_proxy=True)
     if not isinstance(payload, dict) or not payload:
         return {
             "status": "NO_OUTPUT",
@@ -645,16 +797,149 @@ def _collect_ts_diagnostics(timeout_seconds: int = 90, projects: list[str] | Non
         }
     collector_meta = payload.get("meta")
     if not isinstance(collector_meta, dict) or collector_meta.get("collector_run_id") != run_id:
+        if output is not None: return output_unavailable("STALE_OUTPUT")
         return {"status": "STALE_OUTPUT", "summary": {"total_diagnostics": 0, "projects": 0}}
+    if collector_meta.get("collector_workload") != workload:
+        if output is not None: return output_unavailable("WORKLOAD_CONTEXT_MISMATCH")
+        return {"status": "WORKLOAD_CONTEXT_MISMATCH", "workload": workload,
+                "scope_observation": "unavailable", "summary": {"total_diagnostics": 0, "projects": 0}}
+    if source_request is not None:
+        if not source_observations_match(payload, source_request, wire_sha):
+            if output is not None: return output_unavailable("SOURCE_BYTE_CONTEXT_MISMATCH")
+            return {"status": "SOURCE_BYTE_CONTEXT_MISMATCH", "scope_observation": "unavailable",
+                    "summary": {"total_diagnostics": 0, "projects": 0}}
+    else:
+        collector_meta.pop("syntax_source_byte_envelope", None)
+        project_payloads = payload.get("projects")
+        for data in project_payloads.values() if isinstance(project_payloads, dict) else []:
+            if isinstance(data, dict):
+                data.pop("source_byte_observation", None)
     payload["collector_status"] = "OK" if result.returncode == 0 else "NONZERO_EXIT"
     payload["collector_exit_code"] = result.returncode
     # Overwrite any child-provided assertion; only the invoking owner holds the
     # independently captured pre-launch inventory. This subproof is not lineage.
     payload.pop("compiler_library_input_binding", None)
-    if compiler_inputs is not None:
-        payload["compiler_library_input_binding"] = reconcile_compiler_library_inputs(payload, compiler_inputs)
-    save_json_atomic(TS_DIAGNOSTICS_PATH, payload)
     return payload
+
+
+
+def current_target_atlas_text_identity(target_root: Path, project: str, file_key: str, *,
+                                       producer_handoff=ATLAS_SELECTION_ONLY, compiler_payload=ATLAS_SELECTION_ONLY,
+                                       compiler_context=None, diagnostic_index=ATLAS_SELECTION_ONLY) -> dict:
+    """Read one ordinary TypeScript file identity from a pinned external analysis."""
+    if type(project) is not str or not project or project != project.strip() or any(c in project for c in "/\\:\0"):
+        return {"status": "UNAVAILABLE", "reason": "invalid_project"}
+    scoped, _ = project_runtime_atlas({project: {}})
+    if project not in scoped:
+        return {"status": "UNAVAILABLE", "reason": "project_outside_configured_scope"}
+    if (type(file_key) is not str or file_key != file_key.strip() or any(c in file_key for c in "\\:\0")
+            or any(part in ("", ".", "..") for part in file_key.split("/"))
+            or not file_key.lower().endswith((".ts", ".tsx")) or file_key.lower().endswith(".d.ts")):
+        return {"status": "UNAVAILABLE", "reason": "ordinary_file_key_required"}
+    if not isinstance(target_root, (str, Path)) or not str(target_root).strip():
+        return {"status": "UNAVAILABLE", "reason": "target_root_unavailable"}
+    try:
+        target = Path(target_root).expanduser().resolve(strict=True)
+        if not target.is_dir():
+            return {"status": "UNAVAILABLE", "reason": "target_root_unavailable"}
+        namespace = EXTERNAL_TARGETS_DIR / external_target_output_slug(str(target))
+        generation, pointer, reason = resolve_current_external_target_generation(namespace, expected_target_root=target)
+        if generation is None:
+            return {"status": "UNAVAILABLE", "reason": reason.partition(":")[0]}
+        return read_generation_file_text_identity(generation, pointer, target, project, file_key,
+                                                  producer_handoff=producer_handoff, compiler_payload=compiler_payload,
+                                                  compiler_context=compiler_context, diagnostic_index=diagnostic_index)
+    except (OSError, RuntimeError, ValueError):
+        return {"status": "UNAVAILABLE", "reason": "generation_unavailable"}
+
+
+def local_typescript_reference_report(project: str, *, target_root: Path | None = None) -> dict[str, Any]:
+    """Report only local reference observations from one explicitly requested project."""
+    def unavailable(reason):
+        return {"status": "UNAVAILABLE", "reason": reason, "targets": []}
+
+    try:
+        if target_root is None:
+            config = load_json_object_strict(CONFIG_FILE)
+            workspace_root = config.get("workspace_root")
+            variations = config.get("variations")
+            atlas = load_atlas_data()
+            raw_dir = RAW_DIR
+        else:
+            target_root = target_root.expanduser().resolve()
+            if not target_root.is_dir():
+                return unavailable("target_root_unavailable")
+            namespace = EXTERNAL_TARGETS_DIR / external_target_output_slug(str(target_root))
+            generation, pointer, reason = resolve_current_external_target_generation(namespace, expected_target_root=target_root)
+            if generation is None:
+                return unavailable(reason.partition(":")[0])
+            raw_dir = generation / ".raw"
+            captured = load_atlas_data_with_identity(raw_dir)
+            storage = pointer.get("sqlite")
+            expected_sha = storage.get("atlas_payload_sha256") if isinstance(storage, dict) else None
+            if captured.source != "sqlite_primary" or not expected_sha or captured.identity != f"sqlite:{expected_sha}":
+                return unavailable("current_generation_atlas_mismatch")
+            atlas = captured.data
+            workspace_root = str(target_root)
+        scoped, _ = project_runtime_atlas(atlas)
+        if not isinstance(project, str) or not project.strip() or project not in scoped:
+            return unavailable("project_outside_configured_scope")
+        if target_root is not None:
+            metadata = scoped[project].get("project")
+            declared = metadata.get("root") if isinstance(metadata, dict) else None
+            if not isinstance(declared, str) or not Path(declared).is_absolute():
+                return unavailable("project_root_unavailable")
+            project_root = Path(declared).resolve()
+            if not project_root.is_relative_to(target_root) or not project_root.is_dir():
+                return unavailable("project_root_outside_target_or_missing")
+            variation = project_root.relative_to(target_root).as_posix()
+        else:
+            if not isinstance(variations, dict) or not isinstance(variations.get(project), str):
+                return unavailable("project_outside_configured_scope")
+            variation = variations[project]
+        commit = load_atlas_commit(raw_dir)
+        if not commit or not all(check["passed"] for check in validate_atlas_commit(atlas, commit)):
+            return unavailable("atlas_commit_unavailable_or_stale")
+        if not TS_COLLECTOR.is_file():
+            return unavailable("COLLECTOR_MISSING")
+        policies = {"lineage": load_json_object_strict(CONFIG_DIR / "analysis_snapshot_lineage_contract.json"),
+                    "algorithms": snapshot_hash_algorithms()}
+        run_id = str(uuid4())
+        inventory = capture_compiler_library_inputs(CODE_MAPS_DIR, run_id)
+        if (inventory.get("status") != "captured" or inventory.get("collector_run_id") != run_id
+                or inventory.get("authority") != "producer_preinvocation_installation_capture"):
+            return unavailable("compiler_library_inventory_unavailable")
+        held = hold_semantic_input_context(atlas_commit=commit, collector_run_id=run_id, projects=[project],
+                                           compiler_inputs=inventory, policy_inputs=policies)
+        with TemporaryDirectory(prefix="sage-ts-reference-") as directory:
+            root = Path(directory)
+            local_config, output = root / "config.json", root / "diagnostics.json"
+            # The collector resolves workspace_root against its installation. Supplying only
+            # the selected variation preserves its exact key without CSV or case folding.
+            save_json_atomic(local_config, {"workspace_root": workspace_root, "variations": {project: variation}})
+            payload = _run_ts_collector(run_id, local_config, output, semantic=True, observe_reference_declaration=True,
+                config_owner_inputs=collector_config_owner_inputs({project: atlas[project]}))
+        if payload.get("collector_status") != "OK":
+            return unavailable(payload.get("collector_status") or payload["status"])
+        gaps = project_semantic_input_gaps(payload, atlas, expected_context=held, local_reference_project=project)
+        if gaps["context_code"]:
+            return unavailable(gaps["context_code"])
+        if "local_empty_reference_declaration" in gaps:
+            return {"status": "OBSERVED", "authority": "observation_only", "project": project,
+                    "targets": [], "declaration": gaps["local_empty_reference_declaration"]}
+        targets = gaps.get("local_reference_targets")
+        if not targets:
+            target = gaps.get("local_reference_target")
+            if not target or not target["file"]:
+                return unavailable("local_reference_targets_unavailable")
+            targets = [target]
+        report = {"status": "OBSERVED", "authority": "observation_only", "project": project, "targets": targets}
+        if "local_reference_targets_omitted" in gaps:
+            report.update(shown=len(targets), omitted=gaps["local_reference_targets_omitted"])
+        return report
+    except (OSError, KeyError, ValueError, TypeError) as error:
+        logger.debug("Local TypeScript report input unavailable", exc_info=error)
+        return unavailable("local_reference_inputs_unavailable")
 
 
 def _ts_diagnostic_findings(ts_payload: dict[str, Any]) -> list[dict[str, Any]]:
@@ -805,6 +1090,7 @@ def _evidence_readiness(
             "profiler_evidence_files": len(profiler_evidence),
             "typescript_collector_status": collector_status,
             "typescript_diagnostics_total": int((ts_summary or {}).get("total_diagnostics", 0) or 0),
+            **projected_counts(ts_diagnostics, readiness=True),
         },
         "expected_artifacts": {
             "bundle_stats_names": artifact_policy["bundle_stats_names"],
@@ -866,7 +1152,7 @@ def run_react_frontier_intelligence() -> dict[str, Any]:
     progress.phase("evidence_import")
     bundle_evidence, bundle_findings = _bundle_evidence(projects)
     profiler_evidence, profiler_findings = _profiler_evidence(projects)
-    ts_diagnostics = _collect_ts_diagnostics(projects=projects)
+    ts_diagnostics = _collect_ts_diagnostics(projects=projects, atlas=canonical_atlas)
     ts_lineage = write_current_atlas_lineage(
         artifact_id="ts_diagnostics",
         producer="tools.engines.react_frontier_intelligence",
@@ -901,6 +1187,7 @@ def run_react_frontier_intelligence() -> dict[str, Any]:
         "profiler_evidence_files": len(profiler_evidence),
         "ts_diagnostics_total": (ts_diagnostics.get("summary", {}) or {}).get("total_diagnostics", 0),
         "ts_diagnostics_projects_with_errors": (ts_diagnostics.get("summary", {}) or {}).get("projects_with_errors", 0),
+        **projected_counts(ts_diagnostics),
         "ts_correlated_findings": ts_correlated_findings,
         "primary_report_finding_limit": primary_limit,
         "truncated_in_primary_report": max(0, len(sorted_findings) - primary_limit),
@@ -981,6 +1268,7 @@ def _render_evidence_readiness_markdown(payload: dict[str, Any]) -> str:
         f"- Needs evidence: `{summary.get('needs_evidence_projects', 0)}`",
         f"- Bundle evidence files: `{summary.get('bundle_evidence_files', 0)}`",
         f"- React profiler evidence files: `{summary.get('profiler_evidence_files', 0)}`",
+        f"- TypeScript diagnostics: {display_count(summary.get('typescript_diagnostics_total', 0))}",
         f"- TypeScript collector: `{summary.get('typescript_collector_status', 'UNKNOWN')}`",
         f"- TypeScript source binding: `{summary.get('typescript_snapshot_binding', 'UNAVAILABLE')}` (checked syntax only)",
         "",
@@ -1016,8 +1304,8 @@ def _render_markdown(payload: dict[str, Any]) -> str:
         f"- Medium risk: `{summary.get('medium_risk', 0)}`",
         f"- Bundle evidence files: `{summary.get('bundle_evidence_files', 0)}`",
         f"- React profiler evidence files: `{summary.get('profiler_evidence_files', 0)}`",
-        f"- TypeScript diagnostics: `{summary.get('ts_diagnostics_total', 0)}`",
-        f"- TypeScript projects with errors: `{summary.get('ts_diagnostics_projects_with_errors', 0)}`",
+        f"- TypeScript diagnostics: `{display_count(summary.get('ts_diagnostics_total', 0))}`",
+        f"- TypeScript projects with errors: `{display_count(summary.get('ts_diagnostics_projects_with_errors', 0))}`",
         "",
         "## Dimensions",
         "",
@@ -1052,5 +1340,23 @@ def _render_markdown(payload: dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def main(argv=None) -> int:
+    import argparse
+    from contextlib import redirect_stdout
+    import sys
+
+    parser = argparse.ArgumentParser(description="React Frontier Intelligence")
+    parser.add_argument("--local-reference-report", metavar="PROJECT",
+                        help="Print a bounded list of TypeScript project references, with counts when the list exceeds two targets.")
+    args = parser.parse_args(argv)
+    if args.local_reference_report is None:
+        run_react_frontier_intelligence()
+        return 0
+    with redirect_stdout(sys.stderr):
+        report = local_typescript_reference_report(args.local_reference_report)
+    print(json.dumps(report, ensure_ascii=True, indent=2))
+    return 0 if report["status"] == "OBSERVED" else 1
+
+
 if __name__ == "__main__":
-    run_react_frontier_intelligence()
+    raise SystemExit(main())

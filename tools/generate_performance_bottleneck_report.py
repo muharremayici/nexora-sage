@@ -351,6 +351,45 @@ def render_markdown(payload: dict[str, Any]) -> str:
 
 
 def main() -> int:
+    if len(sys.argv) > 1:
+        import argparse
+        from tools.core.json_io import load_json_object_strict
+        from tools.core.source_state_identity import source_state_identity
+        from tools.core.release_proof_steps import load_release_proof_steps
+        from tools.core.release_candidate_preflight import (
+            FAMILY_BUDGET_PROFILE, FAMILY_COST_INPUT_PATH,
+            canonical_family_budget_inventory, family_budget_readiness_observation,
+        )
+        from tools.core.distribution_test_execution import digest
+        from tools.core.unmanaged_atomic_io import native_filesystem_path, save_unmanaged_json_atomic
+
+        parser = argparse.ArgumentParser(description="Explicit release-family cost planning; no tests or reuse admission")
+        parser.add_argument("--family-budget-costs", type=Path, required=True)
+        args = parser.parse_args()
+        # This is an explicitly selected cost ledger, never a recursive report scan.
+        policy = load_json_object_strict(CODE_MAPS_DIR / "config/pipeline_execution_policy.json",
+                                        label="Pipeline execution policy")
+        profile = policy["release_proof_timeout_profiles"][FAMILY_BUDGET_PROFILE]
+        if Path(native_filesystem_path(args.family_budget_costs)).stat().st_size > profile["maximum_input_bytes"]:
+            raise ValueError("family_cost_inputs_oversized")
+        costs = load_json_object_strict(args.family_budget_costs, label="Explicit family cost observations")
+        if (costs.get("schema") != "nexora_release_family_cost_observations_v1"
+                or not isinstance(costs.get("families"), dict) or not costs.get("evidence")):
+            raise ValueError("invalid_family_cost_observations")
+        steps = load_release_proof_steps()
+        inventory = canonical_family_budget_inventory(CODE_MAPS_DIR, steps)
+        source = source_state_identity()
+        inputs = {"schema": "nexora_release_family_cost_inputs_v1",
+                  "authority": "planning_only_no_test_reuse_or_publication",
+                  "source_fingerprint": source["fingerprint"],
+                  "inventory_sha256": digest(inventory), "policy_sha256": digest(profile),
+                  "families": costs["families"], "evidence": costs["evidence"],
+                  "limitations": costs.get("limitations", [])}
+        save_unmanaged_json_atomic(CODE_MAPS_DIR / FAMILY_COST_INPUT_PATH, inputs)
+        report = family_budget_readiness_observation(root=CODE_MAPS_DIR, steps=steps, source=source)
+        save_unmanaged_json_atomic(CODE_MAPS_DIR / FAMILY_COST_INPUT_PATH.replace("active_inputs.json", "latest_assessment.json"), report)
+        print(json.dumps(report, ensure_ascii=False))
+        return 0 if report["status"] == "BUDGET_PLAN_READY" else 2
     payload = build_report()
     save_json_atomic(RAW_PATH, payload)
     save_text_atomic(REPORT_PATH, render_markdown(payload))

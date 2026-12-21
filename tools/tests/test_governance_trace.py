@@ -306,3 +306,20 @@ class GovernanceTraceTests(unittest.TestCase):
         self.assertEqual(trace["status"], "recorded")
         self.assertEqual(trace["trace_id"], "sage-trace-packet")
         self.assertNotIn("source", trace)
+
+
+def test_pipeline_trace_omits_raw_external_scope_plan(tmp_path):
+    db_path = tmp_path / "codemaps.db"
+    event = record_trace_event(
+        event_type="pipeline_invocation",
+        details={
+            "external_scope_stage": "atlas",
+            "external_scope_raw_plan": {"source": "do not persist"},
+        },
+        db_path=db_path,
+    )
+    expected = {"external_scope_stage": "atlas", "omitted_detail_key_count": 1}
+    assert event["details"] == expected
+    stored = load_trace_events(trace_id=event["trace_id"], db_path=db_path)
+    assert len(stored) == 1
+    assert stored[0]["details"] == expected

@@ -7,6 +7,8 @@ from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from tools.core.external_execution_scope import PLAN_FIELDS
+
 ROOT = Path(__file__).resolve().parents[2]
 CONTRACT_PATH = ROOT / "config" / "governance_trace_contract.json"
 MCP_SERVER_PATH = ROOT / "tools" / "mcp" / "server.py"
@@ -191,6 +193,8 @@ def evaluate_governance_trace_contract(
             "scope_unresolved_project_candidate_count", "scope_mismatch_reasons",
             "scope_consumer_checks", "scope_evidence_artifact",
         }
+        pipeline_detail_fields.update(
+            {"external_scope_" + key for key in PLAN_FIELDS} | {"external_scope_stage"})
         required_trace_fields = {
             "trace_id", "principal", "tool_name", "context_fingerprint",
             "policy_version", "retry_count", "latency_ms", "outcome", "failure_layer",

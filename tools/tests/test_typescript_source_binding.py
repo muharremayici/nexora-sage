@@ -1168,6 +1168,8 @@ def test_frontier_owner_captures_before_launch_and_overwrites_child_authority(tm
     def launch(command, **kwargs):
         events.append("launch")
         assert command[command.index("--semantic") + 1] == str(semantic).lower()
+        payload["meta"]["collector_workload"] = frontier._collector_workload_context(
+            frontier._collector_workload_policy(), semantic=semantic, timeout_seconds=kwargs["timeout"])
         assert set(kwargs["env"]) <= {"PATH", "SYSTEMROOT", "COMSPEC", "TEMP", "TMP"}
         return SimpleNamespace(returncode=0, stdout="", stderr=""), 0.01
     monkeypatch.setattr(frontier, "uuid4", lambda: "library-input")
@@ -1184,21 +1186,37 @@ def test_frontier_owner_captures_before_launch_and_overwrites_child_authority(tm
         assert "compiler_library_input_binding" not in result
 
 
-def test_real_frontier_semantic_invocation_persists_owner_reconciliation(tmp_path, monkeypatch):
+@pytest.mark.parametrize("compiled_target", [False, True], ids=["persisted", "compiled-target"])
+def test_real_frontier_semantic_invocation_persists_owner_reconciliation(tmp_path, monkeypatch, compiled_target):
     from tools.engines import react_frontier_intelligence as frontier
-    # Build the same target fixture, then exercise the real Python -> Node ->
-    # managed artifact path, not just the standalone comparison helper.
-    collect(tmp_path, {"a.ts": "export const x: number = 'invalid';"}, project_config={"files": ["a.ts"]})
-    monkeypatch.setattr(frontier, "CONFIG_FILE", tmp_path / "runtime.json")
-    monkeypatch.setattr(frontier, "TS_DIAGNOSTICS_PATH", tmp_path / "owned.json")
-    saved = []
-    monkeypatch.setattr(frontier, "save_json_atomic", lambda path, payload: saved.append(deepcopy(payload)))
+
+    # Exercise the real collector with a fixture-owned target in both runtime routes.
+    workspace = tmp_path / "repo"
+    workspace.mkdir()
+    (workspace / "a.ts").write_text("export const x: number = 'invalid';", encoding="utf-8")
+    (workspace / "tsconfig.json").write_text(json.dumps({"files": ["a.ts"]}), encoding="utf-8")
+    persisted_config = tmp_path / "runtime.json"
+    output = tmp_path / "owned.json"
+    variations = {"MAIN": "."}
+    runtime = {"variations": variations}
+    if compiled_target:
+        runtime["_target_root_override"] = {"enabled": True, "target_root": str(workspace)}
+    else:
+        persisted_config.write_text(json.dumps({
+            "workspace_root": str(workspace),
+            "variations": variations,
+        }), encoding="utf-8")
+    monkeypatch.setattr(frontier, "ROOT", workspace)
+    monkeypatch.setattr(frontier, "DYNAMIC_CONFIG", runtime)
+    monkeypatch.setattr(frontier, "CONFIG_FILE", persisted_config)
+    monkeypatch.setattr(frontier, "TS_DIAGNOSTICS_PATH", output)
+
     result = frontier._collect_ts_diagnostics(semantic=True)
     assert result["collector_status"] == "OK"
     binding = result["compiler_library_input_binding"]
-    assert binding["status"] == "MATCHED_POSITIVE_READS", binding
+    assert binding["status"] == "MATCHED_POSITIVE_READS", binding["errors"]
     assert binding["collector_run_id"] == result["meta"]["collector_run_id"]
-    assert saved == [result]
+    assert json.loads(output.read_text(encoding="utf-8")) == result
 
 
 def test_real_collector_binds_exact_parsed_content_including_bom_and_crlf(tmp_path, checked):
@@ -4052,3 +4070,741 @@ def test_stream_js_stager_owns_metadata_copy_through_completion(stream_js_contex
     assert not any('error' in row for row in out['events']) and out['consumer_calls']==1
     assert out['consumer_result'][0]['sha256']==hashlib.sha256(c['capsule'].library_bytes()['lib.d.ts']).hexdigest()
     assert out['events'][-1]['snapshot']['actual_transfer'] is False
+
+
+def _metadata_syntax_auxiliary_case(root, name="types.d.ts", text="\ufeffdeclare const value: number;\r\n"):
+    """Stored metadata only: no files, Node or compiler process are produced."""
+    root_name = root.as_posix()
+    raw = text.encode("utf8")
+    sha = hashlib.sha256(raw).hexdigest()
+    row = {"file": name, "sha256": sha, "md5": hashlib.md5(raw).hexdigest()}
+    payload = {"collector_status": "OK",
+        "meta": {"execution_scope": {"requested_projects": ["MAIN"], "analyzed_projects": ["MAIN"]}},
+        "projects": {"MAIN": {"project_root": root_name, "status": "OK_SYNTAX_ONLY", "mode": "syntax",
+            "checked_source_manifest": {"version": "v1", "hash_basis": "sha256_utf8_source_text",
+                "scope": "checked_syntax_files_only", "complete": True, "files": [row]},
+            "summary": {"root_files_total": 1, "root_files_checked": 1}, "diagnostics": []}}}
+    atlas = {"MAIN": {"project": {"root": root_name}, "files": {},
+        "typescript_auxiliary_inputs": {"version": "v1", "status": "captured",
+            "scope": "owned_walk_positive_inputs_only", "negative_resolution_authority": False,
+            "project_root": root_name, "files": {name: {"status": "ok", "canonical_file_path": True,
+                "size_bytes": len(raw), "raw_sha256": sha,
+                "host_text_sha256": hashlib.sha256(text.removeprefix("\ufeff").encode("utf8")).hexdigest()}}}}}
+    return payload, atlas
+
+
+@pytest.mark.parametrize("name,text,inventory_status", [
+    ("types.d.ts", "declare const value: number;\n", "captured"),
+    ("types.d.mts", "\ufeffexport interface Value {}\r\n", "captured"),
+    ("types.d.cts", "export declare const value: number;\r\n", "partial"),
+])
+def test_syntax_auxiliary_declaration_exact_text_role(tmp_path, name, text, inventory_status):
+    payload, atlas = _metadata_syntax_auxiliary_case(tmp_path, name, text)
+    atlas["MAIN"]["typescript_auxiliary_inputs"]["status"] = inventory_status
+    assert checked_source_errors(payload, atlas) == []
+
+
+@pytest.mark.parametrize("case", [
+    "digest", "missing_digest", "root", "status", "canonical", "policy",
+    "nondeclaration", "conflict", "inventory", "partial", "unsafe", "duplicate",
+    "diagnostic", "host_field", "host_observed", "wrong_policy",
+])
+def test_syntax_auxiliary_declaration_refusals(tmp_path, monkeypatch, case):
+    from tools.core import typescript_source_binding as binding
+    payload, atlas = _metadata_syntax_auxiliary_case(tmp_path)
+    project = payload["projects"]["MAIN"]
+    manifest = project["checked_source_manifest"]
+    auxiliary = atlas["MAIN"]["typescript_auxiliary_inputs"]
+    entry = auxiliary["files"]["types.d.ts"]
+    if case == "digest": entry["raw_sha256"] = "0" * 64
+    elif case == "missing_digest": entry.pop("raw_sha256")
+    elif case == "root": auxiliary["project_root"] = (tmp_path / "other").as_posix()
+    elif case == "status": entry["status"] = "unreadable"
+    elif case == "canonical": entry["canonical_file_path"] = False
+    elif case in {"policy", "wrong_policy"}:
+        policy = deepcopy(binding._binding_lineage_policy())
+        settings = policy["artifacts"]["ts_diagnostics"]
+        if case == "policy": settings.pop("syntax_auxiliary_declaration_binding")
+        else: settings["syntax_auxiliary_declaration_binding"]["atlas_digest_field"] = "host_text_sha256"
+        monkeypatch.setattr(binding, "_binding_lineage_policy", lambda: policy)
+    elif case == "nondeclaration":
+        auxiliary["files"]["a.ts"] = auxiliary["files"].pop("types.d.ts")
+        manifest["files"][0]["file"] = "a.ts"
+    elif case == "conflict": atlas["MAIN"]["files"]["types.d.ts"] = {"hash": "f" * 64}
+    elif case == "inventory": atlas["MAIN"].pop("typescript_auxiliary_inputs")
+    elif case == "partial": manifest["complete"] = False
+    elif case == "unsafe": manifest["files"][0]["file"] = "../types.d.ts"
+    elif case == "duplicate":
+        manifest["files"].append(deepcopy(manifest["files"][0]))
+        project["summary"].update(root_files_total=2, root_files_checked=2)
+    elif case == "diagnostic": project["diagnostics"] = [{"file": "not-checked.ts"}]
+    elif case == "host_field": entry["raw_sha256"] = entry["host_text_sha256"]
+    elif case == "host_observed": manifest["files"][0]["sha256"] = entry["host_text_sha256"]
+    errors = checked_source_errors(payload, atlas)
+    assert errors
+    if case == "partial": assert "typescript:MAIN:checked_scope_unavailable" in errors
+    elif case == "unsafe": assert "typescript:MAIN:unsafe_or_duplicate_checked_file" in errors
+    elif case == "duplicate": assert "typescript:MAIN:unsafe_or_duplicate_checked_file" in errors
+    elif case == "diagnostic": assert "typescript:MAIN:diagnostic_outside_checked_inventory" in errors
+    else: assert any("source_content_mismatch:" in item for item in errors)
+
+
+@pytest.mark.parametrize("kind", ["md5", "sha256", "both_roles"])
+def test_syntax_auxiliary_indexed_source_and_consistent_dual_role(tmp_path, kind):
+    payload, atlas = _metadata_syntax_auxiliary_case(tmp_path)
+    row = payload["projects"]["MAIN"]["checked_source_manifest"]["files"][0]
+    if kind == "both_roles":
+        atlas["MAIN"]["files"]["types.d.ts"] = {"hash": row["sha256"]}
+    else:
+        row["file"] = "ordinary.ts"
+        atlas["MAIN"].pop("typescript_auxiliary_inputs")
+        atlas["MAIN"]["files"]["ordinary.ts"] = {"hash": row[kind]}
+    assert checked_source_errors(payload, atlas) == []
+
+
+def test_syntax_auxiliary_does_not_authorize_semantic_context(tmp_path):
+    payload, atlas = _metadata_syntax_auxiliary_case(tmp_path)
+    project = payload["projects"]["MAIN"]
+    project.update(mode="semantic", status="OK", semantic_context={
+        "observations_complete": True, "snapshot_bound": True, "native_project_equivalent": True})
+    assert "typescript:MAIN:semantic_context_not_snapshot_bound" in checked_source_errors(payload, atlas)
+
+
+def test_syntax_auxiliary_native_receipt_and_frontier_boundary(tmp_path):
+    from tools.engines.react_frontier_intelligence import (
+        _ts_diagnostic_findings, _enrich_findings_with_ts_diagnostics,
+    )
+    payload, atlas = _metadata_syntax_auxiliary_case(tmp_path)
+    payload["projects"]["MAIN"]["diagnostics"] = [
+        {"file": "types.d.ts", "line": 2, "code": 1036, "message": "Synthetic syntax diagnostic"}
+    ]
+    raw_dir = tmp_path / "bound"
+    receipt = write_receipt(raw_dir, payload, atlas)
+    assert receipt["status"] == "COMPLETE", receipt["errors"]
+    binding, _, errors = receipt_binding(raw_dir=raw_dir, artifact_id="ts_diagnostics",
+        artifact_payload=payload, expected_snapshot_id=receipt["atlas_snapshot_id"])
+    assert binding == "BOUND" and errors == []
+    findings = _ts_diagnostic_findings(payload)
+    assert len(findings) == 1
+    assert findings[0]["file"] == "types.d.ts"
+    assert findings[0]["risk"] == "compiler_reported_syntax_failure"
+    assert findings[0]["evidence_scope"] == "checked_syntax_files_only"
+    original = [{"file": "types.d.ts", "score": 7, "evidence_kind": "heuristic"}]
+    assert _enrich_findings_with_ts_diagnostics(original, payload) == (original, 0)
+    partial = deepcopy(payload)
+    partial["projects"]["MAIN"]["checked_source_manifest"]["complete"] = False
+    refused = write_receipt(tmp_path / "partial", partial, atlas)
+    assert refused["status"] == "BLOCKED"
+    assert "typescript:MAIN:checked_scope_unavailable" in refused["errors"]
+
+
+def _workload_runtime_fixture(tmp_path, *, invalid=False):
+    root = tmp_path / "workload-repo"
+    root.mkdir()
+    sources = {"a.ts": "export const a = ;\n" if invalid else "export const a = 1;\n",
+               "café.ts": "export const b = 2;\n"}
+    for name, text in sources.items():
+        (root / name).write_bytes(text.encode("utf8"))
+    (root / "tsconfig.json").write_text('{"include":["*.ts"]}', encoding="utf8")
+    config = tmp_path / "workload-runtime.json"
+    config.write_text(json.dumps({"workspace_root": str(root), "variations": {"MAIN": "."}}), encoding="utf8")
+    return root, config, sources
+
+
+def _workload_no_acquisition_preload(tmp_path):
+    preload, marker = tmp_path / "deny-typescript.cjs", tmp_path / "typescript-loaded"
+    preload.write_text(
+        "const Module=require('node:module');const fs=require('node:fs');const load=Module._load;"
+        "Module._load=function(name,...args){if(name==='typescript'){fs.writeFileSync("
+        + json.dumps(str(marker)) + ",'unexpected');throw new Error('compiler_acquisition_forbidden');}"
+        "return load.call(this,name,...args)};", encoding="utf8")
+    return preload, marker
+
+
+@pytest.mark.parametrize("flag,value", [
+    ("maxFiles", "0"), ("maxFiles", "-1"), ("maxFiles", "NaN"),
+    ("maxFiles", "Infinity"), ("maxFiles", "1.5"), ("maxFiles", None),
+    ("maxDiagnostics", "0"),
+])
+def test_collector_workload_invalid_argument_precedes_acquisition(tmp_path, flag, value):
+    preload, marker = _workload_no_acquisition_preload(tmp_path)
+    output = tmp_path / "must-not-exist.json"
+    command = ["node", "--require", str(preload), str(CODE_MAPS_DIR / "tools/engines/ts_diagnostics_collector.cjs"),
+               "--config", str(tmp_path / "missing-config.json"), "--out", str(output), "--" + flag]
+    if value is not None:
+        command.append(value)
+    result = subprocess.run(command, cwd=CODE_MAPS_DIR, capture_output=True, text=True, timeout=30)
+    assert result.returncode != 0
+    assert "collector_workload_argument_invalid:" + flag in result.stderr
+    assert not marker.exists() and not output.exists()
+
+
+@pytest.mark.parametrize("case", ["zero_timeout", "infinite_timeout", "boolean_timeout", "invalid_policy"])
+def test_collector_workload_python_rejects_before_preparation(tmp_path, monkeypatch, case):
+    from tools.engines import react_frontier_intelligence as frontier
+    def forbidden(*args, **kwargs):
+        pytest.fail("invalid workload must fail before library capture or child launch")
+    monkeypatch.setattr(frontier, "capture_compiler_library_inputs", forbidden)
+    monkeypatch.setattr(frontier, "run_observed_subprocess", forbidden)
+    value = {"zero_timeout": 0, "infinite_timeout": float("inf"), "boolean_timeout": True}.get(case, 90)
+    if case == "invalid_policy":
+        from tools.core.json_io import load_json_object_strict
+        policy = load_json_object_strict(CODE_MAPS_DIR / "config/analysis_snapshot_lineage_contract.json")
+        policy["artifacts"]["ts_diagnostics"]["collector_workload"]["root_files_per_project"] = 0
+        monkeypatch.setattr(frontier, "load_json_object_strict_cached", lambda *args, **kwargs: policy)
+    with pytest.raises(ValueError, match="collector_workload_"):
+        frontier._collect_ts_diagnostics(timeout_seconds=value, semantic=True)
+
+
+@pytest.mark.parametrize("case", ["defaults", "partial", "diagnostic", "semantic", "pipeline"])
+def test_collector_workload_scope_and_python_node_agreement(tmp_path, case):
+    from tools.engines import react_frontier_intelligence as frontier
+    from tools.core.atlas_integrity import payload_sha256
+    root, config, sources = _workload_runtime_fixture(tmp_path, invalid=case == "diagnostic")
+    output = tmp_path / "workload-output.json"
+    if case == "pipeline":
+        payload = frontier._run_ts_collector("workload-pipeline", config, output, semantic=False)
+        assert payload["collector_status"] == "OK", payload
+    else:
+        command = ["node", str(CODE_MAPS_DIR / "tools/engines/ts_diagnostics_collector.cjs"),
+                   "--config", str(config), "--out", str(output), "--requestId", "workload-standalone"]
+        if case in {"partial", "semantic"}: command += ["--maxFiles", "1"]
+        if case == "diagnostic": command += ["--maxDiagnostics", "1"]
+        if case == "semantic": command += ["--semantic", "true"]
+        result = subprocess.run(command, cwd=CODE_MAPS_DIR, capture_output=True, text=True, timeout=30)
+        assert result.returncode == 0, result.stderr
+        payload = json.loads(output.read_text(encoding="utf8"))
+        payload["collector_status"] = "OK"
+    context = payload["meta"]["collector_workload"]
+    assert context["policy_sha256"] == payload_sha256(frontier._collector_workload_policy())
+    assert context["count_scope"] == "per_project" and context["timeout_scope"] == "invocation"
+    assert context["qualification"] == "counts_and_declared_deadline_only_not_coverage"
+    if case == "pipeline":
+        assert context["entry_point"] == "pipeline" and context["diagnostics_per_project"] == 250
+        assert context["supervisor_timeout_seconds"] == frontier.TS_DIAGNOSTICS_TIMEOUT_SECONDS == 90
+    else:
+        assert context["entry_point"] == "standalone" and context["supervisor_timeout_seconds"] is None
+        assert context["diagnostics_per_project"] == (1 if case == "diagnostic" else 300)
+    project = payload["projects"]["MAIN"]
+    if case == "semantic":
+        assert context["mode"] == project["mode"] == "semantic"
+        assert "scope_observation" not in project
+        assert project["checked_source_manifest"]["scope"] == "semantic_context_not_snapshot_bound"
+        return
+    scope = project["scope_observation"]
+    checked = project["checked_source_manifest"]["files"]
+    assert scope["pre_cap_roots"]["entries"] == 2
+    assert scope["checked_roots"]["entries"] == len(checked)
+    assert scope["authority"] == "observed_names_not_snapshot_admission"
+    if case in {"partial", "diagnostic"}:
+        assert project["checked_source_manifest"]["complete"] is False
+        assert ("root_limit" if case == "partial" else "diagnostic_limit") in scope["stop_reasons"]
+        atlas = {"MAIN": {"project": {"root": root.as_posix()}, "files": {
+            name: {"hash": hashlib.sha256(text.encode("utf8")).hexdigest()} for name, text in sources.items()}}}
+        assert "typescript:MAIN:checked_scope_unavailable" in checked_source_errors(payload, atlas)
+    else:
+        assert project["checked_source_manifest"]["complete"] is True
+        assert scope["pre_cap_roots"] == scope["selected_roots"] == scope["checked_roots"]
+        assert scope["stop_reasons"] == []
+        digest = hashlib.sha256((scope["version"] + "\0").encode())
+        for row in checked:
+            raw = row["file"].encode("utf8")
+            digest.update(str(len(raw)).encode() + b":" + raw + b"\0")
+        assert scope["pre_cap_roots"]["sha256"] == digest.hexdigest()
+
+
+def test_collector_workload_node_policy_mismatch_precedes_acquisition(tmp_path):
+    preload, marker = _workload_no_acquisition_preload(tmp_path)
+    output = tmp_path / "must-not-exist.json"
+    result = subprocess.run(["node", "--require", str(preload),
+        str(CODE_MAPS_DIR / "tools/engines/ts_diagnostics_collector.cjs"),
+        "--config", str(tmp_path / "missing.json"), "--out", str(output),
+        "--workloadEntry", "pipeline", "--workloadPolicySha256", "0" * 64,
+        "--workloadTimeoutSeconds", "90"], cwd=CODE_MAPS_DIR, capture_output=True, text=True, timeout=30)
+    assert result.returncode != 0 and "collector_workload_policy_mismatch" in result.stderr
+    assert not marker.exists() and not output.exists()
+
+
+def test_collector_workload_parent_refuses_mismatched_response(tmp_path, monkeypatch):
+    from tools.engines import react_frontier_intelligence as frontier
+    from types import SimpleNamespace
+    context = frontier._collector_workload_context(frontier._collector_workload_policy(),
+                                                  semantic=False, timeout_seconds=90)
+    context["policy_sha256"] = "0" * 64
+    payload = {"meta": {"collector_run_id": "wrong-policy", "collector_workload": context}}
+    monkeypatch.setattr(frontier, "run_observed_subprocess",
+                        lambda *args, **kwargs: (SimpleNamespace(returncode=0, stdout="", stderr=""), 0.01))
+    monkeypatch.setattr(frontier, "load_json_file", lambda *args, **kwargs: payload)
+    result = frontier._run_ts_collector("wrong-policy", tmp_path / "unused.json",
+                                      tmp_path / "unused-out.json", semantic=False)
+    assert result["status"] == "WORKLOAD_CONTEXT_MISMATCH"
+    assert "collector_status" not in result and result["scope_observation"] == "unavailable"
+
+
+def _source_byte_fixture(tmp_path, data=b"export const value = 1;", auxiliary=False):
+    from tools.engines import react_frontier_intelligence as frontier
+    from tools.engines.generate_atlas import _load_atlas_source_entry
+    from tools.core.source_snapshot_integrity import (
+        prepare_atlas_text_read, atlas_raw_identity_metadata, atlas_text_identity_metadata)
+    from tools.core.typescript_collector_source_envelope import build_source_envelope
+    from tools.core.atlas_integrity import payload_sha256
+
+    root = tmp_path / "byte-repo"
+    root.mkdir()
+    source = root / "a.ts"
+    source.write_bytes(data)
+    entry = _load_atlas_source_entry({"full_path": source}, text_read_window=prepare_atlas_text_read(16))
+    digest = hashlib.sha256(entry["content"].encode()).hexdigest()
+    row = {"hash": digest, "source_text_identity": atlas_text_identity_metadata(entry, digest),
+           "source_raw_identity": atlas_raw_identity_metadata(entry, digest)}
+    atlas = {"MAIN": {"project": {"root": root.as_posix()}, "files": {"a.ts": row}}}
+    if auxiliary:
+        raw = b"\xef\xbb\xbfdeclare const auxiliaryValue: string;\r\n"
+        (root / "types.d.ts").write_bytes(raw)
+        atlas["MAIN"]["typescript_auxiliary_inputs"] = {
+            "version": "v1", "status": "captured", "scope": "owned_walk_positive_inputs_only",
+            "negative_resolution_authority": False, "project_root": root.as_posix(),
+            "files": {"types.d.ts": {"status": "ok", "canonical_file_path": True, "size_bytes": len(raw),
+                "raw_sha256": hashlib.sha256(raw).hexdigest(),
+                "host_text_sha256": hashlib.sha256(raw.decode("utf-8-sig").encode()).hexdigest()}}}
+    (root / "tsconfig.json").write_text(json.dumps({"include": ["*.ts"]}), encoding="utf8")
+    config = tmp_path / "byte-runtime.json"
+    config.write_text(json.dumps({"workspace_root": root.as_posix(), "variations": {"MAIN": "."}}), encoding="utf8")
+    policy, suffixes = frontier._syntax_source_envelope_settings()
+    run_id = "source-byte-fixture"
+    frame = build_source_envelope(atlas, ["MAIN"], run_id=run_id, read_chunk_bytes=2,
+        policy=policy, policy_sha256=payload_sha256(policy), declaration_suffixes=suffixes)
+    return root, source, config, atlas, policy, run_id, frame
+
+
+def _write_source_byte_request(tmp_path, frame):
+    wire = json.dumps(frame, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf8")
+    request = tmp_path / "source-request.json"
+    request.write_bytes(wire)
+    return request, len(wire), hashlib.sha256(wire).hexdigest()
+
+
+@pytest.mark.parametrize("case", ["auxiliary", "conflict"])
+def test_source_envelope_metadata_roles(tmp_path, case):
+    from tools.core.typescript_collector_source_envelope import build_source_envelope
+    from tools.core.atlas_integrity import payload_sha256
+
+    root, source, config, atlas, policy, run_id, frame = _source_byte_fixture(tmp_path, auxiliary=True)
+    assert frame["projects"]["MAIN"]["files"]["types.d.ts"]["role"] == "auxiliary_declaration"
+    if case == "conflict":
+        from tools.engines.generate_atlas import _load_atlas_source_entry
+        from tools.core.source_snapshot_integrity import prepare_atlas_text_read, atlas_raw_identity_metadata, atlas_text_identity_metadata
+        aux = atlas["MAIN"]["typescript_auxiliary_inputs"]["files"]
+        declaration = root/"types.d.ts"
+        captured = _load_atlas_source_entry({"full_path": declaration}, text_read_window=prepare_atlas_text_read(16))
+        digest = hashlib.sha256(captured["content"].encode()).hexdigest()
+        atlas["MAIN"]["files"]["types.d.ts"] = {"hash": digest,
+            "source_text_identity": atlas_text_identity_metadata(captured,digest),
+            "source_raw_identity": atlas_raw_identity_metadata(captured,digest)}
+        aux["types.d.ts"]["raw_sha256"] = "0"*64
+        result = build_source_envelope(atlas, ["MAIN"], run_id=run_id, read_chunk_bytes=2,
+            policy=policy, policy_sha256=payload_sha256(policy), declaration_suffixes=[".d.ts"])
+        assert result["projects"]["MAIN"]["files"]["types.d.ts"] == {"status": "unavailable"}
+    else:
+        assert frame["projects"]["MAIN"]["files"]["a.ts"]["role"] == "ordinary"
+
+
+@pytest.mark.parametrize("case", ["utf8", "empty", "growth", "shrink", "mismatch", "read_error", "close_error"])
+def test_source_envelope_bounded_reader(tmp_path, case):
+    raw = "\ufeffexport const text = '😀';\r\n".encode() if case == "utf8" else b"" if case == "empty" else b"export const n = 1;"
+    root, source, config, atlas, policy, run_id, frame = _source_byte_fixture(tmp_path, data=raw)
+    request, length, digest = _write_source_byte_request(tmp_path, frame)
+    if case == "growth": source.write_bytes(raw + b"x")
+    elif case == "shrink": source.write_bytes(raw[:-1])
+    elif case == "mismatch": source.write_bytes(b"X" + raw[1:])
+    script = r"""
+const fs=require('fs'),crypto=require('crypto');
+const [modulePath,request,extent,digest,run,source,kind,policyPath]=process.argv.slice(1);
+const policy=JSON.parse(fs.readFileSync(policyPath,'utf8')).artifacts.ts_diagnostics.syntax_source_byte_envelope;
+const h=p=>crypto.createHash('sha256').update(JSON.stringify(p,Object.keys(p).sort())).digest('hex');
+const owner=require(modulePath).loadSyntaxSourceEnvelope({sourceEnvelope:request,sourceEnvelopeBytes:extent,
+ sourceEnvelopeSha256:digest,sourceEnvelopeChunkBytes:'2',workloadEntry:'pipeline'},run,policy,h,false);
+let text=null,error=null,closed=0;
+try {
+ const reader=owner.prepare('MAIN',require('path').dirname(source),[source],()=>true);
+ const read=fs.readSync,close=fs.closeSync;
+ if(kind==='read_error')fs.readSync=()=>{throw new Error('injected read');};
+ fs.closeSync=fd=>{close(fd);closed++;if(kind==='close_error')throw new Error('injected close');};
+ text=reader.read(source);
+ fs.readSync=read;fs.closeSync=close;
+}catch(e){error=e.message;}
+process.stdout.write(JSON.stringify({text,error,closed,observation:owner.observation('MAIN')}));
+"""
+    result = subprocess.run(["node", "-e", script,
+        str(CODE_MAPS_DIR / "tools/core/typescript_syntax_source_reader.cjs"),
+        str(request), str(length), digest, run_id, str(source), case,
+        str(CODE_MAPS_DIR / "config/analysis_snapshot_lineage_contract.json")],
+        cwd=CODE_MAPS_DIR, capture_output=True, text=True, encoding="utf8", timeout=30)
+    assert result.returncode == 0, result.stderr
+    value = json.loads(result.stdout)
+    observed = value["observation"]
+    assert value["closed"] == 1
+    assert observed["io_bytes"] <= observed["io_allowance"] == len(raw) + 1
+    if case in {"utf8", "empty"}:
+        assert value["text"] == raw.decode("utf8")
+        assert observed["status"] == "COMPLETE" and observed["payload_bytes"] == len(raw)
+    else:
+        assert value["text"] is None and observed["status"] == "FAILED" and observed["reads"] == []
+        assert value["error"] == ("SOURCE_IO_UNAVAILABLE" if case == "read_error"
+                                  else "SOURCE_CLOSE_FAILED" if case == "close_error" else "SOURCE_CHANGED")
+
+
+@pytest.mark.parametrize("case", ["run", "policy", "root", "extra", "window"])
+def test_source_envelope_python_node_wire_refusal(tmp_path, case):
+    from tools.core.typescript_collector_source_envelope import normalize_source_envelope
+    from tools.core.atlas_integrity import payload_sha256
+
+    root, source, config, atlas, policy, run_id, frame = _source_byte_fixture(tmp_path)
+    if case == "run": frame["collector_run_id"] = "stale"
+    elif case == "policy": frame["policy_sha256"] = "0" * 64
+    elif case == "root": frame["projects"]["MAIN"]["project_root"] = "../outside"
+    elif case == "extra": frame["unexpected"] = True
+    else: frame["read_chunk_bytes"] = True
+    with pytest.raises(ValueError):
+        normalize_source_envelope(frame, run_id=run_id, policy=policy, policy_sha256=payload_sha256(policy))
+    request, _, _ = _write_source_byte_request(tmp_path, frame)
+    script = r"""
+const fs=require('fs');
+const [modulePath,request,run,policyPath,policySha]=process.argv.slice(1);
+const policy=JSON.parse(fs.readFileSync(policyPath,'utf8')).artifacts.ts_diagnostics.syntax_source_byte_envelope;
+try {require(modulePath).normalizeSourceEnvelope(JSON.parse(fs.readFileSync(request,'utf8')),run,policy,policySha);process.exit(9);}
+catch(e){if(e.message!=='SOURCE_ENVELOPE_INVALID')throw e;}
+"""
+    result = subprocess.run(["node", "-e", script,str(CODE_MAPS_DIR / "tools/core/typescript_collector_workload.cjs"),
+        str(request), run_id, str(CODE_MAPS_DIR / "config/analysis_snapshot_lineage_contract.json"),payload_sha256(policy)],
+        cwd=CODE_MAPS_DIR,capture_output=True,text=True,timeout=30)
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize("case", ["complete", "partial", "decoded_mismatch"])
+def test_source_envelope_syntax_handoff(tmp_path, monkeypatch, case):
+    from tools.engines import react_frontier_intelligence as frontier
+
+    raw = (b"const value = ;\n" * 300 if case == "partial" else
+           b"// ignored byte \xff\nexport const value = 1;" if case == "decoded_mismatch" else b"export const value = 1;")
+    root, source, config, atlas, policy, run_id, frame = _source_byte_fixture(tmp_path, data=raw, auxiliary=True)
+    if case == "complete":
+        monkeypatch.setattr(frontier, "ROOT", root)
+        monkeypatch.setattr(frontier, "DYNAMIC_CONFIG", {"variations": {"MAIN": "."}})
+        monkeypatch.setattr(frontier, "TS_DIAGNOSTICS_PATH", tmp_path/"source-result.json")
+        monkeypatch.setattr(frontier, "uuid4", lambda: run_id)
+        payload = frontier._collect_ts_diagnostics(projects=["MAIN"], atlas=atlas, _source_read_chunk_bytes=2)
+    else:
+        payload = frontier._run_ts_collector(run_id,config,tmp_path/"source-result.json",semantic=False,_source_envelope=frame)
+    assert payload.get("collector_status") == "OK", payload
+    project = payload["projects"]["MAIN"]
+    observed = project["source_byte_observation"]
+    assert observed["status"] == ("PARTIAL" if case == "partial" else "COMPLETE")
+    assert observed["payload_bytes"] <= observed["payload_allowance"] and observed["io_bytes"] <= observed["io_allowance"]
+    errors = checked_source_errors(payload,atlas)
+    if case == "partial":
+        assert "typescript:MAIN:checked_scope_unavailable" in errors
+        assert project["checked_source_manifest"]["complete"] is False
+    elif case == "decoded_mismatch":
+        assert "typescript:MAIN:source_content_mismatch:a.ts" in errors
+    else:
+        assert errors == [] and len(observed["reads"]) == 2
+
+
+def test_source_envelope_parent_refuses_fabricated_echo(tmp_path, monkeypatch):
+    from tools.engines import react_frontier_intelligence as frontier
+
+    root, source, config, atlas, policy, run_id, frame = _source_byte_fixture(tmp_path)
+    output=tmp_path/"refused-result.json"
+    def fabricated(command,**kwargs):
+        request=Path(command[command.index("--sourceEnvelope")+1]).read_bytes()
+        assert len(request)==int(command[command.index("--sourceEnvelopeBytes")+1])
+        assert hashlib.sha256(request).hexdigest()==command[command.index("--sourceEnvelopeSha256")+1]
+        workload=frontier._collector_workload_context(frontier._collector_workload_policy(),semantic=False,timeout_seconds=90)
+        output.write_text(json.dumps({"meta":{"collector_run_id":run_id,"collector_workload":workload,
+            "syntax_source_byte_envelope":{"request_sha256":"0"*64}},"projects":{}}),encoding="utf8")
+        return subprocess.CompletedProcess(command,0,"",""),0.01
+    monkeypatch.setattr(frontier,"run_observed_subprocess",fabricated)
+    result=frontier._run_ts_collector(run_id,config,output,semantic=False,_source_envelope=frame)
+    assert result["status"]=="SOURCE_BYTE_CONTEXT_MISMATCH" and "collector_exit_code" not in result
+
+
+def test_source_envelope_legacy_without_request(tmp_path,monkeypatch):
+    from tools.engines import react_frontier_intelligence as frontier
+
+    root, source, config, atlas, policy, run_id, frame = _source_byte_fixture(tmp_path)
+    payload=frontier._run_ts_collector(run_id,config,tmp_path/"legacy-result.json",semantic=False)
+    assert payload["collector_status"]=="OK"
+    assert "syntax_source_byte_envelope" not in payload["meta"]
+    assert "source_byte_observation" not in payload["projects"]["MAIN"]
+    def prior_delegate(run_id,config_path,output_path,*,projects,semantic,timeout_seconds,config_owner_inputs,_workload_policy):
+        return {"status":"LEGACY_DELEGATE"}
+    monkeypatch.setattr(frontier,"_run_ts_collector",prior_delegate)
+    monkeypatch.setattr(frontier,"ROOT",root)
+    monkeypatch.setattr(frontier,"DYNAMIC_CONFIG",{"variations":{"MAIN":"."}})
+    assert frontier._collect_ts_diagnostics(projects=["MAIN"],atlas=atlas)["status"]=="LEGACY_DELEGATE"
+
+
+def test_source_envelope_semantic_refuses_before_preparation(tmp_path,monkeypatch):
+    from tools.engines import react_frontier_intelligence as frontier
+
+    root, source, config, atlas, policy, run_id, frame = _source_byte_fixture(tmp_path)
+    monkeypatch.setattr(frontier,"capture_compiler_library_inputs",lambda *a,**k:pytest.fail("semantic preparation must not start"))
+    with pytest.raises(ValueError,match="requires_syntax"):
+        frontier._collect_ts_diagnostics(semantic=True,atlas=atlas,_source_read_chunk_bytes=2)
+    script=r"""
+const mod=require(process.argv[1]);
+try {mod.loadSyntaxSourceEnvelope({sourceEnvelope:'missing',sourceEnvelopeBytes:'1',
+sourceEnvelopeSha256:'0'.repeat(64),sourceEnvelopeChunkBytes:'2',workloadEntry:'pipeline'},'run',{},()=>'',true);process.exit(9);}
+catch(e){if(e.message!=='SOURCE_ENVELOPE_INVALID')throw e;}
+"""
+    result=subprocess.run(["node","-e",script,str(CODE_MAPS_DIR/"tools/core/typescript_syntax_source_reader.cjs")],
+        cwd=CODE_MAPS_DIR,capture_output=True,text=True,timeout=30)
+    assert result.returncode==0,result.stderr
+
+
+# Optional syntax diagnostic output: fixture capacities are not production defaults.
+def _output_fixture_budget(**changes):
+    return {"max_message_utf8_bytes": 4096, "max_message_chain_nodes": 32,
+            "max_artifact_utf8_bytes": 65536, "max_json_depth": 32, "json_chunk_bytes": 7, **changes}
+
+
+def _output_node(tmp_path, script, case):
+    result = subprocess.run(["node", "-e", script, str(CODE_MAPS_DIR), str(tmp_path), case],
+        cwd=CODE_MAPS_DIR, capture_output=True, text=True, encoding="utf8", timeout=30)
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout)
+
+
+@pytest.mark.parametrize("case", ["unicode", "chain", "limit", "nodes", "unsupported"])
+def test_optional_output_message(tmp_path, case):
+    value = _output_node(tmp_path, r"""
+const [root,tmp,kind]=process.argv.slice(1),assert=require('node:assert/strict');
+const ts=require(root+'/tools/engines/node_modules/typescript');
+const m=require(root+'/tools/core/typescript_diagnostic_payload.cjs');
+const limits={max_message_utf8_bytes:128,max_message_chain_nodes:10};
+let reserved=0;
+const bounded=v=>m.boundedDiagnosticMessage(v,limits,n=>{reserved+=n;});
+if(kind==='unicode') {
+ const value='\ufeff"é😀\n\\';assert.equal(bounded(value),ts.flattenDiagnosticMessageText(value,'\n'));
+ assert.equal(reserved,Buffer.byteLength(JSON.stringify(value)));
+ assert.equal(m.diagnosticPayload(ts,{code:1,category:1,messageText:value},tmp).message,value);
+} else if(kind==='chain') {
+ const value={messageText:'root',next:[{messageText:'A',next:[{messageText:'😀'}]},{messageText:'B'}]};
+ assert.equal(bounded(value),ts.flattenDiagnosticMessageText(value,'\n'));
+ assert.equal(reserved,Buffer.byteLength(JSON.stringify(ts.flattenDiagnosticMessageText(value,'\n'))));
+ assert.equal(bounded(undefined),'');
+} else if(kind==='limit') {
+ limits.max_message_utf8_bytes=4;assert.equal(bounded('😀'),'😀');
+ assert.throws(()=>bounded('😀x'),/OUTPUT_MESSAGE_LIMIT/);
+ assert.throws(()=>m.boundedDiagnosticMessage('xx',limits,()=>{throw Error('reservation');}),/reservation/);
+} else if(kind==='nodes') {
+ limits.max_message_chain_nodes=2;
+ assert.throws(()=>bounded({messageText:'',next:[{messageText:''},{messageText:''}]}),/OUTPUT_MESSAGE_NODES/);
+} else {
+ const cyclic={messageText:'x'};cyclic.next=[cyclic];
+ assert.throws(()=>bounded(cyclic),/OUTPUT_MESSAGE_SHAPE/);
+ assert.throws(()=>bounded('\ud800'),/OUTPUT_UNICODE/);
+}
+process.stdout.write(JSON.stringify({ok:true}));
+""", case)
+    assert value["ok"]
+
+
+@pytest.mark.parametrize("case", ["exact", "limit", "short", "zero", "close", "domain"])
+def test_optional_output_writer(tmp_path, case):
+    value = _output_node(tmp_path, r"""
+const [root,tmp,kind]=process.argv.slice(1),fs=require('node:fs'),path=require('node:path');
+const assert=require('node:assert/strict'),crypto=require('node:crypto');
+const {createOutputOwner}=require(root+'/tools/core/typescript_diagnostic_output.cjs');
+const out=path.join(tmp,'wire.json'),old='previous valid evidence';
+const payload={text:'é😀\n"\\',empty:[],x:null};
+const expected=Buffer.from(JSON.stringify(payload)+'\n');
+const request={max_message_utf8_bytes:100,max_message_chain_nodes:10,
+ max_artifact_utf8_bytes:expected.length,max_json_depth:10,json_chunk_bytes:2};
+let count=0;const io=Object.create(fs);
+if(kind==='short')io.writeSync=(fd,b,o,n,p)=>fs.writeSync(fd,b,o,1,p);
+if(kind==='zero')io.writeSync=()=>0;
+if(kind==='close')io.closeSync=fd=>{fs.closeSync(fd);throw Error('close');};
+if(kind==='limit')request.max_artifact_utf8_bytes--;
+function attempt(body,limit=request) {
+ fs.writeFileSync(out,old);
+ const owner=createOutputOwner(limit,()=> 'f'.repeat(64),out,io);
+ try {
+   const terminal=owner.write(body);
+   assert.equal(terminal.status,'COMPLETE');
+   assert.ok(['exact','short'].includes(kind),'unexpected complete output');
+   assert.equal(terminal.bytes,expected.length);
+   assert.equal(terminal.sha256,crypto.createHash('sha256').update(expected).digest('hex'));
+   assert.deepEqual(fs.readFileSync(out),expected);count++;
+ }catch(error) {
+   const terminal=owner.failure(error);
+   assert.equal(terminal.status,'FAILED');assert.ok(terminal.bytes<=limit.max_artifact_utf8_bytes);
+   assert.equal(fs.readFileSync(out,'utf8'),old);
+   assert.ok(fs.readdirSync(tmp).some(name=>name.endsWith('.partial')));count++;
+   if(['exact','short'].includes(kind))throw error;
+ }
+}
+if(kind==='domain') {
+ const cyc={};cyc.x=cyc;
+ for(const body of [cyc,{a:{b:{}}},{x:NaN},{toJSON(){return {};}},{x:'\ud800'},[undefined]]) {
+  attempt(body,{...request,max_artifact_utf8_bytes:1024,max_json_depth:2});
+ }
+} else attempt(payload);
+process.stdout.write(JSON.stringify({ok:true,count}));
+""", case)
+    assert value["ok"] and value["count"] == (6 if case == "domain" else 1)
+
+
+def _fake_output_payload(request):
+    return {"meta": {"collector_run_id": request["collector_run_id"],
+                     "syntax_diagnostic_output_budget": request},
+            "projects": {"MAIN": {"diagnostics": [{"message": "é"}]}},
+            "summary": {"total_diagnostics": 1, "projects_with_errors": 1},
+            "native_output_observation": {"authority": "forged"},
+            "native_output_failure": {"authority": "forged"}}
+
+
+@pytest.mark.parametrize("case", ["complete", "failed_stale", "hash_trailing", "context_message", "strict"])
+def test_optional_output_parent(tmp_path, monkeypatch, case):
+    from types import SimpleNamespace
+    from tools.core.atlas_integrity import payload_sha256
+    from tools.core import typescript_collector_output as output
+    from tools.engines import react_frontier_intelligence as frontier
+
+    request = frontier._diagnostic_output_request(_output_fixture_budget(), "owned-output", False)
+    body = _fake_output_payload(request)
+    path = tmp_path/"native.json"
+
+    def read(value=body, *, raw=None, digest=None, rc=0, status="COMPLETE", error=None):
+        data = (json.dumps(value, ensure_ascii=False)+"\n").encode() if raw is None else raw
+        path.write_bytes(data)
+        terminal = {"kind": "syntax_diagnostic_output", "version": "v1", "status": status,
+                    "request_sha256": payload_sha256(request), "bytes": len(data),
+                    "sha256": digest or hashlib.sha256(data).hexdigest(), "error": error}
+        result = SimpleNamespace(returncode=rc,stdout=json.dumps(terminal))
+        return output.read_output(path,result,request,payload_sha256(request))
+
+    if case == "complete":
+        result=read()
+        assert result["native_output_observation"]["authority"]=="invoking_owner_native_wire_not_managed_artifact"
+        assert result["native_output_observation"]["bytes"]==path.stat().st_size
+        assert "native_output_failure" not in result
+    elif case == "failed_stale":
+        path.write_text("previous valid evidence")
+        terminal={"kind":"syntax_diagnostic_output","version":"v1","status":"FAILED",
+                  "request_sha256":payload_sha256(request),"bytes":0,
+                  "sha256":hashlib.sha256(b"").hexdigest(),"error":"OUTPUT_MESSAGE_LIMIT"}
+        with monkeypatch.context() as patch:
+            patch.setattr(output.Path,"open",lambda *a,**k:pytest.fail("failure selected stale file"))
+            result=output.read_output(path,SimpleNamespace(returncode=1,stdout=json.dumps(terminal)),
+                                      request,payload_sha256(request))
+        assert output.counts_unavailable(result) and path.read_text()=="previous valid evidence"
+        assert output.counts_unavailable(output.read_output(path,SimpleNamespace(returncode=0,stdout=""),
+                                                          request,payload_sha256(request)))
+    elif case == "hash_trailing":
+        assert output.counts_unavailable(read(digest="0"*64))
+        assert output.counts_unavailable(read(raw=b"{}\ntrailing"))
+        # Correct terminal extent with an appended byte must fail the one-sentinel probe.
+        data=(json.dumps(body)+"\n").encode();path.write_bytes(data+b"x")
+        t={"kind":"syntax_diagnostic_output","version":"v1","status":"COMPLETE",
+           "request_sha256":payload_sha256(request),"bytes":len(data),
+           "sha256":hashlib.sha256(data).hexdigest(),"error":None}
+        assert output.counts_unavailable(output.read_output(path,SimpleNamespace(returncode=0,stdout=json.dumps(t)),
+                                                         request,payload_sha256(request)))
+    elif case == "context_message":
+        body["meta"]["collector_run_id"]="other"
+        assert output.counts_unavailable(read())
+        body["meta"]["collector_run_id"]=request["collector_run_id"]
+        body["projects"]["MAIN"]["diagnostics"][0]["message"]="x"*(request["max_message_utf8_bytes"]+1)
+        assert output.counts_unavailable(read())
+    else:
+        for raw in [b'{"a":1,"a":2}\n',b'{"a":"\xff"}\n',
+                    (json.dumps({**body,"extra":float("nan")})+"\n").encode(),
+                    (json.dumps({**body,"extra":"\ud800"})+"\n").encode(),
+                    b"["*40+b"]"*40+b"\n"]:
+            assert output.counts_unavailable(read(raw=raw))
+
+
+@pytest.mark.parametrize("case", ["output", "combined", "failure"])
+def test_optional_output_syntax(tmp_path, monkeypatch, case):
+    from tools.engines import react_frontier_intelligence as frontier
+    from tools.core.typescript_collector_output import counts_unavailable
+
+    root, source, config, atlas, policy, run_id, frame = _source_byte_fixture(
+        tmp_path, data=b"export const value = ;" if case=="failure" else b"export const value = 1;")
+    budget=_output_fixture_budget(**({"max_message_utf8_bytes":1} if case=="failure" else {}))
+    output=tmp_path/"guarded.json"
+    if case=="combined":
+        payload=frontier._run_ts_collector(run_id,config,output,semantic=False,
+                                         _source_envelope=frame,_output_budget=budget)
+        assert payload["projects"]["MAIN"]["source_byte_observation"]["status"]=="COMPLETE"
+        source_only=frontier._run_ts_collector(run_id,config,tmp_path/"source-only.json",
+                                               semantic=False,_source_envelope=frame)
+        assert source_only["collector_status"]=="OK" and "native_output_observation" not in source_only
+    else:
+        monkeypatch.setattr(frontier,"ROOT",root)
+        monkeypatch.setattr(frontier,"DYNAMIC_CONFIG",{"variations":{"MAIN":"."}})
+        monkeypatch.setattr(frontier,"TS_DIAGNOSTICS_PATH",output)
+        monkeypatch.setattr(frontier,"uuid4",lambda:run_id)
+        output.write_text("previous valid evidence")
+        payload=frontier._collect_ts_diagnostics(projects=["MAIN"],atlas=atlas,_output_budget=budget)
+    if case=="failure":
+        assert counts_unavailable(payload) and payload["summary"]["total_diagnostics"] is None
+        assert "collector_exit_code" not in payload and output.read_text()=="previous valid evidence"
+        real_reader=frontier.read_output
+        monkeypatch.setattr(frontier,"read_output",lambda *a,**k: __import__(
+            "tools.core.typescript_collector_output",fromlist=["output_unavailable"]).output_unavailable("parent-refused"))
+        payload=frontier._collect_ts_diagnostics(projects=["MAIN"],atlas=atlas,_output_budget=_output_fixture_budget())
+        assert counts_unavailable(payload) and output.read_text()=="previous valid evidence"
+        monkeypatch.setattr(frontier,"read_output",real_reader)
+    else:
+        assert payload["collector_status"]=="OK",payload
+        assert payload["native_output_observation"]["bytes"]<=budget["max_artifact_utf8_bytes"]
+        assert payload["meta"]["syntax_diagnostic_output_budget"]["collector_run_id"]==run_id
+        assert checked_source_errors(payload,atlas)==[]
+    # Malformed and semantic requests must refuse before compiler preparation.
+    monkeypatch.setattr(frontier,"capture_compiler_library_inputs",lambda *a,**k:pytest.fail("Program prep"))
+    with pytest.raises(ValueError):
+        frontier._collect_ts_diagnostics(semantic=True,atlas=atlas,_output_budget=budget)
+    with pytest.raises(ValueError):
+        frontier._run_ts_collector(run_id,config,output,semantic=False,_output_budget={})
+
+
+def test_shared_handoff_contract_identity_and_owner_refusal():
+    from tools.core import analysis_snapshot_lineage as lineage
+    from tools.core import atlas_handoff_contracts as contracts
+    from tools.core import typescript_file_correspondence as correspondence
+    from tools.core import typescript_source_binding as binding
+
+    assert lineage.AtlasParentHandoff is contracts.AtlasParentHandoff
+    assert lineage.AtlasParentObservation is contracts.AtlasParentObservation
+    assert binding._SemanticInputContext is contracts._SemanticInputContext
+    assert binding._SEMANTIC_OWNER_TOKEN is contracts._SEMANTIC_OWNER_TOKEN
+    for name in ("_FileInvocation", "_file_invocation", "compare_recorded_compiler_file",
+                 "recorded_diagnostic_location"):
+        assert getattr(correspondence, name) is getattr(contracts, name)
+
+    invocation = object()
+    context = binding._SemanticInputContext("{}", binding._SEMANTIC_OWNER_TOKEN, invocation)
+    assert contracts.held_file_invocation(context) is invocation
+    foreign = contracts._SemanticInputContext("{}", object(), invocation)
+    assert binding.held_file_invocation(foreign) is None
+    assert binding.held_file_invocation({"file_invocation": invocation}) is None
+
+
+def test_completed_diagnostic_compatibility_and_promotion_boundary():
+    from dataclasses import FrozenInstanceError
+    from tools.core import typescript_diagnostic_receipt as receipt
+    from tools.core import typescript_inspection_evidence as inspection
+
+    assert inspection._CompletedDiagnostic is receipt._CompletedDiagnostic
+    assert inspection.diagnostic_for_promotion is receipt.diagnostic_for_promotion
+    observed = {"run": "same-run", "active_sha256": "a" * 64, "status": "OBSERVED"}
+    value = inspection._CompletedDiagnostic(json.dumps(observed).encode("ascii"))
+    assert receipt.diagnostic_for_promotion(value, "same-run", "a" * 64) == observed
+    assert receipt.diagnostic_for_promotion(value, "other-run", "a" * 64) is None
+    assert receipt.diagnostic_for_promotion(value, "same-run", "b" * 64) is None
+    assert receipt.diagnostic_for_promotion(observed, "same-run", "a" * 64) is None
+    with pytest.raises(FrozenInstanceError):
+        value.wire = b"{}"

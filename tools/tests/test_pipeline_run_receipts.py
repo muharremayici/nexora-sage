@@ -6,8 +6,87 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import codemaps
+import copy
+import json
+import pytest
 
 from tools.core.pipeline_run_receipts import pipeline_run_status, start_pipeline_run_receipt
+
+
+@pytest.mark.parametrize("case", [
+    "valid", "flat", "types", "nested", "privacy", "slug", "old", "claim", "exact",
+    "missing", "prepared", "reverse", "drift", "duplicate", "shadow", "query",
+    "json_only", "long_run",
+])
+def test_external_generation_scope_native_pair(tmp_path, case):
+    from tools.core import external_execution_scope as scope
+    from tools.tests.test_external_execution_scope import scope_request, scope_plan
+    request = scope_request()
+    plan = scope_plan(request)
+    if case == "slug":
+        plan["step_slug"] = "x" * 121
+        plan["plan_sha256"] = scope.scope_digest({k: v for k, v in plan.items() if k != "plan_sha256"})
+        with pytest.raises(ValueError):
+            scope.scope_event_details(plan, stage="PREPARED")
+        return
+    recorder = _start(str(tmp_path), run_id=request["run_id"])
+    stages = [] if case in {"old", "missing", "json_only"} else ["PREPARED", "CONFIRMED"]
+    if case == "prepared":
+        stages = stages[:1]
+    if case == "reverse":
+        stages.reverse()
+    if case == "duplicate":
+        stages += ["CONFIRMED"]
+    for stage in stages:
+        current = copy.deepcopy(plan)
+        if case == "drift" and stage == "CONFIRMED":
+            current["outputs_sha256"] = "f" * 64
+            current["plan_sha256"] = scope.scope_digest({k: v for k, v in current.items() if k != "plan_sha256"})
+        recorder.progress("execution_planned", **scope.scope_event_details(current, stage=stage),
+                          **({"raw_target_path": "private/raw", "nested_plan": {"raw": "private"}} if case in {"privacy", "nested"} else {}))
+    if case == "claim":
+        recorder.progress("execution_planned", execution_claim_profile="target-quality",
+                          execution_claim_target_step="Quality Gates", execution_claim_step_count=3)
+    if case == "long_run":
+        # Direct SQLite events avoid hundreds of unrelated heartbeat telemetry calls.
+        import sqlite3
+        from tools.core.unmanaged_atomic_io import native_filesystem_path
+        with sqlite3.connect(native_filesystem_path(recorder.db_path)) as conn:
+            row = conn.execute("SELECT * FROM governance_trace_events ORDER BY event_id DESC LIMIT 1").description
+            cols = [c[0] for c in row if c[0] != "event_id"]
+            values = list(conn.execute("SELECT " + ",".join(cols) + " FROM governance_trace_events ORDER BY event_id DESC LIMIT 1").fetchone())
+            values[cols.index("details_json")] = json.dumps({"phase": "heartbeat", "pid": os.getpid()})
+            conn.executemany("INSERT INTO governance_trace_events (" + ",".join(cols) + ") VALUES (" + ",".join("?" for _ in cols) + ")", [values] * 505)
+    _mark_process_exit_ready(recorder)
+    with patch("tools.core.pipeline_run_receipts.record_execution_duration"):
+        recorder.terminal(terminal_status="PASS", exit_code=0)
+    primary = pipeline_run_status(request["run_id"], db_path=recorder.db_path)
+    shadow = json.loads((tmp_path / "pipeline_run_receipt.json").read_text())
+    if case == "exact":
+        assert pipeline_run_status("foreign", db_path=recorder.db_path)["status"] == "NOT_FOUND"
+    if case == "old":
+        assert primary["external_generation_scope"] is None
+        return
+    if case == "claim":
+        assert primary["execution_claim_plan"]["profile"] == "target-quality"
+    if case in {"nested", "privacy"}:
+        from tools.core.pipeline_run_receipts import _query_events
+        events = _query_events(run_id=request["run_id"], db_path=recorder.db_path)
+        assert "private/raw" not in json.dumps(events) and "nested_plan" not in json.dumps(events)
+    if case == "shadow":
+        shadow["external_generation_scope"] = None
+    if case == "query":
+        primary["status"] = "QUERY_UNAVAILABLE"
+    if case == "json_only":
+        shadow["external_generation_scope"] = {"status": "CONFIRMED", **plan}
+    bad = {"missing", "prepared", "reverse", "drift", "duplicate", "shadow", "query", "json_only"}
+    if case in bad:
+        with pytest.raises(ValueError):
+            scope.admit_scope_for_promotion(request, primary, shadow, "a" * 64)
+    else:
+        admission = scope.admit_scope_for_promotion(request, primary, shadow, "a" * 64)
+        assert admission.audit_required is False and admission.run_id == request["run_id"]
+        assert primary["external_generation_scope"]["closure_count"] == 1
 
 
 def _start(

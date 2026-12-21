@@ -27,7 +27,11 @@
           "type": "string"
         },
         "version": {
-          "type": "string"
+          "type": "string",
+          "enum": [
+            "v1",
+            "v2"
+          ]
         },
         "generator": {
           "type": "string"
@@ -291,5 +295,226 @@
       }
     }
   },
-  "additionalProperties": true
+  "additionalProperties": true,
+  "$defs": {
+    "git_scope": {
+      "type": "object",
+      "required": [
+        "contract",
+        "subject_root",
+        "vcs_root",
+        "path_style",
+        "relation",
+        "subject_relative_prefix",
+        "path_base",
+        "coverage_domain",
+        "coverage_status",
+        "reported_path_count",
+        "reason",
+        "consistency"
+      ],
+      "properties": {
+        "contract": {
+          "const": "git_change_scope_subject_v1"
+        },
+        "subject_root": {
+          "type": "string",
+          "minLength": 1
+        },
+        "vcs_root": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path_style": {
+          "enum": [
+            "windows",
+            "posix"
+          ]
+        },
+        "relation": {
+          "enum": [
+            "same_worktree_root",
+            "contained_subject",
+            "unavailable"
+          ]
+        },
+        "subject_relative_prefix": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path_base": {
+          "enum": [
+            "subject_root",
+            "unavailable"
+          ]
+        },
+        "coverage_domain": {
+          "const": "git_reported_subject_paths"
+        },
+        "coverage_status": {
+          "enum": [
+            "complete_observation",
+            "unavailable"
+          ]
+        },
+        "reported_path_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "consistency": {
+          "const": "multi_probe_observation_not_atomic_snapshot"
+        }
+      }
+    },
+    "git_evidence": {
+      "type": "object",
+      "required": [
+        "git_scope",
+        "probes"
+      ],
+      "properties": {
+        "git_scope": {
+          "$ref": "#/$defs/git_scope"
+        },
+        "probes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "name",
+              "status",
+              "returncode",
+              "stderr"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "status": {
+                "enum": [
+                  "observed",
+                  "not_run_after_failure",
+                  "observer_error"
+                ]
+              },
+              "returncode": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "stderr": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "source": {
+          "const": "git_changed_file_probes"
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "meta": {
+            "properties": {
+              "version": {
+                "const": "v2"
+              },
+              "source_mode": {
+                "enum": [
+                  "git_only",
+                  "git_fallback"
+                ]
+              }
+            },
+            "required": [
+              "version",
+              "source_mode"
+            ],
+            "type": "object"
+          }
+        },
+        "type": "object"
+      },
+      "then": {
+        "properties": {
+          "input_evidence": {
+            "properties": {
+              "change_scope": {
+                "$ref": "#/$defs/git_evidence"
+              }
+            },
+            "required": [
+              "change_scope"
+            ],
+            "type": "object"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "meta": {
+            "properties": {
+              "version": {
+                "const": "v2"
+              },
+              "source_mode": {
+                "enum": [
+                  "watchdog_git_merged"
+                ]
+              }
+            },
+            "required": [
+              "version",
+              "source_mode"
+            ],
+            "type": "object"
+          }
+        },
+        "type": "object"
+      },
+      "then": {
+        "properties": {
+          "input_evidence": {
+            "properties": {
+              "change_scope": {
+                "type": "object",
+                "required": [
+                  "git",
+                  "watchdog"
+                ],
+                "properties": {
+                  "git": {
+                    "$ref": "#/$defs/git_evidence"
+                  }
+                }
+              }
+            },
+            "required": [
+              "change_scope"
+            ],
+            "type": "object"
+          }
+        },
+        "type": "object"
+      }
+    }
+  ]
 }

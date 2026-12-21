@@ -21,6 +21,10 @@ from tools.core.atlas_io import load_atlas_data
 from tools.core.atlas_ast_contract import (AST_CONTRACT_VERSION, SAFE_PARSE_SUCCESS_ROLES,
     EFFECT_SAFE_PARSE_ROLES, safe_parse_success_stored_problem, effect_safe_parse_stored_problem,
     EFFECT_SAFE_PARSE_MERGE_ROLES, effect_safe_parse_merge_stored_problem)
+from tools.core.response_field_contract import (RESPONSE_FIELD_ROLES, RESPONSE_FIELD_MAX_RECORDS,
+    response_field_stored_problem, response_field_relation_record)
+from tools.core.response_json_return_contract import (JSON_RETURN_MAX_RECORDS,
+    json_return_roles, json_return_stored_problem, json_return_relation_record)
 from tools.core.safeparse_early_return_contract import EARLY_RETURN_ROLES, early_return_roles, early_return_stored_problem
 from tools.core.factory_return_contract import (factory_return_roles, factory_return_stored_problem,
     factory_argument_roles, factory_argument_stored_problem, resolver_factory_roles, resolver_factory_stored_problem)
@@ -656,10 +660,11 @@ def _safeparse_snapshot_spans(file_info, snapshot_content, identity, cache):
                 ("effect_safeparse_callback_evidence", EFFECT_SAFE_PARSE_ROLES),
                 ("effect_safeparse_merge_evidence", EFFECT_SAFE_PARSE_MERGE_ROLES),
                 ("safeparse_early_return_evidence", None), ("factory_return_construction_evidence", None),
-                ("factory_argument_const_evidence", None), ("resolver_factory_evidence", None)):
+                ("factory_argument_const_evidence", None), ("resolver_factory_evidence", None),
+                ("response_field_evidence", RESPONSE_FIELD_ROLES), ("response_json_return_evidence", None)):
             lane = file_info.get(key)
             rows = lane.get("records") if isinstance(lane, dict) else None
-            selector = resolver_factory_roles if key == "resolver_factory_evidence" else early_return_roles if key == "safeparse_early_return_evidence" else factory_argument_roles if key == "factory_argument_const_evidence" else factory_return_roles
+            selector = json_return_roles if key == "response_json_return_evidence" else resolver_factory_roles if key == "resolver_factory_evidence" else early_return_roles if key == "safeparse_early_return_evidence" else factory_argument_roles if key == "factory_argument_const_evidence" else factory_return_roles
             if (isinstance(rows, list) and 0 < len(rows) <= 64 and all(isinstance(row, dict)
                     and isinstance(row.get("spans"), dict) and set(row["spans"]) == (selector(row) if roles is None else roles) for row in rows)):
                 spans.extend(span for row in rows for span in row["spans"].values())
@@ -933,6 +938,109 @@ def _project_safeparse_evidence(payload: dict, file_info: Any, source_status: di
             settle_parameter_associations(resolver_parameter_groups)
     payload[key] = section
 
+
+
+def _project_source_relation_lane(payload, file_info, source_status, *, snapshot_content, syntax_sections,
+                                  coordinate_cache, metadata_reason, key, lane_key, roles_for_record,
+                                  max_records, stored_problem, record_builder, coverage, frontiers, extra_unknowns=None):
+    """Project one stored lane, preserving unknown upstream transport/schema."""
+    if isinstance(file_info, dict) and lane_key not in file_info:
+        return  # A legacy/missing lane is never an observed empty graph.
+    file_info = file_info if isinstance(file_info, dict) else {}
+    section = {"status": "unavailable", "reason": "source_binding_unavailable", "version": "v1-file-source-relations",
+        "records": [], "record_count": None, "shown": 0, "omitted": None,
+        "coverage": coverage, "offset_unit": "utf8_bytes", "source_binding": "unavailable",
+        "schema_authority": "not_established", "runtime_proof": "not_performed", "edit_authority": "not_granted",
+        "open_frontiers": list(frontiers)}
+    section.update(extra_unknowns or {})
+    contexts = payload.get("target_file_context")
+    context = contexts[0] if isinstance(contexts, list) and len(contexts) == 1 and isinstance(contexts[0], dict) else {}
+    project = context.get("project_key") or context.get("project")
+    repo_file = context.get("repo_relative_path") or context.get("workspace_rel")
+    file_key = context.get("file")
+    identity = file_info.get("hash")
+    parser = file_info.get("parser_evidence")
+    grounded = (isinstance(project, str) and bool(project) and isinstance(repo_file, str) and bool(repo_file)
+        and isinstance(file_key, str) and bool(file_key) and context.get("atlas_node") == f"{project}::{file_key}"
+        and source_status.get("target_ref") == f"{project}::{repo_file}"
+        and all(source_status.get(k) is True for k in ("inside_root", "exists", "indexed"))
+        and source_status.get("source_snapshot_status") == "ok" and source_status.get("drift_check_status") == "match"
+        and isinstance(identity, str) and re.fullmatch(r"[0-9a-f]{64}", identity)
+        and source_status.get("source_snapshot_hash") == identity and file_info.get("ast_contract_version") == AST_CONTRACT_VERSION
+        and isinstance(parser, dict) and parser.get("status") == "observed" and parser.get("parser_kind") == "typescript_compiler_api")
+    evidence = file_info.get(lane_key)
+    rows = evidence.get("records") if isinstance(evidence, dict) else None
+    validator = None
+    if grounded and isinstance(rows, list) and 0 < len(rows) <= max_records:
+        if all(isinstance(row, dict) and isinstance(row.get("spans"), dict)
+               and set(row["spans"]) == roles_for_record(row) for row in rows):
+            validator = _safeparse_snapshot_spans(file_info, snapshot_content, identity, coordinate_cache)
+    problem = stored_problem(evidence, identity, validator) if grounded else (metadata_reason if not file_info else "source_binding_unavailable")
+    if problem:
+        section["reason"] = problem
+    else:
+        section.update(status="observed", reason="recorded_source_relations_only",
+            record_count=len(rows), omitted=len(rows), source_binding="snapshot_and_live_match",
+            basis={"target_ref": source_status["target_ref"], "file_key": file_key, "source_hash": identity,
+                   "ast_contract_version": AST_CONTRACT_VERSION, "input_plane": "ordinary_source",
+                   "snapshot_scope": "selected_file_source_only"})
+        if not rows:
+            section["empty_result_meaning"] = "no_recorded_finite_relation_not_no_impact"
+    older = dict(syntax_sections or {})
+    for name in ("manifest_type_entry_links", "wiring_source_observations", "client_safeparse_success_evidence",
+                 "effect_safeparse_callback_evidence", "effect_safeparse_merge_evidence",
+                 "safeparse_early_return_evidence", "resolver_factory_evidence"):
+        if isinstance(payload.get(name), dict):
+            older[name] = payload[name]
+    if key != "source_relations" and isinstance(payload.get("source_relations"), dict):
+        older["source_relations"] = payload["source_relations"]
+    used = sum(len(value["records"]) for value in older.values()
+        if isinstance(value, dict) and isinstance(value.get("records"), list))
+    def fits(value):
+        value = ({**value, "status": "partial", "reason": "shared_compact_or_record_budget_omission"}
+                 if value.get("omitted") else value)
+        candidate = {**payload, key: value}
+        return (context_budget_profile(json.dumps({**older, key: value}, ensure_ascii=False),
+                    budget_tokens=COMPACT_AGENT_PACKET_TOKENS)["status"] == "pass"
+            and all(context_budget_profile(text, budget_tokens=DEFAULT_AGENT_PACKET_BUDGET_TOKENS)["status"] == "pass"
+                for text in (json.dumps(candidate, indent=2, ensure_ascii=False), render_agent_inspection_brief(candidate))))
+    if not fits(section):
+        notice = {"status": "withheld_budget"}
+        if fits(notice):
+            payload[key] = notice
+        return
+    if not problem:
+        for index, row in enumerate(rows[:max(0, AGENT_INSPECTION_MAX_TARGET_SPANS - used)]):
+            item = record_builder(index, row)
+            candidate = {**section, "records": [*section["records"], item], "shown": section["shown"] + 1,
+                         "omitted": len(rows) - section["shown"] - 1}
+            if not fits(candidate):
+                break  # Never cut a path, span or edge to meet the allowance.
+            section = candidate
+        if section["omitted"]:
+            section["status"], section["reason"] = "partial", "shared_compact_or_record_budget_omission"
+    payload[key] = section
+
+
+def project_response_field_relations(payload, file_info, source_status, *, snapshot_content, syntax_sections, coordinate_cache, metadata_reason="source_binding_unavailable"):
+    """Keep the original field/state view and its older priority unchanged."""
+    _project_source_relation_lane(payload, file_info, source_status, snapshot_content=snapshot_content,
+        syntax_sections=syntax_sections, coordinate_cache=coordinate_cache, metadata_reason=metadata_reason,
+        key="source_relations", lane_key="response_field_evidence", roles_for_record=lambda row: RESPONSE_FIELD_ROLES,
+        max_records=RESPONSE_FIELD_MAX_RECORDS, stored_problem=response_field_stored_problem,
+        record_builder=response_field_relation_record, coverage="finite_response_field_grammar_only",
+        frontiers=("upstream_producer_transport_and_schema", "runtime_state_execution"))
+
+
+def project_json_return_relations(payload, file_info, source_status, *, snapshot_content, syntax_sections, coordinate_cache, metadata_reason="source_binding_unavailable"):
+    """A separate producer-side fragment, never a resolved async caller join."""
+    _project_source_relation_lane(payload, file_info, source_status, snapshot_content=snapshot_content,
+        syntax_sections=syntax_sections, coordinate_cache=coordinate_cache, metadata_reason=metadata_reason,
+        key="source_return_relations", lane_key="response_json_return_evidence", roles_for_record=json_return_roles,
+        max_records=JSON_RETURN_MAX_RECORDS, stored_problem=json_return_stored_problem,
+        record_builder=json_return_relation_record, coverage="finite_json_return_grammar_only",
+        frontiers=("upstream_response_schema_transport", "unjoined_caller_and_state", "runtime_async_execution"),
+        extra_unknowns={"promise_resolution": "not_established", "caller_state_binding": "not_established"})
 
 def _norm(value: str) -> str:
     normalized = str(value or "").replace("\\", "/").strip().strip("/")
@@ -1834,6 +1942,78 @@ def _agent_findings(payload: dict[str, Any]) -> list[dict[str, Any]]:
     return _dedupe_agent_findings(findings, limit=6)
 
 
+def render_source_range(
+    start: int, end: int, *, root: str = "", status: dict[str, Any] | None = None, reason: str = "",
+) -> str:
+    """Render only the explicit range admitted by native source grounding."""
+    from tools.core.source_snapshot_integrity import snapshot_hash_algorithms
+
+    requested = [start, end]
+    reply = {"kind": "source_range", "requested": requested, "access": "read_only",
+             "details": {"optional_evidence": "not_requested", "same_request_format": "json"}}
+
+    def finish(state: str, segments: list, gaps: list | None, reason: str = "") -> str:
+        reply.update(status=state, segments=segments, omitted_ranges=gaps)
+        if reason:
+            reply["reason"] = reason
+        return json.dumps(reply, ensure_ascii=False, separators=(",", ":"))
+
+    if reason:
+        return finish("unavailable", [], None, reason)
+    if not status or not status.get("indexed") or not status.get("inside_root"):
+        return finish("unavailable", [], None, "target_missing_or_ambiguous")
+    reply["target"] = {"root": root, "ref": status["target_ref"], "path": status["target_file"]}
+    source = {"snapshot": status.get("source_snapshot_status"), "drift": status.get("drift_check_status")}
+    reply["source"] = source
+    digest = status.get("source_snapshot_hash") or ""
+    algorithm = snapshot_hash_algorithms().get(str(len(digest)))
+    if not algorithm or not re.fullmatch("[a-f0-9]+", digest):
+        return finish("unavailable", [], None, "source_identity_unavailable")
+    source.update(algorithm=algorithm, digest=digest)
+    if source["snapshot"] != "ok" or source["drift"] != "match" or status.get("live_file_hash") != digest:
+        return finish("unavailable", [], None, "source_not_current_at_inspection")
+    bounds = status.get("requested_line_range") or {}
+    lo, hi = bounds.get("bounded_line_start"), bounds.get("bounded_line_end")
+    if not (type(lo) is int and type(hi) is int and start == lo <= hi <= end):
+        return finish("unavailable", [], None, "range_outside_file_or_inconsistent")
+    reply["bounded"] = [lo, hi]
+    snippets = status.get("target_source_snippets") or []
+    if len(snippets) != 1 or snippets[0].get("symbol") != "requested_line_range":
+        return finish("unavailable", [], None, "source_excerpt_unavailable")
+    snippet = snippets[0]
+    state = snippet["snippet_status"]
+    segments = snippet.get("segments", [])
+    if state == "omitted_context_budget" and not segments:
+        return finish(state, [], [[lo, hi]])
+    if state not in {"included", "partial_included_span_too_large"} or not segments:
+        return finish("unavailable", [], None, "source_excerpt_unavailable")
+    following = lo
+    gaps = []
+    for segment in segments:
+        first, lines = segment["start"], segment["lines"]
+        if (type(first) is not int or first < following or not isinstance(lines, list) or not lines
+                or not all(isinstance(line, str) for line in lines) or first + len(lines) - 1 > hi):
+            return finish("unavailable", [], None, "inconsistent_excerpt_coordinates")
+        if first > following:
+            gaps.append([following, first - 1])
+        following = first + len(lines)
+    if following <= hi:
+        gaps.append([following, hi])
+    if bool(gaps) != (state == "partial_included_span_too_large"):
+        return finish("unavailable", [], None, "inconsistent_excerpt_coverage")
+    reply["repository_content_trust"] = status["repository_content_trust"]
+    reply["repository_content_directive"] = status["repository_content_directive"]
+    return finish("partial" if gaps or hi != end else "complete", segments, gaps)
+
+
+def recorded_diagnostic_brief(location: dict) -> str:
+    if location["status"] == "UNAVAILABLE":
+        return "Recorded TypeScript diagnostic unavailable (" + location["reason"] + ")."
+    path = json.dumps(location["project"] + "::" + location["file"], ensure_ascii=False)
+    return (f"Recorded TypeScript diagnostic {location['code']} in {path}, "
+            f"line {location['line']}, column {location['column_utf16']} (UTF-16, analysis snapshot).")
+
+
 def render_agent_inspection_brief(payload: dict[str, Any], *, debug: bool = False) -> str:
     if payload.get("inspection_plane") == "declared_artifact":
         return render_declared_artifact_inspection(payload)
@@ -2072,9 +2252,16 @@ def render_agent_inspection_brief(payload: dict[str, Any], *, debug: bool = Fals
     wiring_review = payload.get("wiring_review_request")
     if isinstance(wiring_review, dict):
         yaml_lines.append("wiring_review_request: " + json.dumps(wiring_review, ensure_ascii=False))
+    if "recorded_typescript_diagnostic" in payload:
+        yaml_lines.append("recorded_typescript_diagnostic: " + json.dumps(
+            recorded_diagnostic_brief(payload["recorded_typescript_diagnostic"]), ensure_ascii=False))
     wiring_candidate = payload.get("wiring_review_candidate")
     if isinstance(wiring_candidate, dict):
         yaml_lines.append("wiring_review_candidate: " + json.dumps(wiring_candidate, ensure_ascii=False))
+    if isinstance(payload.get("source_relations"), dict):
+        yaml_lines.append("source_relations: " + json.dumps(payload["source_relations"], ensure_ascii=False))
+    if isinstance(payload.get("source_return_relations"), dict):
+        yaml_lines.append("source_return_relations: " + json.dumps(payload["source_return_relations"], ensure_ascii=False))
     safeparse = payload.get("client_safeparse_success_evidence")
     if isinstance(safeparse, dict):
         yaml_lines.append("client_safeparse_success_evidence: " + json.dumps(safeparse, ensure_ascii=False))
@@ -2087,6 +2274,22 @@ def render_agent_inspection_brief(payload: dict[str, Any], *, debug: bool = Fals
         yaml_lines.append("safeparse_early_return_evidence: " + json.dumps(payload["safeparse_early_return_evidence"], ensure_ascii=False))
     if isinstance(payload.get("resolver_factory_evidence"), dict):
         yaml_lines.append("resolver_factory_evidence: " + json.dumps(payload["resolver_factory_evidence"], ensure_ascii=False))
+    if isinstance(payload.get("rendered_controls"), dict):
+        from tools.engines.react_mutation_feedback import rendered_control_lines
+        controls = payload["rendered_controls"]
+        yaml_lines.append("rendered_controls:")
+        yaml_lines.append("  status: " + json.dumps(controls["status"]))
+        if controls.get("reason"):
+            yaml_lines.append("  reason: " + json.dumps(controls["reason"]))
+        if controls.get("routes"):
+            yaml_lines.extend(["  scope: indexed_jsx_attributes", "  runtime_behavior: unverified", "  observations:"])
+            for route in controls["routes"]:
+                for line in rendered_control_lines(controls["caller_ref"], route):
+                    yaml_lines.append("    - " + json.dumps(line.removeprefix("- "), ensure_ascii=False))
+                if route.get("omitted_sites"):
+                    yaml_lines.append("    - " + json.dumps(f"{route['omitted_sites']} more sites for {route['component']}.{route['prop']}"))
+        if controls.get("omitted_routes"):
+            yaml_lines.append(f"  omitted_routes: {controls['omitted_routes']}")
     if isinstance(payload.get("evidence_focus"), dict):
         yaml_lines.append("evidence_focus: " + json.dumps(payload["evidence_focus"], ensure_ascii=False))
     yaml_lines.extend(

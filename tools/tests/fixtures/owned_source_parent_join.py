@@ -12,6 +12,7 @@ from tools.core.artifact_validator import _validate, validate_against_schema
 from tools.core import typescript_source_binding as source_binding
 from tools.core.atlas_integrity import build_atlas_commit, validate_atlas_commit, payload_sha256
 from tools.core.json_io import load_json_object_strict
+from tools.core.polyglot_imports import extract_imports, extract_typescript_import_evidence
 from tools.core.node_ast_worker import NodeAstWorkerSession
 from tools.core.owned_config_input import capture_owned_extends_inputs
 from tools.core.owned_text_bridge import (canonical, policy_identity, config_input_policy_identity,
@@ -46,10 +47,45 @@ class ValidatedParent:
     validation_sha256: str
 
 
+def source_parent_import_fields(content, rows):
+    """The two private Atlas callers share ordinary canonical import projections."""
+    return {'imports': extract_imports(content, 'typescript', parser_entries=rows),
+            'import_records': extract_typescript_import_evidence(rows)['records']}
+
+
+def _parent_schema_note(errors):
+    import re
+    # Retain structural paths and opaque path identities, never received values.
+    fields = {'private_parent', 'MAIN', 'project', 'name', 'language', 'framework', 'root',
+              'sequencer_evidence', 'scope', 'repository_wide_claim', 'claim_boundary', 'coverage',
+              'structure', 'files', 'imports', 'import_records', 'exports', 'symbols', 'type',
+              'start', 'end', 'signature', 'dna', 'dependencies', 'features', 'clusters', 'public_contracts'}
+    rows = []
+    for error in errors[:4]:
+        path = error.partition(': ')[0]
+        parts = []
+        for token in re.findall(r'[^.\[\]]+|\[\d+\]', path):
+            safe = token if token in fields else '[]' if token.startswith('[') else '*'
+            if safe != '*' or not parts or parts[-1] != '*':
+                parts.append(safe)
+        rows.append({'path': '.'.join(parts)[:96], 'path_sha256': sha(path.encode('utf-8'))})
+    note = canonical({'version': 'v1-private-parent-schema-failure', 'code': 'join_parent_schema',
+                      'error_count': len(errors), 'paths': rows, 'omitted': max(0, len(errors) - len(rows))})
+    if len(note.encode('utf-8')) > 1536:
+        raise ValueError('join_parent_schema_note_budget')
+    return note
+
+
 def freeze_parent(atlas):
     """Validate actual schema/payload with canonical owners; no hash override."""
-    require(not validate_against_schema(ROOT/'config/schemas/atlas.schema.json', 'private_parent', atlas),
-        'join_parent_schema')
+    errors = validate_against_schema(ROOT/'config/schemas/atlas.schema.json', 'private_parent', atlas)
+    if errors:
+        error = ValueError('join_parent_schema')
+        try:
+            error.add_note(_parent_schema_note(errors))
+        except Exception:
+            error.add_note('{"version":"v1-private-parent-schema-failure","code":"details_unavailable"}')
+        raise error
     commit = build_atlas_commit(atlas)
     checks = validate_atlas_commit(atlas, commit)
     require(bool(checks) and all(row['passed'] for row in checks), 'join_parent_validation')
@@ -346,7 +382,7 @@ def run_join(directory, *, include_live_context=False, include_wire_base=False, 
                     'coverage':{'captured_sources':1,'captured_configs':2,'source_worker_requests':1}}},
                 'structure':{},'files':{'entry.ts':{'type':'module','language':'typescript',
                     'exports':_extract_exports_for_language(entry['content'],'typescript',symbols),
-                    'imports':meta['moduleImports'],'symbols':symbols,'hash':capsule.source_sha256,
+                    **source_parent_import_fields(entry['content'], rows),'symbols':symbols,'hash':capsule.source_sha256,
                     'canonical_file_path':canonical_inputs,'parser_evidence':parser}},
                 'typescript_auxiliary_inputs':json.loads(captured.inventory_json),
                 'dependencies':{},'symbols':[],'features':{},'clusters':{},'public_contracts':{}}}

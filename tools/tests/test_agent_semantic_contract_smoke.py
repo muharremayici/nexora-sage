@@ -1,8 +1,6 @@
 from __future__ import annotations
 
-import ast
 from copy import deepcopy
-import inspect
 from pathlib import Path
 
 import pytest
@@ -219,18 +217,7 @@ def test_bidirectional_dependency_target_fails_closed_without_semantic_candidate
     assert smoke._select_bidirectional_dependency_target(payload) == ""
 
 
-def _semantic_smoke_predicate(name: str, **context: dict) -> bool:
-    """Exercise one actual guard without running unrelated live release consumers."""
-    tree = ast.parse(inspect.getsource(smoke.validate_agent_semantic_contract_smoke))
-    calls = [
-        node for node in ast.walk(tree)
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-        and node.func.id == "_check" and node.args
-        and isinstance(node.args[0], ast.Constant) and node.args[0].value == name
-    ]
-    assert len(calls) == 1, "The named guard must exist exactly once."
-    predicate = compile(ast.Expression(calls[0].args[1]), smoke.__file__, "eval")
-    return bool(eval(predicate, {"__builtins__": {"str": str}}, context))
+
 
 
 def _target_signal_packet(tmp_path: Path, monkeypatch, *, state: str = "present") -> dict:
@@ -252,10 +239,7 @@ def test_semantic_target_followup_accepts_real_orientation_not_an_artifact_verdi
     packet = _target_signal_packet(tmp_path, monkeypatch, state=state)
     expected_status = {"missing": None, "present": "PASS", "failed": "FAIL"}[state]
     assert packet["engine_signal_contract"]["summary"]["status"] == expected_status
-    assert _semantic_smoke_predicate(
-        "surgical_packet_marks_contextos_as_focus_not_verdict",
-        surgical_packet=packet, contextos_contract=smoke._config_contract_map()["contextos"],
-    )
+    assert smoke._surgical_packet_marks_contextos_as_focus_not_verdict(surgical_packet=packet, contextos_contract=smoke._config_contract_map()['contextos'])
 
 
 @pytest.mark.parametrize("mutation", [
@@ -286,10 +270,7 @@ def test_semantic_target_followup_rejects_authority_drift(tmp_path: Path, monkey
         contract["quality_gate_effect"] = "block"
     elif mutation == "missing_contract":
         contract = {}
-    assert not _semantic_smoke_predicate(
-        "surgical_packet_marks_contextos_as_focus_not_verdict",
-        surgical_packet=packet, contextos_contract=contract,
-    )
+    assert not smoke._surgical_packet_marks_contextos_as_focus_not_verdict(surgical_packet=packet, contextos_contract=contract)
 
 
 def test_semantic_target_followup_does_not_change_private_operator_guard():
@@ -297,10 +278,34 @@ def test_semantic_target_followup_does_not_change_private_operator_guard():
 
     context = _engine_signal_contract_context({"summary": {"status": "PASS"}})
     packet = {"mission_control": {"engine_signal_contract": "PASS"}, "engine_signal_contract": context}
-    assert _semantic_smoke_predicate("operator_packet_exposes_engine_signal_contract", operator_packet=packet)
-    assert not _semantic_smoke_predicate(
-        "surgical_packet_marks_contextos_as_focus_not_verdict",
-        surgical_packet=packet, contextos_contract=smoke._config_contract_map()["contextos"],
-    )
+    assert smoke._operator_packet_exposes_engine_signal_contract(operator_packet=packet)
+    assert not smoke._surgical_packet_marks_contextos_as_focus_not_verdict(surgical_packet=packet, contextos_contract=smoke._config_contract_map()['contextos'])
     context.pop("mcp_tool")
-    assert not _semantic_smoke_predicate("operator_packet_exposes_engine_signal_contract", operator_packet=packet)
+    assert not smoke._operator_packet_exposes_engine_signal_contract(operator_packet=packet)
+
+
+@pytest.mark.parametrize("check_id", [
+    "operator_packet_exposes_engine_signal_contract",
+    "surgical_packet_marks_contextos_as_focus_not_verdict",
+])
+def test_live_validation_uses_the_same_guard_as_the_drift_controls(check_id):
+    # Check the live acceptance edge without evaluating source or invoking
+    # unrelated MCP/release consumers.
+    import ast
+    import inspect
+
+    tree = ast.parse(inspect.getsource(smoke.validate_agent_semantic_contract_smoke))
+    calls = [
+        node for node in ast.walk(tree)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+        and node.func.id == "_check" and node.args
+        and isinstance(node.args[0], ast.Constant) and node.args[0].value == check_id
+    ]
+    assert len(calls) == 1
+    predicate = calls[0].args[1]
+    helper_name = "_" + check_id
+    assert isinstance(predicate, ast.Call)
+    assert isinstance(predicate.func, ast.Name) and predicate.func.id == helper_name
+    assert predicate.keywords == []
+    assert all(isinstance(arg, ast.Name) for arg in predicate.args)
+    assert [arg.id for arg in predicate.args] == list(inspect.signature(getattr(smoke, helper_name)).parameters)

@@ -12,6 +12,7 @@ import pytest
 
 from tools.engines.generate_atlas import AST_CONTRACT_VERSION, _normalize_polyglot_symbols
 from tools.tests.test_state_flow_call_result_property_binding_contract import _native
+from tools.tests.test_state_flow_returned_local_callback_contract import _assert_optional_context_budget
 
 ROOT = Path(__file__).resolve().parents[2]
 KEY = 'call_result_alias_invocation_evidence'
@@ -251,21 +252,13 @@ def test_real_sqlite_mcp_cold_warm_and_item_cap(invocation_atlas_run, record_pro
 
 def test_packet_omission_preserves_prior_lanes(invocation_atlas_run, monkeypatch):
     from tools.mcp import server
-    from tools.core.agent_packet_budget import context_budget_profile
     target, _, _ = invocation_atlas_run
-    baseline = json.loads(server.get_state_flow(file='Panel.ts', symbol='owner', target_root=str(target), format='json'))
-    # Settlement order defines the predecessor packet. Future additive lanes
-    # cannot grant this lane extra room merely by adding empty metadata.
-    keys = list(baseline['symbol_context'])
-    for key in keys[keys.index(FOCUS):]:
-        baseline['symbol_context'].pop(key)
-    budget = context_budget_profile(json.dumps(baseline, ensure_ascii=False))['estimated_tokens']
-    monkeypatch.setattr(server, 'DEFAULT_AGENT_PACKET_BUDGET_TOKENS', budget)
-    limited = json.loads(server.get_state_flow(file='Panel.ts', symbol='owner', target_root=str(target), format='json'))
-    assert FOCUS not in limited['symbol_context']
-    assert limited['symbol_context'] == baseline['symbol_context']
-    assert context_budget_profile(json.dumps(limited, ensure_ascii=False), budget_tokens=budget)['status'] == 'pass'
-    assert 'alias' in limited['next_action'] and 'absence' in limited['next_action']
+    _assert_optional_context_budget(
+        lambda: server.get_state_flow(file='Panel.ts', symbol='owner', target_root=str(target), format='json'),
+        FOCUS, monkeypatch,
+        exhausted_reason='focus_alias_invocation_context_budget_exhausted',
+        omission_word='alias',
+        expected_original_omitted=0)
 
 
 @pytest.mark.parametrize('damage', ['none', 'legacy', 'source_drift', 'corrupt_primary', 'poison_cache', 'scan_budget'])

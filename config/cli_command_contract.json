@@ -75,6 +75,7 @@
       "init_setup_only",
       "init_plan_only",
       "run_daily",
+      "ts_references",
       "run_full",
       "run_release_deep",
       "run_full_force",
@@ -124,6 +125,7 @@
           "ci-check",
           "setup",
           "mapping",
+          "ts-references",
           "target-proof"
         ],
         "required_phrases": [
@@ -149,6 +151,7 @@
           "show-config",
           "purge",
           "external-targets",
+          "ts-references",
           "target-proof",
           "backup",
           "restore",
@@ -193,6 +196,7 @@
             "install-proof",
             "run",
             "run-status",
+            "ts-references",
             "watch",
             "doctor",
             "mcp",
@@ -676,6 +680,19 @@
       "requires_contract": "config/installation_preflight_contract.json"
     },
     {
+      "id": "ts_references",
+      "surface": "python sage.py ts-references --target-root <repository> --project <key>",
+      "canonical": true,
+      "intent": "local_typescript_project_reference_observation",
+      "execution_mode": "operator_command",
+      "canonical_use": "Print the bounded reference observations for one project from the selected repository's validated Atlas and one TypeScript collection.",
+      "target_state_mode": "read_only_no_adoption",
+      "not_for": [
+        "building referenced projects",
+        "running the analysis pipeline"
+      ]
+    },
+    {
       "id": "run_daily",
       "surface": "python sage.py run --profile daily",
       "canonical": true,
@@ -753,7 +770,8 @@
         "cheap surgical agent context unless the closure tier is standalone or narrow",
         "global release freshness claims"
       ],
-      "requires_contract": "pipeline_step_registry.invocation_contract.explicit_step_closure"
+      "requires_contract": "pipeline_step_registry.invocation_contract.explicit_step_closure",
+      "external_generation_scope_contract": "pipeline_execution_policy.external_explicit_scope"
     },
     {
       "id": "self_audit",

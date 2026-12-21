@@ -155,7 +155,19 @@
         "scope_unresolved_project_candidate_count",
         "scope_mismatch_reasons",
         "scope_consumer_checks",
-        "scope_evidence_artifact"
+        "scope_evidence_artifact",
+        "external_scope_audit_required",
+        "external_scope_closure_count",
+        "external_scope_closure_sha256",
+        "external_scope_outputs_sha256",
+        "external_scope_plan_sha256",
+        "external_scope_policy_sha256",
+        "external_scope_preflight_required",
+        "external_scope_request_sha256",
+        "external_scope_stage",
+        "external_scope_step_slug",
+        "external_scope_target_sha256",
+        "external_scope_version"
       ]
     },
     "outcomes": [

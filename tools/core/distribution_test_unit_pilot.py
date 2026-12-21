@@ -264,7 +264,7 @@ def _recheck_package_inputs(names: list[str], expected: dict[str, bytes], *,
     return row
 
 
-def _runtime_identity() -> str:
+def _runtime_identity(*, input_digest=None, ignore_python_bytecode=False) -> str:
     # Bind the interpreter's stdlib (including readable bytecode) and native modules.
     # This remains a trusted-local-runtime experiment, not a hostile-process sandbox.
     stdlib = Path(sysconfig.get_path("stdlib"))
@@ -273,16 +273,19 @@ def _runtime_identity() -> str:
         raise error
 
     for directory, dirs, files in os.walk(stdlib, onerror=refuse_unreadable):
-        dirs[:] = sorted(d for d in dirs if d != "site-packages")
+        dirs[:] = sorted(d for d in dirs if d != "site-packages" and
+                         not (ignore_python_bytecode and d == "__pycache__"))
         if any((Path(directory) / name).is_symlink() for name in dirs):
             raise ValueError("Unknown symlinked runtime input directory")
-        paths.update(Path(directory) / name for name in files)
+        paths.update(Path(directory) / name for name in files
+                     if not (ignore_python_bytecode and name.endswith((".pyc", ".pyo"))))
     base = Path(sys.base_prefix)
     if (base / "DLLs").is_dir():
         paths.update(p for p in (base / "DLLs").rglob("*") if p.is_file())
     for pattern in ("*.dll", "*.zip", "*.exe"):
         paths.update(base.glob(pattern))
-    rows = [(str(p.resolve()), hashlib.sha256(_bytes(p)).hexdigest()) for p in sorted(paths)]
+    reader = input_digest if input_digest is not None else lambda p: hashlib.sha256(_bytes(p)).hexdigest()
+    rows = [(str(p.resolve()), reader(p)) for p in sorted(paths)]
     return _digest([sys.version, platform.platform(), rows])
 
 

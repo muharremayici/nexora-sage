@@ -20,9 +20,10 @@ from tools.core.release_validation_dependencies import (
     disposition_by_step,
     load_release_validation_dependency_contract,
     build_release_validation_dependency_context,
+    canonical_sha256,
     validate_dependency_contract,
 )
-from tools.core.release_validation_source_recipe import validate_family_declared_inputs
+from tools.core.release_validation_source_recipe import is_family_source_recipe, family_preparation_observation
 
 
 REPORT_PATH = RAW_DIR / "release_validation_dependency_contract_validation.json"
@@ -66,19 +67,17 @@ def run_validation(*, root: Path = ROOT) -> dict[str, Any]:
             counts[disposition] = counts.get(disposition, 0) + 1
         family_recipes = {
             step_id: recipe for step_id, recipe in contract.get("source_recipes", {}).items()
-            if isinstance(recipe, dict) and recipe.get("kind") in ("test_family_input_recipe_v1", "test_family_input_recipe_v2")
+            if is_family_source_recipe(recipe)
         }
         checks.append(_check(
             "family_recipe_observations_do_not_admit_reuse",
             all(recipe.get("native_reuse_enabled") is False
-                and dispositions.get(step_id) == "global_source_fingerprint_until_mapped"
+                and dispositions.get(step_id) == ("always_fresh" if contract.get("canonical_family_file_admission") else "global_source_fingerprint_until_mapped")
+                and (not contract.get("canonical_family_file_admission") or recipe.get("runtime_input_contract") == "/family_runtime_input_capture")
                 for step_id, recipe in family_recipes.items()),
             {"declared_family_observers": len(family_recipes)},
         ))
-        declared_input_errors = {
-            step_id: errors for step_id, recipe in family_recipes.items()
-            if (errors := validate_family_declared_inputs(recipe, root=root))
-        }
+        declared_input_errors = family_preparation_observation(contract, root=root)["errors"]
         checks.append(_check("family_declared_inputs_are_available_without_execution",
                              not declared_input_errors, declared_input_errors))
         checks.append(
@@ -106,6 +105,21 @@ def run_validation(*, root: Path = ROOT) -> dict[str, Any]:
                 step_id: dependency_context.get("reviewed_step_identities", {}).get(step_id, {})
                 for step_id in contract["validation"]["reviewed_semantic_step_ids"]
             }
+            if "reviewed_completed_dependency_policy_identity" in contract:
+                checks.append(_check(
+                    "reviewed_completed_policy_projection_is_bound",
+                    dependency_context.get("complete") is True and bool(reviewed_steps) and all(
+                        isinstance((projected := reviewed.get("completed_policy_identity")), dict)
+                        and projected.get("step_id") == step_id
+                        and projected.get("full_contract_sha256") == dependency_context.get("semantic_dependency_contract_sha256")
+                        and projected.get("full_engine_sha256") == dependency_context.get("semantic_reuse_engine_sha256")
+                        and projected.get("full_source_sha256") == reviewed.get("source_dependency_sha256")
+                        and projected.get("binding_sha256") == canonical_sha256({
+                            key: value for key, value in projected.items() if key != "binding_sha256"
+                        })
+                        for step_id, reviewed in reviewed_steps.items()),
+                    {"scope": "reviewed_completed_identity_only", "steps": sorted(reviewed_steps)},
+                ))
             checks.append(
                 _check(
                     "reviewed_leaf_semantic_closure_is_complete",

@@ -188,6 +188,43 @@
             }
           },
           "additionalProperties": false
+        },
+        "case_query_policy": {
+          "type": "object",
+          "required": [
+            "version",
+            "selector_kind",
+            "title_scope",
+            "matching",
+            "trimming",
+            "maximum_query_codepoints",
+            "proof_boundary"
+          ],
+          "properties": {
+            "version": {
+              "const": 1
+            },
+            "selector_kind": {
+              "const": "literal_title_substring_v1"
+            },
+            "title_scope": {
+              "const": "leaf_test_title"
+            },
+            "matching": {
+              "const": "ecmascript_lowercase_literal_inclusion"
+            },
+            "trimming": {
+              "const": "outer_ascii_space"
+            },
+            "maximum_query_codepoints": {
+              "const": 120
+            },
+            "proof_boundary": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "additionalProperties": false
         }
       },
       "additionalProperties": false

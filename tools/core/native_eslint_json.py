@@ -194,3 +194,22 @@ def observe_eslint_json(receipt, captured, tool, requested, policy, declared_sou
                   reason_code='supported_family_observed' if items else 'supported_family_not_seen',
                   file_results=files, items=items)
     return result
+
+
+def _select_eslint_format(format_id, normalization, presentation):
+    """Select one registered parser family, never a tool-version range or IO."""
+    if (type(format_id) is not str or not isinstance(normalization, dict)
+            or not isinstance(presentation, dict)):
+        return None
+    formats = normalization.get('formats')
+    parser = presentation.get('parser')
+    if not isinstance(formats, dict) or type(parser) is not str or not parser:
+        return None
+    selected = formats.get(format_id)
+    if not isinstance(selected, dict) or selected.get('parser') != parser:
+        return None
+    tool = selected.get('tool')
+    if (not isinstance(tool, dict) or set(tool) != {'name', 'version'}
+            or tool['name'] != 'eslint' or type(tool['version']) is not str or not tool['version']):
+        return None
+    return selected
