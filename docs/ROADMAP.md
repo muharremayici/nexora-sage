@@ -28,10 +28,29 @@ The roadmap is not a wishlist. A roadmap capability becomes release-claimable
 only after it has engines, artifacts, validators, release-proof coverage and
 claim-guard wording.
 
-## Current Candidate And Claim Baseline
+## Release Scope And Claim Baseline
 
-The selected `1.9.0` candidate is **Source Navigation And Evidence Review Tools**.
-Its finite source-attributed scope has eight delivery groups:
+- `1.10.0` **Source Relationships, Test Discovery And Evidence Review**
+
+This scope covers six areas.
+
+- Source relationship navigation.
+- Test Impact discovery and evidence for individual cases.
+- Review of native observations.
+- Correspondence between declared sources and outputs.
+- Separation of snapshot scope from the enclosing Git repository.
+- Reliability of development and release validation dependencies.
+
+The existing static React and TypeScript claim boundaries remain in force.
+This scope leaves disabled prototypes inactive. It makes no claim of complete
+graph coverage, type or runtime inference, automatic merge, expanded polyglot
+analysis or additional permission to reuse native evidence.
+
+## Published Release History
+
+- `1.9.0` **Source Navigation And Evidence Review Tools**
+
+This published release covered eight delivery groups.
 
 - Evidence-backed review of incomplete wiring, retaining human review and no automatic deletion.
 - Bounded React/TypeScript source navigation for schema factories, calls, parameters,
@@ -92,11 +111,15 @@ original v1 claim baseline is preserved, not expanded by a new version label.
 
 ## Future Planning Phase
 
-`1.10.0` is **Dormant React And Extension Continuity** in the phase registry.
-It preserves unactivated React, static-governance and extension intentions apart
-from the selected finite 1.9.0 candidate and later polyglot major phase. It is
-future planning only, not another selected release, feature commitment,
-capability activation or license change.
+- `1.11.0` **Dormant React And Extension Continuity**
+- `2.0.0` **Polyglot Semantic Governance**
+- `2.5.0` **Runtime And Distributed Governance**
+- `3.0.0` **Sovereign Learning And Coordination**
+
+These milestones record planning intent. The dormant React and extension
+work remains separate from the current candidate and later polyglot plans.
+None of these milestones selects a release, activates a capability or changes
+the license.
 
 Capability `target_release` and `maturity` belong to the capability registry;
 historical debt targets and actual `delivered_release` belong to the work-item

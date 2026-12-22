@@ -189,7 +189,10 @@ class TargetRepositoryThreatBoundaryTests(unittest.TestCase):
                     node_modules_root=node_modules_root,
                     command=["node", str(fake_bin / "tsc.cmd")],
                 )
-            self.assertEqual(rejected, [])
+            self.assertEqual(rejected["outcome"], "NOT_ATTEMPTED")
+            self.assertEqual(rejected["reason"], "noncanonical_compiler_command")
+            self.assertEqual(rejected["diagnostics"], [])
+            self.assertFalse(rejected["attempted"])
             self.assertFalse((root / "tsconfig.sanctuary.json").exists())
 
     def test_oracle_refuses_escaping_config_alias_and_relative_hydration_sources(self) -> None:

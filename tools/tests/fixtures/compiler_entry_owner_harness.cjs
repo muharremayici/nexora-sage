@@ -158,6 +158,22 @@ finally{
     owner?.dispose();
     for(const fd of [...fds.keys()]){native.closeSync(fd);fds.delete(fd);out.emergency_fixture_close=true;}
 }
+if (request.observe_inputs === true) {
+    // A single ordinary case reports its visible CommonJS cache. Built-ins and
+    // sources evaluated outside that cache are not covered by this observation.
+    const modules = Object.keys(require.cache).map(filename => path.relative(process.cwd(), filename));
+    const projectModules = modules.filter(name =>
+        !path.isAbsolute(name) && name !== '..' && !name.startsWith('..' + path.sep));
+    out.input_observation = {
+        profile_names: Object.keys(request.profiles).sort(),
+        project_modules: projectModules.map(name => name.split(path.sep).join('/')).sort(),
+        external_module_count: modules.length - projectModules.length,
+        node_version: process.version,
+        node_arch: process.arch,
+        node_platform: process.platform,
+        node_abi: process.versions.modules,
+    };
+}
 process.stdout.write(JSON.stringify({...out,node_version:process.version,forbidden_accesses:forbidden,forbidden_module_loads:forbiddenModules,
     opens,closes,entry_opens:entryOpens,entry_reads:entryReads,read_bytes:readBytes,open_fds:fds.size,
     consumer_calls:consumerCalls,bad_owner_calls:badOwnerCalls,getter_calls:getterCalls,entry_evaluated:globalThis.__ENTRY_OWNER_MARKER__===true})+'\n');

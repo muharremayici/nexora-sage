@@ -1,0 +1,46 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "policy",
+    "schemas",
+    "expected"
+  ],
+  "properties": {
+    "version": {
+      "type": "string",
+      "const": "v1-private-provider-symbol-request"
+    },
+    "policy": {
+      "type": "object"
+    },
+    "schemas": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "policy",
+        "request",
+        "expected",
+        "observation"
+      ],
+      "properties": {
+        "policy": {
+          "type": "object"
+        },
+        "request": {
+          "type": "object"
+        },
+        "expected": {
+          "type": "object"
+        },
+        "observation": {
+          "type": "object"
+        }
+      }
+    },
+    "expected": {
+      "type": "object"
+    }
+  }
+}

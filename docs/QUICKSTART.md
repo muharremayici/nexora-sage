@@ -258,10 +258,32 @@ python sage.py doctor --include-validate --quick --max-seconds 180
 
 ## 6. Review Product Evidence
 
+After a successful target analysis, inspect TypeScript project references for
+one project. Replace `MAIN` with the exact project key recorded in its Atlas.
+
+```powershell
+python sage.py ts-references --target-root "C:\path\to\repository" --project MAIN
+```
+
+The command writes JSON to stdout. Each target shows whether Atlas recorded
+the file, whether the compiler host read it, and whether the content matched.
+Larger lists include `shown` and `omitted` counts. Exit code 0 means an
+observation was available, including a verified empty list. Exit code 1 and
+`UNAVAILABLE` identify missing or ambiguous evidence. Referenced-project
+builds require their own verification.
+
 Release proof is a maintainer boundary, not a normal onboarding step. Users do
 not need to rerun SAGE's complete self-release proof to analyze a repository.
 See `EVIDENCE.md`, `CLAIMS_EVIDENCE_MATRIX.md` and
 `V1_RELEASE_BOUNDARY.md` for the published v1 evidence and its limits.
+
+When a React class component has zero indexed dependents, `get_impact_radius`
+can also show a `public_entry_review` question. Open the suggested entry file
+and compare its sibling exports. The machine response gives the package
+declarations, source hashes and witness lines. This check covers simple
+JavaScript barrels with direct default re-exports and a literal package entry
+or a declared Babel output mapping. A maintainer decides whether the component
+belongs in the public API.
 
 ## External Target Mode
 
@@ -274,6 +296,50 @@ python sage.py run --target-root C:\path\to\repo --step qualitygates
 See `docs/EXTERNAL_TARGET_RUNBOOK.md`.
 
 ## CLI Boundary
+
+In the React ecosystem report, **Mutation pending feedback** traces a named
+TanStack mutation hook to its caller, the JSX control, and the source lines
+that render a loading indicator or disable a native button. A plain action
+button can warrant a local review. An unresolved consumer is marked *UI
+feedback unverified*. For a named TanStack call inside a hook, the report can
+show its indexed call line even when the hook returns a tuple or wraps the result.
+This also covers TypeScript calls with type arguments and named import aliases.
+The report follows a supported tuple hook's second element through a controller's
+returned `isPending` field to a JSX `disabled` or `loading` prop. Each linked
+site includes its source lines. A later JSX spread is marked as a possible override.
+The **File-local pending state** section shows the individual bindings when a
+package entry or re-export cannot be resolved from the indexed sources.
+**Forwarded disabled attributes** lists each use of that prop in a locally
+imported component's returned JSX. Each row identifies the file, line, control,
+declared click handler when available, and conditions on the return branch.
+A later spread with unknown keys is marked at the caller or child where it
+occurs. A value read after Material UI theme defaults is labelled separately.
+An incomplete or conflicting wildcard export leaves the child unresolved.
+To inspect one consumer, call MCP `inspect_file` with its project-qualified path.
+The brief shows the caller prop, child control locations, branch conditions and
+possible overrides from the stored React report. Use `evidence_focus="rendered_controls"`
+to isolate them, or `format="json"` for structured rows and hashes. A line range
+selects the prop at the caller. If the report has no matching Atlas snapshot
+receipt, the focused inspection returns an availability reason.
+
+For the exact text behind a finding, call `inspect_file` with the same target,
+`format="source_range"`, and inclusive `line_start` and `line_end`. Omitting
+`line_end` requests one line. Each segment gives its first line number and an
+array of lines. Compare `requested` with `bounded` for the file boundary and
+use `omitted_ranges` to request an in-file gap. A stale or unbound source
+returns no lines. Use the same coordinates with `format="json"` to request a
+named evidence focus. Source excerpts grant read-only access.
+
+To follow a named import across two indexed packages, supply a local npm
+archive and its SHA-512 integrity value from the registry or lockfile. With
+the same Atlas target selected, run
+`python -m tools.engines.react_ecosystem_analyzer --package-archive <file.tgz> --package-integrity <sha512-SRI>`.
+The **Selected ESM package entry** section follows the manifest's `module`
+field, static re-exports and the generated export's source map. It checks
+the consumer's declared version range and the indexed bytes along the mutation
+route. Installation and bundler selection require separate evidence.
+These observations describe indexed source; visibility
+and timing in the running application still require an interaction check.
 
 Use `python sage.py ...` for public commands. `codemaps.py` is an internal implementation file, not an onboarding surface.
 

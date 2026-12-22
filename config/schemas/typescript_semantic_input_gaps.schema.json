@@ -23,6 +23,112 @@
     "loaded_code_attested"
   ],
   "properties": {
+    "declared_test_source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "status",
+        "reason",
+        "freshness",
+        "context_ref"
+      ],
+      "properties": {
+        "version": {
+          "const": "v1-declared-test-compiler-source"
+        },
+        "status": {
+          "enum": [
+            "matching_recorded_text",
+            "unavailable"
+          ]
+        },
+        "reason": {
+          "enum": [
+            "captured_inventory_unavailable",
+            "invalid_selector",
+            "suite_not_captured",
+            "captured_hash_ambiguous",
+            "compiler_context_unavailable",
+            "compiler_records_unavailable",
+            "source_manifest_missing_or_ambiguous",
+            "source_manifest_hash_unavailable",
+            "compiler_read_missing_or_inconsistent",
+            "recorded_text_differs",
+            "captured_and_compiler_text_match"
+          ]
+        },
+        "freshness": {
+          "const": "captured_snapshot_and_recorded_invocation"
+        },
+        "suite": {
+          "type": "string",
+          "minLength": 1
+        },
+        "project_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "test_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "source_file_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "compiler_read_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "context_ref": {
+          "type": "object",
+          "required": [
+            "parent_snapshot_id",
+            "collector_run_sha256",
+            "policy_sha256"
+          ],
+          "properties": {
+            "parent_snapshot_id": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "collector_run_sha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "policy_sha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "if": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "const": "matching_recorded_text"
+          }
+        }
+      },
+      "then": {
+        "type": "object",
+        "required": [
+          "suite",
+          "project_sha256",
+          "test_sha256",
+          "source_file_sha256",
+          "compiler_read_sha256"
+        ],
+        "properties": {
+          "reason": {
+            "const": "captured_and_compiler_text_match"
+          }
+        }
+      }
+    },
     "version": {
       "type": "string",
       "const": "v1-semantic-input-gaps"
@@ -147,6 +253,76 @@
     "loaded_code_attested": {
       "type": "boolean",
       "const": false
+    },
+    "local_reference_target": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "file",
+        "atlas",
+        "compiler_host",
+        "content"
+      ],
+      "properties": {
+        "file": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 240,
+          "pattern": "^[A-Za-z0-9_-][A-Za-z0-9_.-]*(/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*\\.json$"
+        },
+        "directory": {
+          "type": "string",
+          "maxLength": 240,
+          "pattern": "^[A-Za-z0-9_-][A-Za-z0-9_.-]*(/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*$"
+        },
+        "atlas": {
+          "type": "string",
+          "enum": [
+            "observed",
+            "unknown",
+            "ambiguous"
+          ]
+        },
+        "compiler_host": {
+          "type": "string",
+          "enum": [
+            "read",
+            "not_observed",
+            "unknown",
+            "ambiguous"
+          ]
+        },
+        "content": {
+          "type": "string",
+          "enum": [
+            "matches",
+            "differs",
+            "unknown"
+          ]
+        }
+      }
+    },
+    "local_empty_reference_declaration": {
+      "type": "string",
+      "enum": [
+        "explicit_empty_array",
+        "property_absent"
+      ]
+    },
+    "local_reference_targets": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 8,
+      "description": "Declaration-order prefix bounded by the held semantic_input_gaps.local_reference_display_limit policy.",
+      "items": {
+        "$ref": "#/properties/local_reference_target"
+      }
+    },
+    "local_reference_targets_omitted": {
+      "type": "integer",
+      "minimum": 0
     },
     "config_extends": {
       "type": "object",

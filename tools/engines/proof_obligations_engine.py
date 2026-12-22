@@ -173,11 +173,14 @@ def run_proof_obligations():
     oracle_reports = load_oracle_reports()
     oracle_critical = 0
     oracle_fail = 0
+    oracle_incomplete = 0
     for item in oracle_reports:
         summary = item.get("oracle_summary", {}) if isinstance(item.get("oracle_summary"), dict) else {}
         oracle_critical += len(item.get("critical_blockers", []) or [])
         if str(item.get("status", "")).upper() == "FAIL":
             oracle_fail += 1
+        elif str(item.get("status", "")).upper() not in {"PASS", "WARN", "NOT_APPLICABLE", "REHYDRATE_REQUIRED"}:
+            oracle_incomplete += 1
 
     health_score = int(health.get("overall", 0) or 0)
     dead_high = int((dead.get("summary", {}) if isinstance(dead, dict) else {}).get("high", 0) or 0)
@@ -392,11 +395,13 @@ def run_proof_obligations():
             oid="PO_004",
             title="Oracle critical blockers are zero",
             level="L2",
-            passed=(oracle_critical == 0),
+            passed=(oracle_critical == 0 and oracle_fail == 0 and oracle_incomplete == 0),
+            status="UNKNOWN" if oracle_incomplete else None,
             rationale="Critical blockers invalidate safety proofs for integration.",
             evidence={
                 "oracle_reports": len(oracle_reports),
                 "oracle_fail": oracle_fail,
+                "oracle_incomplete": oracle_incomplete,
                 "critical_blockers": oracle_critical,
             },
         ),

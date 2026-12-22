@@ -1,0 +1,97 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "schema",
+    "request_schema",
+    "expected_schema",
+    "observation_schema",
+    "default_enabled",
+    "production_enabled",
+    "semantic_lineage",
+    "source_scope",
+    "selection",
+    "reference_kinds",
+    "phase",
+    "query_api",
+    "alias_handling",
+    "provenance",
+    "budget_owner",
+    "claim_boundary"
+  ],
+  "properties": {
+    "version": {
+      "type": "string",
+      "const": "v1-private-provider-symbol-policy"
+    },
+    "schema": {
+      "type": "string",
+      "const": "config/schemas/owned_provider_symbol_policy.schema.json"
+    },
+    "request_schema": {
+      "type": "string",
+      "const": "config/schemas/owned_provider_symbol_request.schema.json"
+    },
+    "expected_schema": {
+      "type": "string",
+      "const": "config/schemas/owned_provider_symbol_expected.schema.json"
+    },
+    "observation_schema": {
+      "type": "string",
+      "const": "config/schemas/owned_provider_symbol_observation.schema.json"
+    },
+    "default_enabled": {
+      "type": "boolean",
+      "const": false
+    },
+    "production_enabled": {
+      "type": "boolean",
+      "const": false
+    },
+    "semantic_lineage": {
+      "type": "boolean",
+      "const": false
+    },
+    "source_scope": {
+      "type": "string",
+      "const": "supplied_v7_package_declaration_sourcefile"
+    },
+    "selection": {
+      "type": "string",
+      "const": "no_file_resolution"
+    },
+    "reference_kinds": {
+      "type": "array",
+      "const": [
+        "import",
+        "side_effect_import",
+        "export"
+      ]
+    },
+    "phase": {
+      "type": "string",
+      "const": "after_diagnostics_before_receipts"
+    },
+    "query_api": {
+      "type": "string",
+      "const": "same_program_checker_getSymbolAtLocation"
+    },
+    "alias_handling": {
+      "type": "string",
+      "const": "observe_without_following"
+    },
+    "provenance": {
+      "type": "string",
+      "const": "owned_current_program_declarations"
+    },
+    "budget_owner": {
+      "type": "string",
+      "const": "existing_image_limits"
+    },
+    "claim_boundary": {
+      "type": "string",
+      "const": "Private module-symbol/owned declaration correspondence only; no provider completeness, type/matcher truth, origin or native/public/cache admission."
+    }
+  }
+}

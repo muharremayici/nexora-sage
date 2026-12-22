@@ -34,8 +34,8 @@ def project_runtime_atlas(atlas: dict[str, Any]) -> tuple[dict[str, Any], dict[s
             if str(project).strip()
         }
     )
-    allowed = set(requested) if requested else set(available)
-    analyzed = [project for project in available if project.upper() in allowed]
+    allowed = set(requested)
+    analyzed = [project for project in available if project.upper() in allowed] if allowed else available
     preserved = [project for project in available if project not in analyzed]
     unavailable = [project for project in requested if project not in {item.upper() for item in available}]
 

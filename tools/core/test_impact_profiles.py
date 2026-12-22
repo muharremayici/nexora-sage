@@ -1,4 +1,5 @@
 from __future__ import annotations
+from tools.core.polyglot_imports import import_binding_admission_current
 
 import re
 from collections.abc import Iterator
@@ -124,7 +125,7 @@ def snapshot_mock_declaration_evidence(
         return result
     result["source_hash"] = digest
     evidence = file_info.get("module_root_import_call_evidence")
-    if (not isinstance(evidence, dict) or evidence.get("status") != "observed"
+    if (not import_binding_admission_current(evidence) or evidence.get("status") != "observed"
             or evidence.get("binding_scope") != "single_file_lexical_import"
             or evidence.get("callsite_scope") != "module_root"
             or evidence.get("runtime_execution") != "not_established"
@@ -175,6 +176,52 @@ def snapshot_mock_declaration_evidence(
     elif not any(paths == {target_module_path} for paths in resolved.values()):
         result["reason"] = "target_module_resolution_unavailable"
     return result
+
+
+def target_render_assertions(file_info: dict, *, verified_source_hash: str | None,
+                             target_module_path: str) -> dict:
+    """Project parser observations only for the queried component's exact module."""
+    view = {"status": "unknown", "reason": "snapshot_or_parser_evidence_unavailable",
+            "execution": "unknown", "cases": []}
+    lane = file_info.get("render_assertion_evidence")
+    if (not verified_source_hash or not isinstance(lane, dict)
+            or lane.get("source_hash") != verified_source_hash or file_info.get("hash") != verified_source_hash
+            or type(lane.get("version")) is not int or lane["version"] != 1):
+        return view
+    records, omitted = lane.get("records"), lane.get("omitted")
+    if not isinstance(records, list) or len(records) > 8 or type(omitted) is not int or omitted < 0:
+        return view
+    view.update(source_hash=verified_source_hash, parser_records_omitted=omitted)
+    imports = file_info.get("import_records")
+    if not target_module_path or not isinstance(imports, list):
+        view["reason"] = "target_module_resolution_unavailable"
+        return view
+    resolved = {}
+    for imp in imports:
+        if (isinstance(imp, dict) and imp.get("kind") in {"default", "named"}
+                and isinstance(imp.get("raw_source"), str)):
+            resolved.setdefault(imp["raw_source"], set()).add(str(imp.get("source") or "").replace("\\", "/"))
+    for record in records:
+        if not isinstance(record, dict) or not isinstance(record.get("module"), str):
+            continue
+        if resolved.get(record["module"]) != {target_module_path}:
+            continue
+        lines = [record.get("case_line"), record.get("render_line")]
+        if any(type(n) is not int or n < 1 for n in lines) or lines != sorted(lines):
+            continue
+        case = {"observation": "target_render_observed", "case_line": lines[0], "render_line": lines[1]}
+        click, assertion = record.get("click_line"), record.get("assertion_line")
+        if (type(click) is int and type(assertion) is int and lines[1] <= click <= assertion
+                and all(isinstance(record.get(k), str) and 0 < len(record[k]) <= 120
+                        for k in ("button", "expected_text"))):
+            case.update(observation="visible_result_assertion_after_click", click_line=click,
+                        assertion_line=assertion, button=record["button"], expected_text=record["expected_text"])
+        view["cases"].append(case)
+    if view["cases"]:
+        view.update(status="observed", reason="same_test_source_and_exact_component_import")
+    else:
+        view["reason"] = "no_supported_target_case_observed"
+    return view
 
 
 def _language_entry_for_path(path_str: str) -> tuple[str, dict[str, Any]]:
@@ -273,3 +320,16 @@ def template_command_evidence(command: str, path: str) -> dict[str, str]:
     """Overwrite inherited origin claims; prefix syntax is not a declaration."""
     return {"origin": "generic_language_template" if command == command_for_test(path) else "unverified_inherited_suggestion",
             "declaration": "not_verified", "execution": "not_run_by_sage", "file_argument_support": "not_established"}
+
+
+def case_query_policy() -> dict[str, Any]:
+    """Optional selector contract; missing policy never widens legacy lookups."""
+    policy = load_test_impact_profiles().get("evidence_policy", {}).get("case_query_policy")
+    expected = {"version": 1, "selector_kind": "literal_title_substring_v1",
+                "title_scope": "leaf_test_title", "matching": "ecmascript_lowercase_literal_inclusion",
+                "trimming": "outer_ascii_space", "maximum_query_codepoints": 120}
+    if (not isinstance(policy, dict) or set(policy) != {*expected, "proof_boundary"}
+            or any(type(policy[k]) is not type(v) or policy[k] != v for k, v in expected.items())
+            or not isinstance(policy["proof_boundary"], str) or not policy["proof_boundary"]):
+        raise ValueError("case_query_policy_unavailable")
+    return policy

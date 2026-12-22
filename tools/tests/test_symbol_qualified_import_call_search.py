@@ -10,6 +10,7 @@ from pathlib import Path
 
 from tools.core.artifact_store import ArtifactStore
 from tools.core.polyglot_imports import (
+    IMPORT_BINDING_ADMISSION_VERSION,
     extract_direct_import_binding_evidence,
     extract_module_root_import_call_evidence,
 )
@@ -45,6 +46,7 @@ def _source_atlas(tmp_path: Path, source: str) -> dict:
 
 
 def test_old_typescript_file_contract_cannot_reuse_missing_module_root_evidence():
+    from tools.core.source_direct_call_contract import CALLABLE_INDEX_VERSION, CALLABLE_INDEX_SCOPE
     file_data = {
         "ast_contract_version": AST_CONTRACT_VERSION,
         "language": "typescript",
@@ -60,9 +62,17 @@ def test_old_typescript_file_contract_cannot_reuse_missing_module_root_evidence(
         "target_ref": "MAIN::consumer.ts",
         "symbols": [],
     }
+    from tools.tests.test_source_import_call_witness import authored_empty_returned_coverage
+    # Constructed current scope metadata; the independent root-call lane stays missing.
+    file_data['hash']='0'*64
+    file_data['callable_index_coverage']={'version':CALLABLE_INDEX_VERSION,'scope':CALLABLE_INDEX_SCOPE,
+        'status':'observed','reason':'','source_hash':file_data['hash'],
+        'atlas_source_hash':file_data['hash'],'ast_contract_version':AST_CONTRACT_VERSION}
+    file_data['returned_callable_coverage'] = authored_empty_returned_coverage(file_data['hash'])
     assert not file_contract_is_current(file_data)
     file_data["module_root_import_call_evidence"] = {
         "status": "observed", "calls": [], "omitted": 0,
+        "binding_admission_version": IMPORT_BINDING_ADMISSION_VERSION,
         "callsite_scope": "module_root",
     }
     assert file_contract_is_current(file_data)

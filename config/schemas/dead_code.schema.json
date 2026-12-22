@@ -481,6 +481,95 @@
         "reason": {
           "const": "language_reachability_unavailable"
         },
+        "review_context": {
+          "type": "object",
+          "required": [
+            "declaration",
+            "observed_import_scope",
+            "indexed_files_with_import_records",
+            "matching_importer_count",
+            "file_import_pair_count",
+            "examples",
+            "omitted_import_pairs"
+          ],
+          "properties": {
+            "declaration": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "required": [
+                "line",
+                "end_line",
+                "source_sha256"
+              ],
+              "properties": {
+                "line": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "end_line": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "source_sha256": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                }
+              },
+              "additionalProperties": false
+            },
+            "observed_import_scope": {
+              "const": "indexed_project_relative_top_level_named_imports"
+            },
+            "indexed_files_with_import_records": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "matching_importer_count": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "file_import_pair_count": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "omitted_import_pairs": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "examples": {
+              "type": "array",
+              "maxItems": 3,
+              "items": {
+                "type": "object",
+                "required": [
+                  "file",
+                  "imported_name",
+                  "relation"
+                ],
+                "properties": {
+                  "file": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "imported_name": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "relation": {
+                    "enum": [
+                      "same_export_name",
+                      "other_name_in_same_file"
+                    ]
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          },
+          "additionalProperties": false
+        },
         "status": {
           "const": "UNKNOWN"
         },

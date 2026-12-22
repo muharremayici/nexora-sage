@@ -20,6 +20,42 @@ def test_generic_package_command_prefix_does_not_attest_a_declared_script():
     assert 'unverified' in contract['agent_note'].lower()
 
 
+@pytest.mark.parametrize("command,origin", [
+    ("pnpm test test/A-test.js", "generic_language_template"),
+    ("npm test -- test/A-test.js", "unverified_inherited_suggestion"),
+])
+def test_brief_labels_command_origin_at_the_unindexed_suite(command, origin):
+    row = {"project": "MAIN", "file": "test/A-test.js", "repo_relative_path": "test/A-test.js",
+           "run_command": command, "run_command_evidence": {"origin": "declared_package_test_script"},
+           "package_script_suggestion": {"status": "unavailable", "reason": "exact_candidate_metadata_unavailable",
+                                         "execution": "not_run_by_sage"}}
+    payload = {"impacted_tests": [row], "declared_test_import_coverage": {
+        "status": "partial_unresolved", "scope": "captured_relative_value_imports_in_declared_jest_root",
+        "live_inputs_checked": True, "declarations": {"package.json": "c" * 64}}}
+    brief = server._render_test_impact_brief(payload)
+    assert f'command_example: "{command}"' in brief
+    assert f'command_origin: "{origin}"' in brief
+    assert "declared_package_test_script" not in brief
+    assert 'file_argument_support: "not_established"' in brief
+    assert "verify_runner_and_file_arguments_before_running_listed_tests" in brief
+    assert "\n  unverified_candidate_examples:" in brief
+    assert "\n  commands:" not in brief and "\n    run:" not in brief
+    assert '"test_ref": "MAIN::test/A-test.js"' in brief
+    assert "package.json#scripts.test" in brief and "exact_candidate_metadata_unavailable" in brief
+
+
+@pytest.mark.parametrize("change", [
+    {"live_inputs_checked": False}, {"declarations": None}, {"status": "unavailable"},
+    {"declarations": {"package.json": "missing-digest"}},
+    {"declarations": {"vitest.config.ts": "c" * 64, "tsconfig.json": "d" * 64}},
+])
+def test_brief_requires_live_jest_manifest_for_command_navigation(change):
+    coverage = {"status": "captured", "scope": "captured_relative_value_imports_in_declared_jest_root",
+                "live_inputs_checked": True, "declarations": {"package.json": "c" * 64}, **change}
+    assert "inspect_command_fields" not in server._brief_declared_test_import_coverage(
+        {"declared_test_import_coverage": coverage})
+
+
 def test_normalization_replaces_borrowed_command_source_claims():
     row={'file':'src/load.test.ts','project':'MAIN','atlas_node':'MAIN::src/load.test.ts',
          'run_command':'pnpm test src/load.test.ts','type':'Direct Static Import',

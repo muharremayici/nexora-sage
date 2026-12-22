@@ -13,7 +13,10 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from tools.core.config import CONFIG_DIR, RAW_DIR, REPORTS_DIR, save_json_atomic, save_text_atomic
+from tools.core.config import CONFIG_DIR, RAW_DIR, REPORTS_DIR
+from tools.core.release_preflight_outputs import (
+    save_validation_result as save_json_atomic, save_validation_report as save_text_atomic,
+)
 from tools.core.json_io import load_json_file
 
 

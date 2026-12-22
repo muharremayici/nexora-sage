@@ -1,0 +1,110 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "schemas",
+    "default_enabled",
+    "production_enabled",
+    "semantic_lineage",
+    "native_project_equivalent",
+    "cache_eligible",
+    "budget_owner",
+    "input_scope",
+    "lexical_grammar",
+    "observation_version",
+    "claim_boundary",
+    "unknowns"
+  ],
+  "properties": {
+    "version": {
+      "type": "string",
+      "const": "v1-private-provider-context-brief-policy"
+    },
+    "schemas": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "policy",
+        "request",
+        "carrier",
+        "expected",
+        "observation"
+      ],
+      "properties": {
+        "policy": {
+          "type": "string",
+          "const": "config/schemas/owned_provider_context_brief_policy.schema.json"
+        },
+        "request": {
+          "type": "string",
+          "const": "config/schemas/owned_provider_context_brief_request.schema.json"
+        },
+        "carrier": {
+          "type": "string",
+          "const": "config/schemas/owned_provider_context_brief_carrier.schema.json"
+        },
+        "expected": {
+          "type": "string",
+          "const": "config/schemas/owned_provider_context_brief_expected.schema.json"
+        },
+        "observation": {
+          "type": "string",
+          "const": "config/schemas/owned_provider_context_brief_observation.schema.json"
+        }
+      }
+    },
+    "default_enabled": {
+      "type": "boolean",
+      "const": false
+    },
+    "production_enabled": {
+      "type": "boolean",
+      "const": false
+    },
+    "semantic_lineage": {
+      "type": "boolean",
+      "const": false
+    },
+    "native_project_equivalent": {
+      "type": "boolean",
+      "const": false
+    },
+    "cache_eligible": {
+      "type": "boolean",
+      "const": false
+    },
+    "budget_owner": {
+      "type": "string",
+      "const": "existing_image_limits.metadata_bytes"
+    },
+    "input_scope": {
+      "type": "string",
+      "const": "serialized_supplied_provider_metadata_only"
+    },
+    "lexical_grammar": {
+      "type": "string",
+      "const": "conservative_npm_root_and_node_scheme_v1"
+    },
+    "observation_version": {
+      "type": "string",
+      "const": "v1-private-provider-context-brief"
+    },
+    "claim_boundary": {
+      "type": "string",
+      "const": "Supplied private metadata correspondence only. No missing-dependency, type/matcher, origin, native-project, production, semantic, cache or publication authority."
+    },
+    "unknowns": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "const": [
+        "Exact type or diagnostic effect and cause of unavailable symbols are unknown.",
+        "Complete native-project dependencies and physical/global installations are not established.",
+        "Supplied metadata correspondence does not authenticate origin."
+      ]
+    }
+  }
+}

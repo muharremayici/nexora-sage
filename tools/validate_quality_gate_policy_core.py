@@ -12,7 +12,7 @@ if str(CODE_MAPS_DIR) not in sys.path:
     sys.path.insert(0, str(CODE_MAPS_DIR))
 
 from tools.core.config import RAW_DIR, REPORTS_DIR, save_json_atomic, save_text_atomic
-from tools.core.json_io import load_json_file
+from tools.core.json_io import capture_unmanaged_json_text, load_json_file
 from tools.core.release_validation_source_recipe import observe_current_process_context, compiled_input_payload_identity
 
 
@@ -54,8 +54,8 @@ def run_validation() -> dict[str, Any]:
     engine_text = ENGINE_PATH.read_text(encoding="utf-8", errors="replace")
     compiler_text = (CODE_MAPS_DIR / "tools" / "config_compiler.py").read_text(encoding="utf-8", errors="replace")
     discovery_text = (CODE_MAPS_DIR / "tools" / "orchestrators" / "discovery.py").read_text(encoding="utf-8", errors="replace")
-    doctrine_text = DOCTRINE_PATH.read_text(encoding="utf-8", errors="replace")
-    doctrine = load_json_file(DOCTRINE_PATH, {})
+    doctrine_capture = capture_unmanaged_json_text(DOCTRINE_PATH, {}, required_text=True)
+    doctrine_text, doctrine = doctrine_capture.text, doctrine_capture.data
     quality_policy = load_json_file(QUALITY_GATE_POLICY_PATH, {})
     workload_policy = load_json_file(WORKLOAD_POLICY_PATH, {})
     runtime_schema = load_json_file(RUNTIME_CONFIG_SCHEMA_PATH, {})

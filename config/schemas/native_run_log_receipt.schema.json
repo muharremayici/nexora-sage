@@ -22,7 +22,7 @@
       "additionalProperties": false,
       "properties": {
         "format_id": {
-          "const": "eslint_9_39_1_json_v1"
+          "$ref": "#/$defs/eslint_format_id"
         },
         "status": {
           "enum": [
@@ -610,19 +610,27 @@
           }
         }
       }
-    }
-  },
-  "required": [
-    "meta",
-    "summary",
-    "identities",
-    "streams",
-    "inputs",
-    "authority",
-    "claim_boundary"
-  ],
-  "properties": {
-    "atlas_source_correspondence": {
+    },
+    "eslint_format_id": {
+      "type": "string",
+      "enum": [
+        "eslint_9_39_1_json_v1",
+        "eslint_9_39_4_json_v1"
+      ]
+    },
+    "native_diagnostic_format_id": {
+      "type": "string",
+      "if": {
+        "$ref": "#/$defs/eslint_format_id"
+      },
+      "then": {
+        "$ref": "#/$defs/eslint_format_id"
+      },
+      "else": {
+        "const": "vite_5_4_21_mixed_import_console_v1"
+      }
+    },
+    "native_atlas_source_v1": {
       "type": "object",
       "required": [
         "scope",
@@ -750,6 +758,412 @@
             }
           }
         }
+      }
+    },
+    "native_atlas_source_v2": {
+      "type": "object",
+      "required": [
+        "profile",
+        "scope",
+        "status",
+        "project",
+        "atlas_snapshot_id",
+        "input_observation_sha256",
+        "context",
+        "reason_codes",
+        "sources"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "profile": {
+          "const": "repository_project_inputs_v2"
+        },
+        "scope": {
+          "const": "analysis_time_declared_input_roles_only"
+        },
+        "status": {
+          "enum": [
+            "MATCH",
+            "MISMATCH",
+            "UNAVAILABLE"
+          ]
+        },
+        "project": {
+          "type": "string",
+          "minLength": 1
+        },
+        "atlas_snapshot_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "input_observation_sha256": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "context": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "allOf": [
+            {
+              "if": {
+                "type": "object"
+              },
+              "then": {
+                "type": "object",
+                "required": [
+                  "repository_root_sha256",
+                  "project_root_sha256",
+                  "project_prefix",
+                  "namespace_pointer_sha256",
+                  "generation_manifest_sha256",
+                  "generation_sqlite_identity_sha256",
+                  "binding_policy_sha256"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "repository_root_sha256": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  },
+                  "project_root_sha256": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  },
+                  "namespace_pointer_sha256": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  },
+                  "generation_manifest_sha256": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  },
+                  "generation_sqlite_identity_sha256": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  },
+                  "binding_policy_sha256": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  },
+                  "project_prefix": {
+                    "type": "string",
+                    "maxLength": 1024
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "reason_codes": {
+          "type": "array",
+          "maxItems": 128,
+          "items": {
+            "type": "string"
+          }
+        },
+        "sources": {
+          "type": "array",
+          "maxItems": 128,
+          "items": {
+            "type": "object",
+            "required": [
+              "source_input_index",
+              "file",
+              "project_file",
+              "role",
+              "evidence_plane",
+              "hash_basis",
+              "reference_hash",
+              "observed_hash",
+              "role_evidence_sha256",
+              "status",
+              "reason_codes"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "source_input_index": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 127
+              },
+              "file": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024
+              },
+              "project_file": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "maxLength": 1024
+              },
+              "role": {
+                "enum": [
+                  "indexed_source",
+                  "declared_test",
+                  "unclassified"
+                ]
+              },
+              "evidence_plane": {
+                "enum": [
+                  "atlas_source_text",
+                  "atlas_declared_test_bytes",
+                  "none"
+                ]
+              },
+              "hash_basis": {
+                "enum": [
+                  "source_snapshot_text",
+                  "sha256_raw_bytes",
+                  "none"
+                ]
+              },
+              "reference_hash": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "pattern": "^(?:[a-f0-9]{32}|[a-f0-9]{64})$"
+              },
+              "observed_hash": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "pattern": "^(?:[a-f0-9]{32}|[a-f0-9]{64})$"
+              },
+              "role_evidence_sha256": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "status": {
+                "enum": [
+                  "MATCH",
+                  "MISMATCH",
+                  "UNAVAILABLE"
+                ]
+              },
+              "reason_codes": {
+                "type": "array",
+                "maxItems": 16,
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "evidence_plane": {
+                      "const": "atlas_declared_test_bytes"
+                    }
+                  },
+                  "type": "object"
+                },
+                "then": {
+                  "properties": {
+                    "role": {
+                      "const": "declared_test"
+                    },
+                    "hash_basis": {
+                      "const": "sha256_raw_bytes"
+                    },
+                    "project_file": {
+                      "type": "null"
+                    },
+                    "reference_hash": {
+                      "type": "string",
+                      "pattern": "^[a-f0-9]{64}$"
+                    },
+                    "role_evidence_sha256": {
+                      "type": "string",
+                      "pattern": "^[a-f0-9]{64}$"
+                    }
+                  },
+                  "type": "object"
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "evidence_plane": {
+                      "const": "atlas_source_text"
+                    }
+                  },
+                  "type": "object"
+                },
+                "then": {
+                  "properties": {
+                    "hash_basis": {
+                      "const": "source_snapshot_text"
+                    },
+                    "project_file": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "type": "object"
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "role": {
+                      "const": "declared_test"
+                    }
+                  },
+                  "type": "object"
+                },
+                "then": {
+                  "properties": {
+                    "role_evidence_sha256": {
+                      "type": "string",
+                      "pattern": "^[a-f0-9]{64}$"
+                    }
+                  },
+                  "type": "object"
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "status": {
+                      "const": "MATCH"
+                    }
+                  },
+                  "type": "object"
+                },
+                "then": {
+                  "properties": {
+                    "reference_hash": {
+                      "type": "string"
+                    },
+                    "observed_hash": {
+                      "type": "string"
+                    },
+                    "reason_codes": {
+                      "maxItems": 0,
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "evidence_plane": {
+                      "const": "none"
+                    }
+                  },
+                  "type": "object"
+                },
+                "then": {
+                  "properties": {
+                    "role": {
+                      "const": "unclassified"
+                    },
+                    "hash_basis": {
+                      "const": "none"
+                    },
+                    "reference_hash": {
+                      "type": "null"
+                    },
+                    "observed_hash": {
+                      "type": "null"
+                    },
+                    "status": {
+                      "enum": [
+                        "MISMATCH",
+                        "UNAVAILABLE"
+                      ]
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            ]
+          }
+        }
+      },
+      "if": {
+        "properties": {
+          "status": {
+            "const": "MATCH"
+          }
+        },
+        "type": "object"
+      },
+      "then": {
+        "properties": {
+          "context": {
+            "type": "object"
+          },
+          "atlas_snapshot_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "input_observation_sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "reason_codes": {
+            "maxItems": 0,
+            "type": "array"
+          },
+          "sources": {
+            "minItems": 1,
+            "items": {
+              "properties": {
+                "status": {
+                  "const": "MATCH"
+                }
+              },
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      }
+    }
+  },
+  "required": [
+    "meta",
+    "summary",
+    "identities",
+    "streams",
+    "inputs",
+    "authority",
+    "claim_boundary"
+  ],
+  "properties": {
+    "atlas_source_correspondence": {
+      "type": "object",
+      "if": {
+        "required": [
+          "profile"
+        ],
+        "type": "object"
+      },
+      "then": {
+        "$ref": "#/$defs/native_atlas_source_v2"
+      },
+      "else": {
+        "$ref": "#/$defs/native_atlas_source_v1"
       }
     },
     "meta": {
@@ -1109,7 +1523,7 @@
         ],
         "properties": {
           "format_id": {
-            "const": "eslint_9_39_1_json_v1"
+            "$ref": "#/$defs/eslint_format_id"
           }
         }
       },
@@ -1449,10 +1863,7 @@
             "type": "object",
             "properties": {
               "format_id": {
-                "enum": [
-                  "vite_5_4_21_mixed_import_console_v1",
-                  "eslint_9_39_1_json_v1"
-                ]
+                "$ref": "#/$defs/native_diagnostic_format_id"
               },
               "run_sha256": {
                 "type": "string",

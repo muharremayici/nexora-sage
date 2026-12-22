@@ -13,6 +13,7 @@ from tools.core.artifact_store import ArtifactStore, CorruptPartitionedPayloadEr
 from tools.core.atlas_io import load_atlas_data_with_identity, load_atlas_file_metadata
 from tools.core.fractal_io import load_fractal_map_data
 from tools.core.genome_io import load_genome_data
+from tools.core.unmanaged_atomic_io import native_filesystem_path
 from tools.mcp.server import _ATLAS_CACHE, _GRAPH_CACHE, _atlas, _dependency_graph_from_raw, _load_json
 from tools.tests.test_source_snapshot_integrity import imported_parser_atlas_run
 
@@ -436,3 +437,108 @@ def test_inspect_file_and_imported_candidate_do_not_borrow_warm_mutable_atlas(im
             assert candidate['target']['symbol'] == 'Schema'
         else:
             assert 'target' not in candidate
+
+
+def _long_path_verified_atlas(tmp_path, *, partitioned):
+    # Keep the ordinary raw namespace below MAX_PATH while its DB exceeds it,
+    # matching the failure without mocking existence checks or changing identity.
+    parent = tmp_path.absolute()
+    while len(str(parent)) < 248:
+        gap = 248 - len(str(parent))
+        size = min(80, gap - 1)
+        if gap - size - 1 == 1:
+            size -= 1
+        assert size > 0
+        parent /= 'p' * size
+    raw = parent / '.raw'
+    assert len(str(raw)) == 253
+    Path(native_filesystem_path(raw)).mkdir(parents=True)
+    store = ArtifactStore(raw_dir=raw)
+    store.use_sqlite, store.backend = True, 'hybrid_sqlite'
+    store._ensure_schema()
+    if partitioned:
+        store.state_payload_inline_limit_bytes = 1
+    payload = {'MAIN': {'project': {'root': '/synthetic'}, 'files': {
+        'source.ts': {'hash': 'source-hash', 'nested': {'value': 1}}}}}
+    store._save_payload_to_state_table('atlas', payload)
+    Path(native_filesystem_path(raw / 'atlas.json')).write_text(
+        json.dumps({'MAIN': {'origin': 'shadow'}}), encoding='utf-8')
+    assert len(str(store.db_manager.db_path)) > 260
+    assert Path(native_filesystem_path(store.db_manager.db_path)).is_file()
+    with store.db_manager.get_read_only_connection() as conn:
+        row = conn.execute("SELECT payload_sha, storage_mode FROM state_payloads WHERE name='atlas'").fetchone()
+    assert row['storage_mode'] == ('partitioned_json_v1' if partitioned else 'inline_json')
+    return raw, store, payload, 'sqlite:' + row['payload_sha']
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Actual Windows MAX_PATH regression')
+@pytest.mark.parametrize('partitioned', [False, True])
+@pytest.mark.parametrize('configured_json', [False, True])
+def test_long_path_verified_atlas_readers_retain_ordinary_namespace(
+    tmp_path, monkeypatch, partitioned, configured_json,
+):
+    from tools.core import atlas_io
+    from tools.mcp import server
+    raw, store, payload, identity = _long_path_verified_atlas(tmp_path, partitioned=partitioned)
+    original_init = ArtifactStore.__init__
+    def configured_backend(reader, *args, **kwargs):
+        original_init(reader, *args, **kwargs)
+        reader.use_sqlite = not configured_json
+        reader.backend = 'json' if configured_json else 'hybrid_sqlite'
+    monkeypatch.setattr(ArtifactStore, '__init__', configured_backend)
+    before = Path(native_filesystem_path(store.db_manager.db_path)).read_bytes()
+    read = server._atlas_read(raw)
+    assert read.primary_verified and read.source == 'sqlite_primary'
+    assert read.identity == identity and read.data == payload
+    selected = atlas_io.load_atlas_file_metadata_with_identity(raw, 'MAIN', 'source.ts')
+    assert selected.primary_verified and selected.identity == identity
+    assert selected.file_metadata('MAIN', 'source.ts') == payload['MAIN']['files']['source.ts']
+    assert atlas_io.load_atlas_file_metadata(raw, 'MAIN', 'source.ts') == selected.file_metadata('MAIN', 'source.ts')
+    context = atlas_io.load_atlas_file_context_with_identity(raw, 'MAIN', 'source.ts', sqlite_only=True)
+    assert context.primary_verified and context.source == 'sqlite_primary' and context.identity == identity
+    assert context.project_metadata('MAIN') == payload['MAIN']['project']
+    assert context.file_metadata('MAIN', 'source.ts') == selected.file_metadata('MAIN', 'source.ts')
+    assert context.primary_store_scope_sha256 is not None
+    context.file_metadata('MAIN', 'source.ts')['nested']['value'] = 99
+    assert context.file_metadata('MAIN', 'source.ts')['nested']['value'] == 1
+    assert context.file_metadata('OTHER', 'source.ts') is None
+    assert context.file_metadata('MAIN', 'missing.ts') is None
+    assert Path(native_filesystem_path(store.db_manager.db_path)).read_bytes() == before
+    assert store._raw_dir == raw and store.db_manager.db_path == raw / 'codemaps.db'
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Actual Windows MAX_PATH regression')
+@pytest.mark.parametrize('partitioned', [False, True])
+@pytest.mark.parametrize('damage', ['corrupt_body', 'missing_row', 'missing_db'])
+def test_long_path_atlas_primary_refusals_do_not_promote_shadow(
+    tmp_path, monkeypatch, partitioned, damage,
+):
+    from tools.core import atlas_io
+    from tools.mcp import server
+    raw, store, _payload, _identity = _long_path_verified_atlas(tmp_path, partitioned=partitioned)
+    if damage == 'missing_db':
+        Path(native_filesystem_path(store.db_manager.db_path)).unlink()
+    else:
+        with store.db_manager.get_connection() as conn:
+            if damage == 'missing_row':
+                conn.execute("DELETE FROM state_payloads WHERE name='atlas'")
+            elif partitioned:
+                conn.execute("UPDATE state_payload_parts SET payload=? WHERE name='atlas' AND part_index=0", (b'corrupt',))
+            else:
+                conn.execute("UPDATE state_payloads SET payload='{}' WHERE name='atlas'")
+    original_init = ArtifactStore.__init__
+    def selected_sqlite(reader, *args, **kwargs):
+        original_init(reader, *args, **kwargs)
+        reader.use_sqlite, reader.backend = True, 'hybrid_sqlite'
+    monkeypatch.setattr(ArtifactStore, '__init__', selected_sqlite)
+    read = server._atlas_read(raw)
+    assert not read.primary_verified and read.identity is None
+    assert read.source in {'unavailable', 'unverified_orientation'}
+    selected = atlas_io.load_atlas_file_metadata_with_identity(raw, 'MAIN', 'source.ts')
+    context = atlas_io.load_atlas_file_context_with_identity(raw, 'MAIN', 'source.ts', sqlite_only=True)
+    assert not selected.primary_verified and selected.identity is None
+    assert selected.file_metadata('MAIN', 'source.ts') is None
+    assert not context.primary_verified and context.identity is None
+    assert context.file_metadata('MAIN', 'source.ts') is None
+    if damage == 'missing_db':
+        assert not Path(native_filesystem_path(store.db_manager.db_path)).exists()

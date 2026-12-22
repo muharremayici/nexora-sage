@@ -74,6 +74,95 @@ def _utf16_offsets_to_utf8_byte_offsets(content: str, offsets) -> Dict[int, int]
     return resolved
 
 
+SAME_FILE_DIRECT_CALL_COORDINATE_VERSION = "v1-same-file-direct-call-canonical-target"
+_DIRECT_CALL_FIELDS = {"status", "calls", "omitted", "limitations", "binding_scope", "runtime_execution"}
+_DIRECT_CALL_COORDINATE_FIELDS = {"version", "offset_unit", "source_hash", "ast_contract_version"}
+
+
+def _same_file_direct_call_shape_valid(evidence):
+    if not isinstance(evidence, dict):
+        return False
+    status = evidence.get("status")
+    calls, omitted = evidence.get("calls"), evidence.get("omitted")
+    if (not isinstance(status, str) or status not in {"observed", "incomplete_scan", "unavailable", "not_applicable"}
+            or evidence.get("binding_scope") != "single_file_lexical_direct_callable"
+            or evidence.get("runtime_execution") != "not_established"
+            or not isinstance(calls, list) or len(calls) > 64
+            or type(omitted) is not int or omitted < 0
+            or not isinstance(evidence.get("limitations"), list)
+            or any(not isinstance(item, str) for item in evidence["limitations"])):
+        return False
+    if status == "observed":
+        return omitted == 0
+    if status == "incomplete_scan":
+        return omitted > 0
+    return not calls and omitted == 0
+
+
+def same_file_direct_call_row_valid(row, *, file_size=None, line_count=None):
+    """Validate one bounded coordinate row without reading source or guessing units."""
+    if (not isinstance(row, dict)
+            or set(row) != {"target_symbol", "target_start", "line", "end_line"}
+            or not isinstance(row["target_symbol"], str) or not row["target_symbol"]
+            or any(type(row[key]) is not int for key in ("target_start", "line", "end_line"))
+            or row["target_start"] < 0 or not 1 <= row["line"] <= row["end_line"]):
+        return False
+    if file_size is not None and (type(file_size) is not int or not 0 <= row["target_start"] < file_size):
+        return False
+    return line_count is None or (type(line_count) is int and row["end_line"] <= line_count)
+
+
+def same_file_direct_call_header_current(evidence, *, source_hash):
+    """A stored integer becomes usable only with its canonical captured-source header."""
+    if (not _same_file_direct_call_shape_valid(evidence)
+            or set(evidence) - (_DIRECT_CALL_FIELDS | _DIRECT_CALL_COORDINATE_FIELDS | {"reason"})
+            or not isinstance(source_hash, str) or re.fullmatch(r"[0-9a-f]{64}", source_hash) is None
+            or evidence.get("version") != SAME_FILE_DIRECT_CALL_COORDINATE_VERSION
+            or evidence.get("offset_unit") != "utf8_bytes"
+            or evidence.get("source_hash") != source_hash
+            or evidence.get("ast_contract_version") != AST_CONTRACT_VERSION):
+        return False
+    return ("reason" not in evidence or (evidence["status"] == "unavailable"
+            and evidence["reason"] == "same_file_direct_call_coordinate_unavailable"))
+
+
+def same_file_direct_call_evidence_current(evidence, *, source_hash, file_size=None, line_count=None):
+    """Shared cache admission; completed unavailable evaluations are not endless retries."""
+    return (same_file_direct_call_header_current(evidence, source_hash=source_hash)
+            and all(same_file_direct_call_row_valid(row, file_size=file_size, line_count=line_count)
+                    for row in evidence["calls"]))
+
+
+def normalize_same_file_direct_calls(evidence, content, *, compiler_offsets, offset_map=None, context=None):
+    """Transport only fresh native compiler facts through the existing coordinate map."""
+    identity, size = context if context is not None else (
+        hashlib.sha256(content.encode("utf-8")).hexdigest(), len(content.encode("utf-8")))
+    header = {"version": SAME_FILE_DIRECT_CALL_COORDINATE_VERSION, "offset_unit": "utf8_bytes",
+              "source_hash": identity, "ast_contract_version": AST_CONTRACT_VERSION}
+    unavailable = {"status": "unavailable", "calls": [], "omitted": 0,
+                   "limitations": ["source_coordinate_validation_failed"],
+                   "binding_scope": "single_file_lexical_direct_callable",
+                   "runtime_execution": "not_established",
+                   "reason": "same_file_direct_call_coordinate_unavailable", **header}
+    # A current stored lane is not raw parser input, even when ASCII integers coincide.
+    if (not compiler_offsets or not _same_file_direct_call_shape_valid(evidence)
+            or set(evidence) != _DIRECT_CALL_FIELDS
+            or any(not same_file_direct_call_row_valid(row) for row in evidence["calls"])):
+        return unavailable
+    offsets = [row["target_start"] for row in evidence["calls"]]
+    if offset_map is None:
+        offset_map = _utf16_offsets_to_utf8_byte_offsets(content, offsets)
+    if any(offset not in offset_map for offset in offsets):
+        return unavailable
+    normalized = copy.deepcopy(evidence)
+    for row in normalized["calls"]:
+        row["target_start"] = offset_map[row["target_start"]]
+    normalized.update(header)
+    if not same_file_direct_call_evidence_current(normalized, source_hash=identity, file_size=size):
+        return unavailable
+    return normalized
+
+
 def _normalize_loc_measurement_evidence(raw_symbol, content, offset_map=None, context=None, atlas_source_hash=None):
     """Validate actual parsed text and reuse the existing file-level coordinate map."""
     invalid = {"status": "unavailable", "reason": "loc_measurement_source_or_shape_invalid"}

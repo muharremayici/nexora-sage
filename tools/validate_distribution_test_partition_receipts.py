@@ -9,10 +9,13 @@ It grants no release or publication authority.
 from __future__ import annotations
 
 import argparse
+from contextlib import nullcontext
 import hashlib
 import json
+import os
 import sqlite3
 import sys
+import time
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -63,6 +66,8 @@ def _validated_shard_row(
     selected_profile: str,
     partition_contract_sha256: str,
     profile_payload: Mapping[str, Any] | None = None,
+    current_runtime_image: dict | None = None,
+    runtime_validation=None,
 ) -> dict[str, Any]:
     errors: list[str] = []
     composed = payload.get("schema") == COMPOSED_SCHEMA
@@ -114,7 +119,8 @@ def _validated_shard_row(
     current_profile = dict(profile_payload) if profile_payload is not None else None
     if selected_profile == "canonical_all":
         current_profile = current_profile if current_profile is not None else distribution_tests._load_profile()
-        if current_profile.get("profiles", {}).get(selected_profile, {}).get("execution_units_contract") is not None:
+        if any(current_profile.get("profiles", {}).get(selected_profile, {}).get(key) is not None
+               for key in ("execution_units_contract", "execution_runtime_contract")):
             from tools.core.distribution_test_family_units import plan_families
 
             required = plan_families(distribution_tests.ROOT, current_profile, selected_profile, {family: expected_tests})
@@ -133,7 +139,8 @@ def _validated_shard_row(
 
         result["unit_evidence"] = validate_composition(distribution_tests.ROOT,
             current_profile,
-            family, expected_tests, shard.get("unit_composition"))
+            family, expected_tests, shard.get("unit_composition"), runtime_validation=runtime_validation,
+            **({"current_runtime_image": current_runtime_image} if current_runtime_image is not None else {}))
         result["unit_composition"] = shard["unit_composition"]
     return result
 
@@ -144,6 +151,8 @@ def combine_partition_receipts(
     shard_receipts: Mapping[str, Mapping[str, Any]],
     *,
     source_receipts: Mapping[str, Mapping[str, str]] | None = None,
+    current_runtime_image: dict | None = None,
+    runtime_validation=None,
 ) -> dict[str, Any]:
     partitions, _, selected_profile = distribution_tests._resolve_test_partitions_from_payload(
         dict(profile_payload), profile_name
@@ -163,6 +172,8 @@ def combine_partition_receipts(
             selected_profile=selected_profile,
             partition_contract_sha256=partition_sha256,
             profile_payload=profile_payload,
+            current_runtime_image=current_runtime_image,
+            runtime_validation=runtime_validation,
         )
         for family in expected_families
     ]
@@ -229,12 +240,36 @@ def main() -> int:
             payload, identity = _load_receipt_with_identity(path)
             payloads[family] = payload
             source_rows[family] = {"path": path.relative_to(ROOT).as_posix(), **identity}
-        receipt = combine_partition_receipts(
-            distribution_tests._load_profile(),
-            args.profile,
-            payloads,
-            source_receipts=source_rows,
-        )
+        profile = distribution_tests._load_profile()
+        _, _, selected = distribution_tests._resolve_test_partitions_from_payload(profile, args.profile)
+        from tools.core.distribution_test_family_units import runtime_policy
+        policy = runtime_policy(ROOT, profile, selected)
+        scope = nullcontext(None)
+        if policy is not None:
+            from tools.core.release_test_runtime_inputs import SharedFamilyRuntimeInputs
+            scope = SharedFamilyRuntimeInputs(ROOT, policy,
+                progress=lambda phase: print("[distribution-test-receipts] runtime_input_phase=" + phase, flush=True))
+        runtime_started = time.monotonic()
+        with scope as current_runtime:
+            union_started = time.monotonic()
+            validation = None
+            if current_runtime is not None and os.name == "nt":
+                from tools.core.distribution_test_family_evidence import RuntimeImageValidation
+                validation = RuntimeImageValidation(ROOT, current_runtime.before, current_runtime.lease)
+            try:
+                with validation if validation is not None else nullcontext():
+                    receipt = combine_partition_receipts(
+                        profile, args.profile, payloads, source_receipts=source_rows,
+                        current_runtime_image=current_runtime.before if current_runtime is not None else None,
+                        runtime_validation=validation,
+                    )
+            finally:
+                if current_runtime is not None:
+                    timing = {"capture_seconds": round(union_started - runtime_started, 3),
+                              "validation_seconds": round(time.monotonic() - union_started, 3)}
+                    if validation is not None:
+                        timing.update(validation.metrics())
+                    print("[distribution-test-receipts] runtime_validation=" + json.dumps(timing), flush=True)
     except (OSError, ValueError, json.JSONDecodeError, KeyError, sqlite3.Error) as exc:
         receipt = {
             "schema": RECEIPT_SCHEMA,

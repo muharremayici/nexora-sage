@@ -489,6 +489,34 @@ def run_ast_sequencer(temp_path: Path, file_ext: str) -> List[Dict[str, Any]]:
             
     return []
 
+def _parser_observation(rows: Any) -> dict[str, Any]:
+    """Project reported native metadata only; list size is not parse success."""
+    result = {"status": "unknown", "reported_parser_status": None,
+              "reported_parser_kind": None, "reported_semantic_depth": None,
+              "reported_diagnostic_count": None, "returned_symbol_records": None}
+    if type(rows) is not list:
+        return result
+    meta, meta_count = None, 0
+    for row in rows:
+        if type(row) is not dict:
+            return result
+        name, kind = row.get("name"), row.get("type")
+        if type(name) is str and name == "__file_meta__" and type(kind) is str and kind == "Meta":
+            meta, meta_count = row, meta_count + 1
+    result["returned_symbol_records"] = len(rows) - meta_count
+    if meta_count != 1:
+        return result
+    values = [meta.get(key) for key in ("parserStatus", "parserKind", "semanticDepth")]
+    diagnostics = meta.get("parserDiagnosticCount")
+    if (any(type(value) is not str or not value.strip() for value in values)
+            or type(diagnostics) is not int or diagnostics < 0):
+        return result
+    result.update(status="reported", reported_parser_status=values[0],
+                  reported_parser_kind=values[1], reported_semantic_depth=values[2],
+                  reported_diagnostic_count=diagnostics)
+    return result
+
+
 def validate_proposed_patch(target_file: str, patch_content: str, workspace_root: str | Path | None = None,
                             *, _existing_source: str | None = None) -> Dict[str, Any]:
     """
@@ -838,6 +866,29 @@ def validate_proposed_patch(target_file: str, patch_content: str, workspace_root
             ),
             "expected_snapshot_id": effective_taxonomy.get("expected_snapshot_id"),
             "observed_snapshot_id": effective_taxonomy.get("observed_snapshot_id"),
+        },
+        "parser_observation_scope": {
+            "version": "v1-held-governance-parser-observations",
+            "identity_binding": "same_invocation_returned_metadata_only",
+            "proposed": _parser_observation(symbols),
+            "existing": _parser_observation(existing_symbols),
+            "complete_input_coverage": False, "complete_rule_coverage": False,
+            "native_enforcement_verified": False,
+        },
+        "governance_processing_scope": {
+            "version": "v1-held-governance-region-scope",
+            "identity_binding": "same_invocation_returned_metadata_only",
+            "granularity": "selected_engine_regions_only",
+            "loc_constraints": {"proposed": "region_completed", "existing": "region_completed"},
+            "feature_tags": {"proposed": "region_completed", "existing": "region_completed"},
+            "imports": {"proposed": "region_completed", "existing": "region_completed" if existing_content else "skipped_empty_existing_content"},
+            "owned_decisions": {
+                "proposed": "region_completed" if sage_relative_path else "skipped_sage_path_guard",
+                "existing": "region_completed" if sage_relative_path else "skipped_sage_path_guard",
+            },
+            "complete_input_coverage": False,
+            "complete_rule_coverage": False,
+            "native_enforcement_verified": False,
         },
         "metrics": {
             "loc": count_source_lines(proposed_content),

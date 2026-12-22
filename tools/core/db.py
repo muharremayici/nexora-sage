@@ -43,6 +43,10 @@ class SQLiteManager:
             return self.base_db_path.parent.parent / "tenants" / tenant_id / ".raw" / self.base_db_path.name
         return self.base_db_path
 
+    def has_ambient_connection(self) -> bool:
+        """Report membership even when the held ambient value is falsey."""
+        return str(self.db_path.resolve()) in (_ambient_connections.get() or {})
+
     @contextmanager
     def get_read_only_connection(self) -> Iterator[sqlite3.Connection]:
         """Own a fresh native read-only handle, never an ambient write connection."""

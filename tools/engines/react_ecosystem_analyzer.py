@@ -9,6 +9,7 @@ from typing import Any
 
 from tools.core.config import CONFIG_DIR, DYNAMIC_CONFIG, RAW_DIR, REPORTS_DIR, ROOT, save_json_atomic, save_text_atomic
 from tools.core.atlas_io import load_atlas_data
+from tools.core.analysis_snapshot_lineage import write_current_atlas_lineage
 from tools.core.runtime_project_scope import project_runtime_atlas
 from tools.core.engine_progress import EngineProgress
 from tools.core.json_io import load_json_file, load_json_object_strict
@@ -16,6 +17,9 @@ from tools.core.logger import logger
 from tools.core.react_evidence import atlas_evidence_kinds, attach_react_evidence_contract, first_pattern_line
 from tools.core.report_surface_limits import report_surface_limit
 from tools.core.source_evidence import read_atlas_bound_source
+from tools.engines.react_mutation_feedback import (
+    local_pending_flow, observed_hook_mutations, project_mutation_feedback, project_rendered_controls, reconcile_hook_mutations, rendered_control_lines,
+)
 from tools.engines.react_source_scanner import (
     balanced_brace_block,
     balanced_paren_end,
@@ -550,7 +554,8 @@ def _rendered_nested_component_names(body: str) -> list[str]:
     return rendered
 
 
-def analyze_react_ecosystem_file(project: str, rel_path: str, content: str, atlas_file: dict[str, Any] | None = None) -> dict[str, Any] | None:
+def analyze_react_ecosystem_file(project: str, rel_path: str, content: str, atlas_file: dict[str, Any] | None = None,
+                                 *, mutation_feedback: list[dict] | None = None) -> dict[str, Any] | None:
     if not _is_react_source(rel_path, content):
         return None
 
@@ -801,7 +806,11 @@ def analyze_react_ecosystem_file(project: str, rel_path: str, content: str, atla
         )
 
     query_count = len(USE_QUERY_RE.findall(executable_content))
-    mutation_count = len(USE_MUTATION_RE.findall(executable_content))
+    lexical_mutations = list(USE_MUTATION_RE.finditer(executable_content))
+    mutation_count = len(lexical_mutations)
+    # Bound calls contribute to the inventory. UI and cache warnings need independent evidence.
+    reported_mutations, mutation_feedback = reconcile_hook_mutations(
+        observed_hook_mutations(atlas_file, content), lexical_mutations, executable_content, mutation_feedback)
     query_keys = QUERY_KEY_RE.findall(executable_content)
     if query_count or mutation_count:
         query_score = 0
@@ -906,10 +915,17 @@ def analyze_react_ecosystem_file(project: str, rel_path: str, content: str, atla
     has_concurrency_contract = bool(CONCURRENT_UX_RE.search(executable_content))
     has_pending_feedback = bool(PENDING_FEEDBACK_RE.search(executable_content))
     server_action_form = SERVER_ACTION_FORM_RE.search(executable_content)
-    if (mutation_count or server_action_form) and not has_concurrency_contract:
+    # A hook module cannot establish absence of pending UI in its caller.
+    hook_only = bool(mutation_count and (not normalized.lower().endswith(COMPONENT_EXTENSIONS)
+                     or (re.search(r"\breturn\s+useMutation\s*\(", executable_content)
+                         and not re.search(r"<(?:[A-Za-z]|>)", executable_content))))
+    if mutation_feedback and len(mutation_feedback) == reported_mutations:
+        hook_only = True
+    local_mutation = mutation_count and not hook_only
+    if (local_mutation or server_action_form) and not has_concurrency_contract:
         concurrency_score += 4
         concurrency_risks.append("async mutation/server action without transition/action-state contract")
-    if (mutation_count or server_action_form) and not has_pending_feedback:
+    if (local_mutation or server_action_form) and not has_pending_feedback:
         concurrency_score += 3
         concurrency_risks.append("async user action without visible pending/disabled feedback")
     if EXPENSIVE_LIST_DERIVATION_RE.search(executable_content) and "useDeferredValue" not in executable_content and not has_concurrency_contract:
@@ -924,11 +940,14 @@ def analyze_react_ecosystem_file(project: str, rel_path: str, content: str, atla
                 "async_or_expensive_interaction_without_concurrency_contract",
                 "; ".join(concurrency_risks),
                 concurrency_score,
-                "Add transition/deferred/action-state/optimistic UX and pending affordances before treating the interaction as production-safe.",
+                "Review the reported interaction at its UI consumer and verify the specific concurrency signal.",
                 line=_first_line(content, USE_MUTATION_RE, SERVER_ACTION_FORM_RE, EXPENSIVE_LIST_DERIVATION_RE),
             )
         )
 
+    if hook_only and not mutation_feedback:
+        mutation_feedback = [{"status": "ui_unverified", "line": _first_line(content, USE_MUTATION_RE),
+                              "hook": None, "consumers": []}]
     async_handlers = len(ASYNC_EVENT_HANDLER_RE.findall(executable_content))
     async_handler_score = 0
     async_handler_risks: list[str] = []
@@ -1129,6 +1148,7 @@ def analyze_react_ecosystem_file(project: str, rel_path: str, content: str, atla
         "file": normalized,
         "components": components,
         "hooks": hooks,
+        **({"mutation_feedback": mutation_feedback} if mutation_feedback else {}),
         "counts": {
             "components": len(components),
             "hooks": len(hooks),
@@ -1136,7 +1156,7 @@ def analyze_react_ecosystem_file(project: str, rel_path: str, content: str, atla
             "effect_hooks": effect_count,
             "providers": provider_count,
             "queries": query_count,
-            "mutations": mutation_count,
+            "mutations": reported_mutations,
         },
         "findings": findings,
     }
@@ -1220,12 +1240,16 @@ def _required_gates_for_dimensions(dimensions: list[str]) -> list[str]:
     return sorted(gates)
 
 
-def run_react_ecosystem_analyzer() -> dict[str, Any]:
+def run_react_ecosystem_analyzer(*, package_archive: Path | None = None,
+                                 package_integrity: str | None = None) -> dict[str, Any]:
+    if (package_archive is None) != (package_integrity is None):
+        raise ValueError("The package archive and SHA-512 integrity must be supplied together")
     logger.info("Analyzing React ecosystem surgical contracts...")
     started = time.perf_counter()
     progress = EngineProgress("react_ecosystem_analyzer")
     progress.start()
-    atlas, _execution_scope = project_runtime_atlas(load_atlas_data())
+    input_atlas = load_atlas_data()
+    atlas, _execution_scope = project_runtime_atlas(input_atlas)
     atlas_loaded_at = time.perf_counter()
     files: list[dict[str, Any]] = []
     findings: list[dict[str, Any]] = []
@@ -1236,6 +1260,15 @@ def run_react_ecosystem_analyzer() -> dict[str, Any]:
         for project, pdata in atlas.items():
             project_started = time.perf_counter()
             project_files = (pdata or {}).get("files", {}) if isinstance(pdata, dict) else {}
+            feedback_by_file = project_mutation_feedback(project_files)
+            controls_by_file = project_rendered_controls(project_files)
+            plain_controls = defaultdict(list)
+            for hooks in feedback_by_file.values():
+                for hook in hooks:
+                    for consumer in hook["consumers"]:
+                        for site in consumer["sites"]:
+                            if site["status"] == "inspect_plain_action_button":
+                                plain_controls[consumer["file"]].append(site)
             project_scanned = 0
             project_findings_before = len(findings)
             progress.phase("project_scan", total=len(project_files), project=project)
@@ -1246,10 +1279,24 @@ def run_react_ecosystem_analyzer() -> dict[str, Any]:
                     fmeta if isinstance(fmeta, dict) else {},
                     source_cache,
                 )
-                row = analyze_react_ecosystem_file(project, str(rel_path), content, fmeta if isinstance(fmeta, dict) else None)
+                row = analyze_react_ecosystem_file(project, str(rel_path), content, fmeta if isinstance(fmeta, dict) else None,
+                                                   mutation_feedback=feedback_by_file.get(rel_path))
                 if not row:
                     progress.advance(file_index, project=project, current_file=str(rel_path))
                     continue
+                flow = local_pending_flow(fmeta)
+                if flow and content:
+                    row["pending_state_flow"] = {"source_hash": fmeta["hash"], "scope": "file_local", "records": flow}
+                    if rel_path in controls_by_file:
+                        row["rendered_control_routes"] = controls_by_file[rel_path]
+                for site in plain_controls.get(rel_path, []):
+                    control = site["witnesses"][-1]
+                    finding = _finding(project, rel_path, "concurrent_ux_contract", "mutation_button_pending_feedback_review",
+                                       "The directly returned button invokes this mutation and declares no pending feedback.",
+                                       3, "Check whether this action needs pending feedback here or in its parent.",
+                                       line=control["line"], evidence_kinds={"ast_span"}, evidence_scope="direct_action_button")
+                    finding["mutation_feedback_witnesses"] = site["witnesses"]
+                    row["findings"].append(finding)
                 project_scanned += 1
                 files.append({key: value for key, value in row.items() if key != "findings"})
                 findings.extend(row["findings"])
@@ -1294,6 +1341,9 @@ def run_react_ecosystem_analyzer() -> dict[str, Any]:
         "findings": sorted_findings[:primary_limit],
         "merge_intelligence": merge_rows,
     }
+    if package_archive is not None:
+        from tools.engines.react_package_entry import observe_package_entry
+        payload["package_entry_evidence"] = observe_package_entry(package_archive, package_integrity, atlas, files)
     full_findings_payload = {
         "meta": {"kind": "react_ecosystem_findings_full", "version": "v1"},
         "summary": {
@@ -1306,6 +1356,11 @@ def run_react_ecosystem_analyzer() -> dict[str, Any]:
     }
     progress.phase("artifact_write", total=2)
     save_json_atomic(RAW_DIR / "react_ecosystem_analysis.json", payload)
+    if any(row.get("rendered_control_routes") for row in files):
+        write_current_atlas_lineage(
+            artifact_id="react_ecosystem_analysis", producer="tools.engines.react_ecosystem_analyzer",
+            artifact_payload=payload, atlas=input_atlas, raw_dir=RAW_DIR,
+        )
     progress.advance(1, artifact="react_ecosystem_analysis.json")
     save_json_atomic(RAW_DIR / "react_ecosystem_findings_full.json", full_findings_payload)
     progress.advance(2, artifact="react_ecosystem_findings_full.json")
@@ -1353,6 +1408,72 @@ def _render_markdown(payload: dict[str, Any]) -> str:
             f"`{item.get('dimension')}` | `{item.get('risk')}` | {item.get('evidence', '-')} | {item.get('recommended_action', '-')} |"
         )
 
+    feedback_lines = []
+    for file_row in payload.get("files", []):
+        for hook in file_row.get("mutation_feedback", []):
+            owner = f"{file_row['project']}::{file_row['file']}:{hook['line']}"
+            for binding in hook.get("controller_bindings", []):
+                chain = " → ".join(f"`{w['file']}:{w['line']}`" for w in binding["witnesses"])
+                feedback_lines.append(f"- `{binding['controller']}.isPending` ({file_row['project']}) — {chain}")
+            if not hook["consumers"]:
+                observation = "Mutation observed; " if hook.get("evidence") == "atlas_bound_import_call" else ""
+                feedback_lines.append(f"- `{owner}` — {observation}UI feedback unverified.")
+            for consumer in hook["consumers"]:
+                if not consumer["sites"]:
+                    feedback_lines.append(f"- `{owner}` → `{consumer['file']}:{consumer['line']}` — UI feedback unverified.")
+                for site in consumer["sites"]:
+                    chain = " → ".join(f"`{w['file']}:{w['line']}`" for w in site["witnesses"])
+                    feedback_lines.append(f"- {site['status']} ({file_row['project']}) — {chain}")
+    if feedback_lines:
+        lines.extend(["", "## Mutation pending feedback", "", *feedback_lines])
+
+    package = payload.get("package_entry_evidence")
+    if package:
+        lines.extend(["", "## Selected ESM package entry", "",
+                      "Static source routes through the supplied archive's module field. "
+                      "Installation, bundler selection and rendered behavior are unverified.", ""])
+        if not package["observations"]:
+            lines.append(f"- Unverified ({package.get('reason', 'no matching evidence')})")
+        for observation in package["observations"]:
+            site = observation["site"]
+            location = f"{observation['project']}::{observation['file']}:{site['site']}"
+            if observation["status"] == "verified":
+                override = " (later JSX spread can override)" if site["may_override"] else ""
+                lines.append(f"- `{observation['mutation_file']}:{observation['mutation_line']}` → "
+                             f"`{package['package']}@{package['version']} / {site['imported']}` → "
+                             f"`{site['element']}.{site['prop']}` at `{location}`{override}")
+            else:
+                lines.append(f"- `{location}` — package route unverified ({observation['reason']})")
+
+    control_lines = []
+    for file_row in payload.get("files", []):
+        for route in file_row.get("rendered_control_routes", []):
+            control_lines.extend(rendered_control_lines(f"{file_row['project']}::{file_row['file']}", route))
+    if control_lines:
+        lines.extend(["", "## Forwarded disabled attributes", "",
+                      "These are attributes in returned JSX. Actual prop values and DOM behavior require runtime evidence.",
+                      "", *control_lines])
+
+    local_lines = []
+    for file_row in payload.get("files", []):
+        for flow in file_row.get("pending_state_flow", {}).get("records", []):
+            origin = f"{file_row['project']}::{file_row['file']}"
+            if flow["kind"] == "tuple_result":
+                message = f"TanStack result at L{flow['call']} returned in tuple slot 1 at L{flow['returned']}"
+            elif flow["kind"] == "controller_result":
+                message = (f"`{flow['imported']}` from `{flow['spec']}` at L{flow['call']} "
+                           f"→ tuple slot 1 `isPending` → returned `isPending` at L{flow['returned']}")
+            else:
+                message = (f"`{flow['imported']}` from `{flow['spec']}` at L{flow['call']} "
+                           f"→ `{flow['element']}.{flow['prop']}` at L{flow['site']}")
+                if flow["may_override"]:
+                    message += " (later JSX spread can override)"
+            local_lines.append(f"- `{origin}` ({flow['owner']}) — {message}")
+    if local_lines:
+        lines.extend(["", "## File-local pending state", "",
+                      "Each row follows one binding inside its file. Cross-file matches appear in Mutation pending feedback.",
+                      "", *local_lines])
+
     lines.extend(["", "## Variation Merge Gates", "", "| Source | File | Score | Recommendation | Required Gates |", "|---|---|---:|---|---|"])
     for row in payload.get("merge_intelligence", [])[:80]:
         lines.append(
@@ -1363,4 +1484,11 @@ def _render_markdown(payload: dict[str, Any]) -> str:
 
 
 if __name__ == "__main__":
-    run_react_ecosystem_analyzer()
+    import argparse
+    parser = argparse.ArgumentParser(description="Analyze React ecosystem contracts")
+    parser.add_argument("--package-archive", type=Path, help="Local npm .tgz to inspect without installation")
+    parser.add_argument("--package-integrity", help="Independently obtained SHA-512 SRI for the archive")
+    args = parser.parse_args()
+    if bool(args.package_archive) != bool(args.package_integrity):
+        parser.error("--package-archive and --package-integrity must be supplied together")
+    run_react_ecosystem_analyzer(package_archive=args.package_archive, package_integrity=args.package_integrity)

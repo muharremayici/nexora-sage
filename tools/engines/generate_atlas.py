@@ -1,7 +1,10 @@
+from tools.core.polyglot_imports import import_binding_admission_reusable, import_binding_admission_current
 import os
 import json
 import re
 import hashlib
+import codecs
+import io
 import copy
 import concurrent.futures
 import queue
@@ -17,6 +20,9 @@ if str(_ROOT) not in sys.path:
 
 from tools.core.config import CONFIG_FILE, ROOT, RAW_DIR, SOURCE_EXTENSIONS, SKIP_DIRS, normalize_path, ensure_output_dir, save_json_atomic, DYNAMIC_CONFIG
 from tools.core.artifact_validator import ensure_valid_payload
+from tools.core.analysis_snapshot_lineage import begin_atlas_parent_handoff, complete_atlas_parent_handoff, finish_atlas_parent_handoff
+from tools.engines.react_mutation_feedback import atlas_mutation_feedback
+from tools.core.declared_test_imports import KEY as TEST_IMPORT_KEY, capture_inventory, store_inventory
 from tools.core.atlas_ast_contract import (
     _call_result_alias_invocation_record_valid,
     _direct_optional_alias_record_valid,
@@ -54,6 +60,30 @@ from tools.core.atlas_ast_contract import (
     _local_arrow_sibling_record_valid,
     _local_arrow_result_use_record_valid,
 )
+from tools.core.source_direct_call_contract import (
+    CALLABLE_INDEX_VERSION, CALLABLE_INDEX_SCOPE, callable_index_coverage_current,
+    KEY as DIRECT_SAME_CALL_KEY, direct_same_file_call_evidence_valid,
+    direct_same_file_call_current, normalize_direct_same_file_calls,
+    witness_spans as same_file_witness_spans,
+    ARGUMENT_KEY as DIRECT_ARGUMENT_KEY, argument_parameter_evidence_valid, argument_parameter_current,
+    argument_witness_spans, normalize_direct_call_companions,
+)
+from tools.core.returned_callable_source_contract import (
+    KEY as RETURNED_CALLABLE_KEY, COVERAGE_KEY as RETURNED_COVERAGE_KEY,
+    SCOPED_KEY, scoped_calls_valid, scoped_calls_current, normalize_scoped_calls, scoped_witness_spans,
+    returned_callable_valid, returned_callable_current, normalize_returned_callable,
+    FIRST_FORMAL_KEY, first_formal_valid, first_formal_current, first_formal_spans, normalize_first_formal,
+    returned_coverage_current, normalize_returned_coverage, witness_spans as returned_callable_spans,
+)
+from tools.core.source_import_call_contract import (
+    KEY as DIRECT_IMPORT_CALL_KEY, direct_named_import_call_evidence_valid,
+    direct_named_import_call_current, normalize_direct_named_import_calls, witness_spans,
+    ARGUMENT_KEY as IMPORT_ARGUMENT_KEY, import_argument_valid, import_argument_current,
+    import_argument_spans, normalize_import_argument,
+)
+from tools.core.source_sink_declaration_contract import (SINK_DECLARATION_VERSION, sink_declaration_records_valid,
+    SINK_PARAMETER_USE_VERSION, sink_parameter_use_records_valid, SINK_FORWARD_TARGET_VERSION, sink_forward_target_records_valid,
+    SINK_FORWARD_IMPORT_VERSION, sink_forward_import_records_valid)
 from tools.core.json_io import load_json_file, raw_artifact_content_fingerprint
 from tools.core.wiring_source_observations import normalize_wiring_source_observations
 from tools.core.import_occurrence_evidence import normalize_import_occurrences
@@ -68,6 +98,7 @@ from tools.core.factory_return_contract import (
 from tools.core.source_coordinates import (
     _utf16_offset_to_utf8_byte_offset, _utf16_offsets_to_utf8_byte_offsets,
     _native_utf16_span_validator, _normalize_loc_measurement_evidence,
+    normalize_same_file_direct_calls, same_file_direct_call_evidence_current,
 )
 from tools.core.path_engine import get_alias_map, reset_path_resolution_caches, resolve_project_import, to_posix_path, workspace_import_source_candidate
 from tools.core.polyglot_imports import (
@@ -90,14 +121,18 @@ from tools.core.repository_topology import (
 from tools.core.logger import logger
 from tools.core.state_flow import summarize_state_flow_features
 from tools.core.state_flow_import_index import build_resolved_module_importer_index
-from tools.core.atlas_integrity import build_atlas_commit, payload_sha256, validate_atlas_commit
+from tools.core.atlas_integrity import atlas_producer_policy_identity, build_atlas_commit, payload_sha256, source_fingerprint, validate_atlas_commit
+from tools.core.typescript_config_owner import project_config_owner_contexts
 from tools.core.analysis_snapshot_lineage import load_atlas_commit
 from tools.core.workload_profile import (
     ast_batch_strategy,
     atlas_project_worker_count as resolve_atlas_project_worker_count,
     build_workload_profile,
 )
-from tools.core.package_contracts import build_package_public_contracts, unavailable_type_entry_evidence
+from tools.core.package_contracts import (
+    bind_enclosing_package_entry, build_package_public_contracts, read_enclosing_package_entry,
+    unavailable_type_entry_evidence,
+)
 from tools.core.manifest_declaration_links import build_manifest_declaration_links
 from tools.core.manifest_source_links import build_manifest_source_link_index, attach_manifest_source_links
 from tools.core.declared_artifact_inputs import collect_declared_artifacts
@@ -105,7 +140,10 @@ from tools.core.atlas_typescript_inputs import (
     ResolutionInputCapture, auxiliary_context_identity, auxiliary_input_policy, capture_auxiliary_inputs,
     declaration_input_paths, build_declaration_contract_evidence,
 )
-from tools.core.source_snapshot_integrity import source_text_hash
+from tools.core.source_snapshot_integrity import (
+    atlas_raw_identity_metadata, atlas_text_identity_metadata, observe_atlas_text,
+    prepare_atlas_raw_read, prepare_atlas_text_read, source_text_hash,
+)
 from tools.core.honesty_telemetry import record_honesty_event
 from tools.core.operational_limits import atlas_batch_sequencer_timeout_seconds
 from tools.core.subprocess_telemetry import run_observed_subprocess
@@ -117,7 +155,8 @@ CODE_MAPS_DIR = Path(__file__).resolve().parent.parent.parent
 
 
 def _load_atlas_source_entry(entry: Dict, *, owned_root: Path | None = None,
-                             owned_profile: str = 'private_owned_text_bridge') -> Dict | None:
+                             owned_profile: str = 'private_owned_text_bridge',
+                             text_read_window: int | dict | None = None) -> Dict | None:
     """Existing source-read owner; private capture requires an explicit fixture root.
 
     The normal path keeps its historical decoding and skip/telemetry semantics.
@@ -126,6 +165,8 @@ def _load_atlas_source_entry(entry: Dict, *, owned_root: Path | None = None,
     if owned_root is None and owned_profile != 'private_owned_text_bridge':
         raise ValueError('owned_root_required')
     if owned_root is not None:
+        if text_read_window is not None:
+            raise ValueError('mixed_ordinary_and_private_source')
         if owned_profile not in ('private_owned_text_bridge', 'private_owned_tsx_text_bridge'):
             raise ValueError('owned_profile_refused')
         from tools.core.json_io import load_json_object_strict
@@ -135,18 +176,32 @@ def _load_atlas_source_entry(entry: Dict, *, owned_root: Path | None = None,
         ensure_against_schema(CODE_MAPS_DIR / policy["schema"], "owned_text_bridge", policy)
         captured = capture_owned_source(entry["full_path"], root=owned_root, policy=policy)
         return {**dict(entry), "content": captured.text, "_private_owned_source": captured}
+    raw_observation = prepare_atlas_raw_read(text_read_window)
+    chunk_bytes = (text_read_window if type(text_read_window) is int and text_read_window > 0
+                   else io.DEFAULT_BUFFER_SIZE)
     try:
-        # Preserve the default permissive decoder and exact newline spelling.
-        with open(entry["full_path"], 'r', encoding='utf-8', errors='ignore', newline='') as source:
-            loaded = dict(entry)
-            loaded["content"] = source.read()
-            return loaded
+        # One forward acquisition supplies both raw identity and the historical
+        # UTF-8-ignore text. Chunking is buffering, not a file-size admission cap.
+        decoder = codecs.getincrementaldecoder('utf-8')(errors='ignore')
+        with open(entry["full_path"], 'rb') as source, io.StringIO() as decoded:
+            while chunk := source.read(chunk_bytes):
+                if not isinstance(raw_observation, dict):
+                    raw_observation.update(chunk)
+                decoded.write(decoder.decode(chunk))
+            decoded.write(decoder.decode(b'', final=True))
+            content = decoded.getvalue()
     except Exception as exc:
         record_honesty_event(
             component="generate_atlas", category="caught_error", operation="load_source_entry",
             subject=str(entry.get("full_path")), reason="source entry could not be loaded for Atlas sequencing",
             fallback="skip_source_entry", claim_impact="atlas_incomplete_until_rerun", exception=exc)
         return None
+    text_capture = observe_atlas_text(content, text_read_window)
+    token = object()
+    raw_capture = (raw_observation if isinstance(raw_observation, dict)
+                   else raw_observation.bind(entry, text_capture, token))
+    return {**entry, "content": content, "_first_read_text": text_capture,
+            "_first_read_raw": raw_capture, "_first_read_token": token}
 
 
 class SizeBoundedDict(dict):
@@ -247,6 +302,8 @@ def atlas_staging_producer_contract() -> str:
     producer_paths = [
         Path(__file__),
         CODE_MAPS_DIR / "tools" / "engines" / "ast_sequencer.cjs",
+        CODE_MAPS_DIR / "tools" / "engines" / "returned_callable_source.cjs",
+        CODE_MAPS_DIR / "tools" / "core" / "returned_callable_source_contract.py",
         PYTHON_SEQUENCER,
         JAVA_SEQUENCER,
         CS_SEQUENCER,
@@ -260,15 +317,19 @@ def atlas_staging_producer_contract() -> str:
         CODE_MAPS_DIR / "tools" / "core" / "typescript_registry_contract.py",
         CODE_MAPS_DIR / "config" / "declarative_registry_review_contract.json",
         CODE_MAPS_DIR / "tools" / "core" / "source_coordinates.py",
+        CODE_MAPS_DIR / "tools" / "core" / "source_direct_call_contract.py",
         CODE_MAPS_DIR / "tools" / "core" / "wiring_source_observations.py",
         CODE_MAPS_DIR / "tools" / "core" / "language_registry.py",
         CODE_MAPS_DIR / "tools" / "core" / "language_agnostic_symbols.py",
         CODE_MAPS_DIR / "tools" / "core" / "polyglot_imports.py",
         CODE_MAPS_DIR / "tools" / "core" / "import_occurrence_evidence.py",
-        CODE_MAPS_DIR / "config" / "agent_surface_contract.json",
+        CODE_MAPS_DIR / "tools" / "core" / "atlas_integrity.py",
+        CODE_MAPS_DIR / "tools" / "core" / "json_syntax.py",
+        CODE_MAPS_DIR / "tools" / "core" / "unmanaged_atomic_io.py",
         CODE_MAPS_DIR / "tools" / "core" / "path_engine.py",
         CODE_MAPS_DIR / "tools" / "core" / "state_flow.py",
         CODE_MAPS_DIR / "tools" / "core" / "repository_topology.py",
+        CODE_MAPS_DIR / "tools" / "core" / "repository_root.py",
         CODE_MAPS_DIR / "tools" / "core" / "projects_registry.py",
         CODE_MAPS_DIR / "tools" / "core" / "atlas_typescript_inputs.py",
         CODE_MAPS_DIR / "tools" / "core" / "manifest_declaration_links.py",
@@ -277,6 +338,7 @@ def atlas_staging_producer_contract() -> str:
         CODE_MAPS_DIR / "tools" / "core" / "patch_input.py",
         CODE_MAPS_DIR / "tools" / "core" / "target_repository_trust.py",
         CODE_MAPS_DIR / "tools" / "core" / "package_contracts.py",
+        CODE_MAPS_DIR / "tools" / "core" / "workspace_package_source_contract.py",
         CODE_MAPS_DIR / "tools" / "core" / "source_snapshot_integrity.py",
         CODE_MAPS_DIR / "config" / "source_snapshot_store_policy.json",
         Path(CONFIG_FILE),
@@ -292,7 +354,8 @@ def atlas_staging_producer_contract() -> str:
         else:
             digest.update(b"<missing>")
     digest.update(payload_sha256(auxiliary_input_policy()).encode("ascii"))
-    return f"atlas-staging-v1:{digest.hexdigest()}"
+    digest.update(payload_sha256(atlas_producer_policy_identity(CODE_MAPS_DIR)).encode("ascii"))
+    return f"atlas-staging-v2:{digest.hexdigest()}"
 
 
 def scoped_change_ref(project_key: str, rel_path: str) -> str:
@@ -524,6 +587,14 @@ def file_contract_is_current(file_data: Dict) -> bool:
         return False
     if file_data.get("ast_contract_version") != AST_CONTRACT_VERSION:
         return False
+    if str(file_data.get("atlas_rel_path", "")).lower().endswith((".test.tsx", ".spec.tsx")):
+        parser = file_data.get("parser_evidence")
+        if isinstance(parser, dict) and parser.get("status") == "observed":
+            lane = file_data.get("render_assertion_evidence")
+            if (not isinstance(lane, dict) or type(lane.get("version")) is not int
+                    or lane["version"] != 1 or lane.get("source_hash") != file_data.get("hash")
+                    or not isinstance(lane.get("records"), list) or type(lane.get("omitted")) is not int):
+                return False
     if "literal_registry_evidence" in file_data:
         try:
             _, policy_hash, _ = registry_source_policy()
@@ -535,8 +606,15 @@ def file_contract_is_current(file_data: Dict) -> bool:
     if not _parser_evidence_is_reusable(file_data.get("parser_evidence")):
         return False
     if file_data.get("language") in {"typescript", "javascript"}:
+        if not callable_index_coverage_current(
+                file_data.get("callable_index_coverage"), file_data.get("hash"),
+                parser_status=file_data["parser_evidence"]["status"]):
+            return False
+        if not returned_coverage_current(file_data.get(RETURNED_COVERAGE_KEY), file_data.get("hash"),
+                                         parser_status=file_data["parser_evidence"]["status"]):
+            return False
         root_calls = file_data.get("module_root_import_call_evidence")
-        if (not isinstance(root_calls, dict)
+        if (not import_binding_admission_reusable(root_calls)
                 or root_calls.get("callsite_scope") != "module_root"
                 or not isinstance(root_calls.get("calls"), list)
                 or type(root_calls.get("omitted")) is not int):
@@ -588,6 +666,112 @@ def file_contract_is_current(file_data: Dict) -> bool:
         }
         if not required_keys.issubset(symbol.keys()):
             return False
+        if (file_data.get("language") in {"typescript", "javascript"}
+                and symbol.get("parser_kind") == "typescript_compiler_api"
+                and symbol.get("type") in {"Function", "Arrow", "Hook", "Component"}
+                and not same_file_direct_call_evidence_current(
+                    symbol.get("same_file_direct_call_evidence"), source_hash=file_data.get("hash"),
+                    file_size=file_data.get("size"), line_count=file_data.get("loc"))):
+            return False
+        if file_data.get("language") in {"typescript", "javascript"}:
+            members = symbol.get("member_details", [])
+            if not isinstance(members, list):
+                return False
+            carriers = [symbol, *members]
+            initializer = symbol.get("initializer_member_evidence")
+            if isinstance(initializer, dict):
+                if not isinstance(initializer.get("members", []), list):
+                    return False
+                carriers.extend(initializer.get("members", []))
+            for carrier in carriers:
+                if not isinstance(carrier, dict):
+                    continue
+                calls = carrier.get("import_call_evidence")
+                if isinstance(calls, dict) and not import_binding_admission_reusable(calls):
+                    return False
+                local_calls = carrier.get("local_arrow_import_call_evidence")
+                if (isinstance(local_calls, dict) and local_calls.get("records")
+                        and not import_binding_admission_current(calls)):
+                    return False
+            if (symbol.get("parser_kind") == "typescript_compiler_api"
+                    and symbol.get("type") in {"Function", "Arrow", "Hook", "Component"}
+                    and not import_binding_admission_reusable(symbol.get("import_call_evidence"))):
+                return False
+        if (file_data.get("language") in {"typescript", "javascript"}
+                and symbol.get("parser_kind") == "typescript_compiler_api"
+                and symbol.get("type") in {"Function", "Arrow", "Hook", "Component"}
+                and not returned_callable_current(symbol.get(RETURNED_CALLABLE_KEY), symbol,
+                    source_hash=file_data.get("hash"), file_size=file_data.get("size"),
+                    line_count=file_data.get("loc"))):
+            return False
+        calls = symbol.get("import_call_evidence")
+        # Only positive generic carriers or an explicitly stored new child require
+        # this additive capability. Missing empty legacy carriers are not upgraded.
+        if (file_data.get("language") in {"typescript", "javascript"}
+                and symbol.get("parser_kind") == "typescript_compiler_api"
+                and symbol.get("type") in {"Function", "Arrow", "Hook", "Component"}
+                and (DIRECT_IMPORT_CALL_KEY in symbol and import_binding_admission_current(calls)
+                     or isinstance(calls, dict) and calls.get("calls"))):
+            if not direct_named_import_call_current(symbol.get(DIRECT_IMPORT_CALL_KEY), calls, symbol,
+                    source_hash=file_data.get("hash"), file_size=file_data.get("size"),
+                    line_count=file_data.get("loc")):
+                return False
+        if IMPORT_ARGUMENT_KEY in symbol and not import_argument_current(
+                symbol[IMPORT_ARGUMENT_KEY],symbol.get(DIRECT_IMPORT_CALL_KEY),calls,symbol,
+                source_hash=file_data.get("hash"),file_size=file_data.get("size"),line_count=file_data.get("loc")):
+            return False
+        if FIRST_FORMAL_KEY in symbol and not first_formal_current(
+                symbol[FIRST_FORMAL_KEY],symbol.get(RETURNED_CALLABLE_KEY),symbol,
+                source_hash=file_data.get("hash"),file_size=file_data.get("size"),line_count=file_data.get("loc")):
+            return False
+        same_file_parent = symbol.get("same_file_direct_call_evidence")
+        if (file_data.get("language") in {"typescript", "javascript"}
+                and symbol.get("parser_kind") == "typescript_compiler_api"
+                and symbol.get("type") in {"Function", "Arrow", "Hook", "Component"}
+                and (DIRECT_SAME_CALL_KEY in symbol
+                     or isinstance(same_file_parent, dict) and same_file_parent.get("calls"))):
+            if not direct_same_file_call_current(symbol.get(DIRECT_SAME_CALL_KEY), same_file_parent, symbol,
+                    source_hash=file_data.get("hash"), file_size=file_data.get("size"),
+                    line_count=file_data.get("loc")):
+                return False
+        if SCOPED_KEY in symbol and not scoped_calls_current(
+                symbol[SCOPED_KEY], symbol.get(RETURNED_CALLABLE_KEY), symbol,
+                source_hash=file_data.get("hash"), file_size=file_data.get("size"), line_count=file_data.get("loc")):
+            return False
+        if DIRECT_ARGUMENT_KEY in symbol and not argument_parameter_current(
+                symbol[DIRECT_ARGUMENT_KEY], symbol.get(DIRECT_SAME_CALL_KEY), same_file_parent, symbol,
+                source_hash=file_data.get("hash"), file_size=file_data.get("size"), line_count=file_data.get("loc")):
+            return False
+        results = symbol.get("local_arrow_result_use_evidence")
+        # Only files with complete, nonempty guarded-result facts need this additive lane.
+        # Old/incomplete/unsupported files must not become an endless reparse loop.
+        if (isinstance(results, dict) and results.get("status") == "observed" and results.get("records")
+                and results.get("omitted") == 0):
+            def valid_span(span):
+                return (isinstance(span, dict) and set(span) == {"start", "end", "line", "end_line"}
+                        and all(type(v) is int for v in span.values())
+                        and type(file_data.get("size")) is int and type(file_data.get("loc")) is int
+                        and 0 <= span["start"] < span["end"] <= file_data["size"]
+                        and 1 <= span["line"] <= span["end_line"] <= file_data["loc"])
+            if not sink_declaration_records_valid(symbol.get("local_arrow_sink_declaration_evidence"),
+                    results["records"], symbol, valid_span, source_hash=file_data.get("hash"),
+                    offset_unit="utf8_bytes", ast_contract_version=AST_CONTRACT_VERSION):
+                return False
+            if not sink_parameter_use_records_valid(symbol.get("local_arrow_sink_parameter_use_evidence"),
+                    symbol["local_arrow_sink_declaration_evidence"], results, symbol, valid_span,
+                    source_hash=file_data.get("hash"), offset_unit="utf8_bytes", ast_contract_version=AST_CONTRACT_VERSION):
+                return False
+            parameters = symbol["local_arrow_sink_parameter_use_evidence"]
+            if (any(row["status"] == "observed" for row in parameters["records"])
+                    and not sink_forward_target_records_valid(symbol.get("local_arrow_sink_forward_target_evidence"),
+                        parameters, symbol["local_arrow_sink_declaration_evidence"], results, symbol, valid_span,
+                        source_hash=file_data.get("hash"), offset_unit="utf8_bytes", ast_contract_version=AST_CONTRACT_VERSION)):
+                return False
+            if (any(row["status"] == "observed" for row in parameters["records"])
+                    and not sink_forward_import_records_valid(symbol.get("local_arrow_sink_forward_import_evidence"),
+                        parameters, symbol["local_arrow_sink_declaration_evidence"], results, symbol, valid_span,
+                        source_hash=file_data.get("hash"), offset_unit="utf8_bytes", ast_contract_version=AST_CONTRACT_VERSION)):
+                return False
     return True
 
 
@@ -606,6 +790,7 @@ def _normalize_polyglot_symbol(
     local_call_context=None,
     jsx_import_context=None,
     loc_atlas_source_hash=None,
+    same_file_direct_call_context=None,
 ) -> Dict:
     """Normalize TS/JS and polyglot sequencer outputs into the Atlas symbol contract."""
     name = str(raw_symbol.get("name") or "anonymous")
@@ -758,6 +943,10 @@ def _normalize_polyglot_symbol(
 
     measurement = (_normalize_loc_measurement_evidence(raw_symbol, content, utf16_offset_map, local_call_context, loc_atlas_source_hash)
         if "loc_measurement_evidence" in raw_symbol else None)
+    same_file_parent = (normalize_same_file_direct_calls(
+        raw_symbol["same_file_direct_call_evidence"], content, compiler_offsets=compiler_offsets,
+        offset_map=utf16_offset_map, context=same_file_direct_call_context)
+        if "same_file_direct_call_evidence" in raw_symbol else None)
     return {
         **({"loc_measurement_evidence": measurement} if measurement is not None else {}),
         "name": name,
@@ -792,8 +981,15 @@ def _normalize_polyglot_symbol(
         "member_details": raw_symbol.get("memberDetails", raw_symbol.get("member_details", [])),
         "initializer_member_evidence": raw_symbol.get("initializerMemberEvidence", raw_symbol.get("initializer_member_evidence")),
         "import_call_evidence": ({key: value for key, value in raw_symbol["import_call_evidence"].items()
-            if key not in {"local_arrow_import_call_evidence", "local_arrow_result_use_evidence"}}
+            if key not in {DIRECT_IMPORT_CALL_KEY, IMPORT_ARGUMENT_KEY, "local_arrow_import_call_evidence", "local_arrow_result_use_evidence", "local_arrow_sink_declaration_evidence", "local_arrow_sink_parameter_use_evidence", "local_arrow_sink_forward_target_evidence", "local_arrow_sink_forward_import_evidence"}}
             if isinstance(raw_symbol.get("import_call_evidence"), dict) else raw_symbol.get("import_call_evidence")),
+        **({DIRECT_IMPORT_CALL_KEY: normalize_direct_named_import_calls(
+            raw_symbol, content, utf16_offset_map, local_call_context)}
+           if compiler_offsets and isinstance(raw_symbol.get("import_call_evidence"), dict)
+           and DIRECT_IMPORT_CALL_KEY in raw_symbol["import_call_evidence"] else {}),
+        **({IMPORT_ARGUMENT_KEY: normalize_import_argument(raw_symbol, content, utf16_offset_map, local_call_context)}
+           if compiler_offsets and isinstance(raw_symbol.get("import_call_evidence"),dict)
+           and IMPORT_ARGUMENT_KEY in raw_symbol["import_call_evidence"] else {}),
         **({"response_json_callable_kind": raw_symbol["responseJsonCallableKind"]}
            if compiler_offsets and "responseJsonCallableKind" in raw_symbol else {}),
         **({"local_arrow_import_call_evidence": _normalize_local_arrow_import_calls(
@@ -804,6 +1000,22 @@ def _normalize_polyglot_symbol(
             raw_symbol, content, utf16_offset_map, local_call_context, result_use=True)}
            if isinstance(raw_symbol.get("import_call_evidence"), dict)
            and "local_arrow_result_use_evidence" in raw_symbol["import_call_evidence"] else {}),
+        **({"local_arrow_sink_declaration_evidence": _normalize_sink_declarations(
+            raw_symbol, content, utf16_offset_map, local_call_context)}
+           if isinstance(raw_symbol.get("import_call_evidence"), dict)
+           and "local_arrow_sink_declaration_evidence" in raw_symbol["import_call_evidence"] else {}),
+        **({"local_arrow_sink_parameter_use_evidence": _normalize_sink_parameter_uses(
+            raw_symbol, content, utf16_offset_map, local_call_context)}
+           if isinstance(raw_symbol.get("import_call_evidence"), dict)
+           and "local_arrow_sink_parameter_use_evidence" in raw_symbol["import_call_evidence"] else {}),
+        **({"local_arrow_sink_forward_target_evidence": _normalize_sink_forward_targets(
+            raw_symbol, content, utf16_offset_map, local_call_context)}
+           if isinstance(raw_symbol.get("import_call_evidence"), dict)
+           and "local_arrow_sink_forward_target_evidence" in raw_symbol["import_call_evidence"] else {}),
+        **({"local_arrow_sink_forward_import_evidence": _normalize_sink_forward_imports(
+            raw_symbol, content, utf16_offset_map, local_call_context)}
+           if isinstance(raw_symbol.get("import_call_evidence"), dict)
+           and "local_arrow_sink_forward_import_evidence" in raw_symbol["import_call_evidence"] else {}),
         **({"event_emitter_singleton_evidence": raw_symbol["event_emitter_singleton_evidence"]}
            if isinstance(raw_symbol.get("event_emitter_singleton_evidence"), dict) else {}),
         **({"factory_source_evidence": raw_symbol["factory_source_evidence"]}
@@ -812,11 +1024,21 @@ def _normalize_polyglot_symbol(
            if isinstance(raw_symbol.get("class_instance_event_call_evidence"), dict) else {}),
         **({"same_file_store_action_call_evidence": raw_symbol["same_file_store_action_call_evidence"]}
            if isinstance(raw_symbol.get("same_file_store_action_call_evidence"), dict) else {}),
-        **({"same_file_direct_call_evidence": raw_symbol["same_file_direct_call_evidence"]}
-           if isinstance(raw_symbol.get("same_file_direct_call_evidence"), dict) else {}),
+        **({"same_file_direct_call_evidence": same_file_parent}
+           if "same_file_direct_call_evidence" in raw_symbol else {}),
+        **(normalize_direct_call_companions(
+            raw_symbol, same_file_parent, content, utf16_offset_map, local_call_context)
+           if DIRECT_SAME_CALL_KEY in raw_symbol else {}),
         **({"local_arrow_sibling_call_evidence": _normalize_local_arrow_sibling_calls(
             raw_symbol, content, utf16_offset_map, local_call_context)}
            if "local_arrow_sibling_call_evidence" in raw_symbol else {}),
+        **({SCOPED_KEY: normalize_scoped_calls(raw_symbol, content, utf16_offset_map, local_call_context)}
+           if SCOPED_KEY in raw_symbol else {}),
+        **({RETURNED_CALLABLE_KEY: normalize_returned_callable(
+            raw_symbol, content, utf16_offset_map, local_call_context, import_context=jsx_import_context)}
+           if RETURNED_CALLABLE_KEY in raw_symbol else {}),
+        **({FIRST_FORMAL_KEY: normalize_first_formal(raw_symbol, content, utf16_offset_map, local_call_context)}
+           if FIRST_FORMAL_KEY in raw_symbol else {}),
         **({"returned_local_callback_evidence": returned_anchor}
            if "returned_local_callback_evidence" in raw_symbol else {}),
         **({"returned_callback_parameter_optional_call_evidence": _normalize_returned_callback_parameter_optional(
@@ -880,7 +1102,9 @@ def _normalize_polyglot_symbols(
     if not raw_symbols:
         return []
     requested_offsets = []
+    local_call_context = None
     has_local_calls = False
+    has_same_file_direct_calls = False
     if language in {"typescript", "javascript"}:
         for raw_symbol in raw_symbols:
             if not isinstance(raw_symbol, dict):
@@ -933,6 +1157,51 @@ def _normalize_polyglot_symbols(
                 except (TypeError, ValueError):
                     # Preserve the canonical per-symbol validation error.
                     continue
+            if RETURNED_CALLABLE_KEY in raw_symbol:
+                has_local_calls = True
+                if local_call_context is None:
+                    local_call_context = (hashlib.sha256(content.encode("utf-8")).hexdigest(),
+                                          _native_utf16_span_validator(content))
+                returned = raw_symbol[RETURNED_CALLABLE_KEY]
+                if returned_callable_valid(returned, raw_symbol, local_call_context[1],
+                        source_hash=local_call_context[0], offset_unit="utf16_code_units"):
+                    requested_offsets.extend(span[k] for span in returned_callable_spans(returned)
+                                             for k in ("start", "end"))
+            if SCOPED_KEY in raw_symbol and local_call_context is not None:
+                scoped = raw_symbol[SCOPED_KEY]
+                if scoped_calls_valid(scoped, raw_symbol.get(RETURNED_CALLABLE_KEY), raw_symbol, local_call_context[1],
+                        source_hash=local_call_context[0], offset_unit="utf16_code_units"):
+                    requested_offsets.extend(span[k] for span in scoped_witness_spans(scoped, local_call_context[1])
+                                             for k in ("start", "end"))
+            if FIRST_FORMAL_KEY in raw_symbol and local_call_context is not None:
+                formal=raw_symbol[FIRST_FORMAL_KEY]
+                if first_formal_valid(formal,raw_symbol.get(RETURNED_CALLABLE_KEY),raw_symbol,local_call_context[1],
+                        source_hash=local_call_context[0],offset_unit="utf16_code_units"):
+                    requested_offsets.extend(s[k] for s in first_formal_spans(formal) for k in ("start","end"))
+            if "same_file_direct_call_evidence" in raw_symbol:
+                has_same_file_direct_calls = True
+                has_local_calls = True
+                direct_lane = raw_symbol["same_file_direct_call_evidence"]
+                direct_rows = direct_lane.get("calls") if isinstance(direct_lane, dict) else None
+                if isinstance(direct_rows, list) and len(direct_rows) <= 64:
+                    requested_offsets.extend(row["target_start"] for row in direct_rows
+                        if isinstance(row, dict) and type(row.get("target_start")) is int
+                        and row["target_start"] >= 0)
+            if DIRECT_SAME_CALL_KEY in raw_symbol:
+                has_local_calls = True
+                if local_call_context is None:
+                    local_call_context = (hashlib.sha256(content.encode("utf-8")).hexdigest(),
+                                          _native_utf16_span_validator(content))
+                direct = raw_symbol[DIRECT_SAME_CALL_KEY]
+                if direct_same_file_call_evidence_valid(direct, raw_symbol.get("same_file_direct_call_evidence"),
+                        raw_symbol, local_call_context[1], source_hash=local_call_context[0],
+                        offset_unit="utf16_code_units"):
+                    requested_offsets.extend(span[k] for span in same_file_witness_spans(direct) for k in ("start", "end"))
+                    argument = raw_symbol.get(DIRECT_ARGUMENT_KEY)
+                    if argument_parameter_evidence_valid(argument, direct, raw_symbol.get("same_file_direct_call_evidence"),
+                            raw_symbol, local_call_context[1], source_hash=local_call_context[0],
+                            offset_unit="utf16_code_units"):
+                        requested_offsets.extend(span[k] for span in argument_witness_spans(argument) for k in ("start", "end"))
             measurement = raw_symbol.get("loc_measurement_evidence")
             if isinstance(measurement, dict):
                 has_local_calls = True
@@ -942,6 +1211,19 @@ def _normalize_polyglot_symbols(
                         if isinstance(span, dict):
                             requested_offsets.extend(span[key] for key in ("start", "end") if type(span.get(key)) is int)
             call_evidence = raw_symbol.get("import_call_evidence")
+            if isinstance(call_evidence, dict) and DIRECT_IMPORT_CALL_KEY in call_evidence:
+                has_local_calls = True
+                if local_call_context is None:
+                    local_call_context = (hashlib.sha256(content.encode("utf-8")).hexdigest(),
+                                          _native_utf16_span_validator(content))
+                direct = call_evidence[DIRECT_IMPORT_CALL_KEY]
+                if direct_named_import_call_evidence_valid(direct, call_evidence, raw_symbol,
+                        local_call_context[1], source_hash=local_call_context[0], offset_unit="utf16_code_units"):
+                    requested_offsets.extend(span[k] for span in witness_spans(direct) for k in ("start", "end"))
+                    child=call_evidence.get(IMPORT_ARGUMENT_KEY)
+                    if import_argument_valid(child,direct,call_evidence,raw_symbol,local_call_context[1],
+                            source_hash=local_call_context[0],offset_unit="utf16_code_units"):
+                        requested_offsets.extend(s[k] for s in import_argument_spans(child) for k in ("start","end"))
             for key in ("jsx_prop_callback_evidence", "jsx_parameter_callback_call_evidence"):
                 lane = raw_symbol.get(key)
                 if not isinstance(lane, dict):
@@ -957,6 +1239,10 @@ def _normalize_polyglot_symbols(
                                     requested_offsets.extend(span[field] for field in ("start", "end")
                                         if type(span.get(field)) is int)
             for lane, roles in (("local_arrow_import_call_evidence", 5), ("local_arrow_result_use_evidence", 12),
+                                ("local_arrow_sink_declaration_evidence", (7, 8)),
+                                ("local_arrow_sink_parameter_use_evidence", (8, 9, 16, 17)),
+                                ("local_arrow_sink_forward_target_evidence", (16, 17, 18, 19, 20)),
+                                ("local_arrow_sink_forward_import_evidence", (21, 22)),
                                 ("local_arrow_sibling_call_evidence", 9), ("returned_local_callback_evidence", 18),
                                 ("returned_callback_parameter_optional_call_evidence", 35),
                                 ("returned_callback_parameter_context_call_evidence", None),
@@ -982,7 +1268,7 @@ def _normalize_polyglot_symbols(
                     if isinstance(records, list) and len(records) <= 64:
                         for row in records:
                             spans = row.get("spans") if isinstance(row, dict) else None
-                            if isinstance(spans, dict) and (len(spans) == roles if roles is not None else
+                            if isinstance(spans, dict) and ((len(spans) in roles if isinstance(roles, tuple) else len(spans) == roles) if roles is not None else
                                     set(spans) == ((_returned_parameter_unbraced_roles(row)
                                         if lane == "returned_callback_parameter_unbraced_if_call_evidence"
                                         else _returned_parameter_context_roles(row)) or set())):
@@ -1009,10 +1295,13 @@ def _normalize_polyglot_symbols(
                 break
             identity_key = tuple(binding[key] for key in ("source", "localName", "importedName", "kind", "typeOnly", "bindingScope", "line", "endLine"))
             jsx_import_context[identity_key] = jsx_import_context.get(identity_key, 0) + 1
-    local_call_context = (hashlib.sha256(content.encode("utf-8")).hexdigest(),
-                          _native_utf16_span_validator(content)) if has_local_calls else None
+    if local_call_context is None and has_local_calls:
+        local_call_context = (hashlib.sha256(content.encode("utf-8")).hexdigest(),
+                              _native_utf16_span_validator(content))
     if file_evidence_context is not None and local_call_context is not None:
         file_evidence_context.update(identity=local_call_context[0], valid_span=local_call_context[1], offset_map=offset_map)
+    same_file_direct_call_context = ((local_call_context[0], len(content.encode("utf-8")))
+        if has_same_file_direct_calls and local_call_context is not None else None)
     loc_atlas_source_hash = (_atlas_text_hash(content)
         if any(isinstance(row, dict) and "loc_measurement_evidence" in row for row in raw_symbols) else None)
     if normalization_profile_context is None:
@@ -1030,6 +1319,7 @@ def _normalize_polyglot_symbols(
             local_call_context=local_call_context,
             jsx_import_context=jsx_import_context,
             loc_atlas_source_hash=loc_atlas_source_hash,
+            same_file_direct_call_context=same_file_direct_call_context,
         )
         for raw_symbol in raw_symbols
     ]
@@ -1098,6 +1388,37 @@ def _parser_strategy_for_language(language: str) -> str:
         "csharp": "cs-regex",
         "go": "go-regex",
     }.get(str(language or "").strip().lower(), "unavailable")
+
+
+def _callable_index_coverage(raw_results, content, atlas_source_hash, context=None):
+    """Bind one native scope observation to the held text and canonical file hash."""
+    result = {"version": CALLABLE_INDEX_VERSION, "scope": CALLABLE_INDEX_SCOPE,
+              "status": "unavailable", "reason": "contract_or_identity_invalid",
+              "source_hash": None, "atlas_source_hash": atlas_source_hash,
+              "ast_contract_version": AST_CONTRACT_VERSION}
+    if not isinstance(raw_results, list):
+        return result
+    metas = [row for row in raw_results if isinstance(row, dict) and row.get("name") == "__file_meta__"]
+    if len(metas) != 1:
+        return result
+    meta = metas[0]
+    raw = meta.get("callableIndexCoverage")
+    parser_status = meta.get("parserStatus")
+    if (meta.get("parserKind") != "typescript_compiler_api" or parser_status not in {"observed", "degraded"}
+            or not isinstance(raw, dict) or set(raw) != {"version", "scope", "status", "source_hash"}
+            or raw.get("version") != CALLABLE_INDEX_VERSION or raw.get("scope") != CALLABLE_INDEX_SCOPE
+            or raw.get("status") != ("observed" if parser_status == "observed" else "unavailable_parser")):
+        return result
+    identity = context.get("identity") if isinstance(context, dict) else None
+    if identity is None:
+        identity = hashlib.sha256(content.encode("utf-8")).hexdigest()
+    if raw.get("source_hash") != identity:
+        return result
+    result.update(status="observed" if parser_status == "observed" else "unavailable",
+                  reason="" if parser_status == "observed" else "parser_unavailable", source_hash=identity)
+    if not callable_index_coverage_current(result, atlas_source_hash, parser_status=parser_status):
+        result.update(status="unavailable", reason="contract_or_identity_invalid", source_hash=None)
+    return result
 
 
 def _file_parser_evidence(raw_results, language: str) -> Dict[str, object]:
@@ -1715,6 +2036,108 @@ def _normalize_local_arrow_import_calls(raw_symbol, content, offset_map=None, co
     return {**base, "status": evidence["status"], "source_hash": identity, "records": normalized, "omitted": omitted}
 
 
+def _normalize_sink_declarations(raw_symbol, content, offset_map=None, context=None):
+    """Transport the companion with the existing invocation-local coordinate batch."""
+    base = {"status": "unavailable", "version": SINK_DECLARATION_VERSION,
+            "offset_unit": "utf8_bytes", "ast_contract_version": AST_CONTRACT_VERSION,
+            "source_hash": None, "records": [], "omitted": None, "runtime_execution": "not_established"}
+    if raw_symbol.get("parserKind", raw_symbol.get("parser_kind")) != "typescript_compiler_api":
+        return {**base, "reason": "sink_declaration_parser_unavailable"}
+    if context is None:
+        context = (hashlib.sha256(content.encode("utf-8")).hexdigest(), _native_utf16_span_validator(content))
+    identity, valid_span = context
+    parent = raw_symbol.get("import_call_evidence", {})
+    evidence = parent.get("local_arrow_sink_declaration_evidence")
+    result = parent.get("local_arrow_result_use_evidence", {})
+    if (not isinstance(result, dict) or not isinstance(evidence, dict)
+            or result.get("status") != evidence.get("status") or result.get("omitted") != evidence.get("omitted")
+            or not sink_declaration_records_valid(evidence, result.get("records"), raw_symbol, valid_span,
+                                                  source_hash=identity, offset_unit="utf16_code_units")):
+        return {**base, "reason": "sink_declaration_contract_or_alignment_invalid"}
+    records = copy.deepcopy(evidence["records"])
+    offsets = [span[k] for row in records for span in row["spans"].values() for k in ("start", "end")]
+    if offset_map is None:
+        offset_map = _utf16_offsets_to_utf8_byte_offsets(content, offsets)
+    if any(offset not in offset_map for offset in offsets):
+        return {**base, "reason": "sink_declaration_coordinates_unavailable"}
+    for row in records:
+        for span in row["spans"].values():
+            span.update(start=offset_map[span["start"]], end=offset_map[span["end"]])
+    return {**base, "status": evidence["status"], "source_hash": identity,
+            "records": records, "omitted": evidence["omitted"]}
+
+
+def _normalize_sink_parameter_uses(raw_symbol, content, offset_map=None, context=None):
+    """Normalize complete parameter evaluations using the original coordinate batch."""
+    base = {"status": "unavailable", "version": SINK_PARAMETER_USE_VERSION,
+            "offset_unit": "utf8_bytes", "ast_contract_version": AST_CONTRACT_VERSION,
+            "source_hash": None, "records": [], "omitted": None, "runtime_execution": "not_established"}
+    if raw_symbol.get("parserKind", raw_symbol.get("parser_kind")) != "typescript_compiler_api":
+        return {**base, "reason": "sink_parameter_parser_unavailable"}
+    if context is None:
+        context = (hashlib.sha256(content.encode("utf-8")).hexdigest(), _native_utf16_span_validator(content))
+    identity, valid_span = context
+    parent = raw_symbol.get("import_call_evidence", {})
+    evidence = parent.get("local_arrow_sink_parameter_use_evidence")
+    declarations = parent.get("local_arrow_sink_declaration_evidence")
+    results = parent.get("local_arrow_result_use_evidence", {})
+    if (not isinstance(results, dict)
+            or not sink_parameter_use_records_valid(evidence, declarations, results, raw_symbol, valid_span,
+                source_hash=identity, offset_unit="utf16_code_units")):
+        return {**base, "reason": "sink_parameter_contract_or_alignment_invalid"}
+    records = copy.deepcopy(evidence["records"])
+    offsets = [span[k] for row in records for span in row["spans"].values() for k in ("start", "end")]
+    if offset_map is None:
+        offset_map = _utf16_offsets_to_utf8_byte_offsets(content, offsets)
+    if any(offset not in offset_map for offset in offsets):
+        return {**base, "reason": "sink_parameter_coordinates_unavailable"}
+    for row in records:
+        for span in row["spans"].values():
+            span.update(start=offset_map[span["start"]], end=offset_map[span["end"]])
+    return {**base, "status": evidence["status"], "source_hash": identity, "records": records, "omitted": evidence["omitted"]}
+
+
+
+def _normalize_sink_forward_companion(raw_symbol, content, offset_map, context, *, lane, version, guard, reason):
+    """Transport a complete observed-parent outcome set with the shared coordinate map."""
+    base = {"status": "unavailable", "version": version,
+            "offset_unit": "utf8_bytes", "ast_contract_version": AST_CONTRACT_VERSION,
+            "source_hash": None, "records": [], "omitted": None, "runtime_execution": "not_established"}
+    if raw_symbol.get("parserKind", raw_symbol.get("parser_kind")) != "typescript_compiler_api":
+        return {**base, "reason": reason + "_parser_unavailable"}
+    if context is None:
+        context = (hashlib.sha256(content.encode("utf-8")).hexdigest(), _native_utf16_span_validator(content))
+    identity, valid_span = context
+    parent = raw_symbol.get("import_call_evidence", {})
+    if not isinstance(parent, dict) or not guard(
+            parent.get(lane), parent.get("local_arrow_sink_parameter_use_evidence"),
+            parent.get("local_arrow_sink_declaration_evidence"), parent.get("local_arrow_result_use_evidence"),
+            raw_symbol, valid_span, source_hash=identity, offset_unit="utf16_code_units"):
+        return {**base, "reason": reason + "_contract_or_alignment_invalid"}
+    evidence = parent[lane]
+    records = copy.deepcopy(evidence["records"])
+    offsets = [span[k] for row in records for span in row["spans"].values() for k in ("start", "end")]
+    if offset_map is None:
+        offset_map = _utf16_offsets_to_utf8_byte_offsets(content, offsets)
+    if any(offset not in offset_map for offset in offsets):
+        return {**base, "reason": reason + "_coordinates_unavailable"}
+    for row in records:
+        for span in row["spans"].values():
+            span.update(start=offset_map[span["start"]], end=offset_map[span["end"]])
+    return {**base, "status": evidence["status"], "source_hash": identity, "records": records, "omitted": evidence["omitted"]}
+
+def _normalize_sink_forward_targets(raw_symbol, content, offset_map=None, context=None):
+    return _normalize_sink_forward_companion(raw_symbol, content, offset_map, context,
+        lane="local_arrow_sink_forward_target_evidence", version=SINK_FORWARD_TARGET_VERSION,
+        guard=sink_forward_target_records_valid, reason="forward_target")
+
+
+def _normalize_sink_forward_imports(raw_symbol, content, offset_map=None, context=None):
+    return _normalize_sink_forward_companion(raw_symbol, content, offset_map, context,
+        lane="local_arrow_sink_forward_import_evidence", version=SINK_FORWARD_IMPORT_VERSION,
+        guard=sink_forward_import_records_valid, reason="forward_import")
+
+
 def _response_field_evidence(raw_results, content: str) -> Dict[str, object]:
     """Transport existing field candidates, not new value/schema authority."""
     base = {"status": "unavailable", "scope": "existing_response_field_state_candidates",
@@ -2307,8 +2730,13 @@ def compute_file_fingerprint(path: str, size: int) -> str:
         return ""
 
 
-def generate_atlas(stale_projects=None, dry_run=False, surgical_files=None):
+def generate_atlas(stale_projects=None, dry_run=False, surgical_files=None, *, atlas_parent_handoff=None, project_observation=None, observation_run_id=""):
     """Generate atlas for ALL resolved projects. Returns (multi_atlas, changed_files, dna_changed_files)"""
+    from tools.core.typescript_inspection_evidence import CHANNEL_ENV, begin_diagnostic, collect_diagnostic
+    channel = os.environ.get(CHANNEL_ENV) if not dry_run and atlas_parent_handoff is None else None
+    if channel:
+        request, atlas_parent_handoff = begin_diagnostic(Path(channel), RAW_DIR)
+    parent_handoff_token = begin_atlas_parent_handoff(atlas_parent_handoff, raw_dir=RAW_DIR, dry_run=dry_run)
     atlas_start = perf_counter()
     reset_path_resolution_caches()
     if stale_projects is not None:
@@ -2364,6 +2792,20 @@ def generate_atlas(stale_projects=None, dry_run=False, surgical_files=None):
             )
     expected_projects = set(projects.keys())
     import tools.core.config as runtime_config
+
+    # One early metadata acquisition. General Atlas keeps optional-plane
+    # semantics; callers requiring workspace evidence use this same readiness owner.
+    from tools.core.package_contracts import capture_workspace_package_inputs, workspace_metadata_policy, workspace_package_policy, workspace_metadata_summary
+    from tools.core.workspace_package_source_contract import fingerprint as workspace_fingerprint
+    staging_producer_contract = atlas_staging_producer_contract() if not dry_run else ""
+    workspace_operation = {"producer_recipe":workspace_fingerprint(staging_producer_contract),
+        "projects":{k:Path(v).resolve().as_posix() for k,v in sorted(projects.items())},
+        "surgical":bool(surgical_files_by_project)}
+    workspace_inputs = capture_workspace_package_inputs(ROOT,
+        base_policy=workspace_package_policy(), metadata_policy=workspace_metadata_policy(input_version="v5-declared-workspace-package-inputs"),
+        operation_binding=workspace_operation) if not dry_run else None
+    if workspace_inputs is not None:
+        logger.info("[WORKSPACE_METADATA] %s", json.dumps(workspace_metadata_summary(workspace_inputs),sort_keys=True))
 
     bounded_projection_requested = bool(surgical_files_by_project or runtime_config.PROJECT_FILTER)
     if previous_atlas_required_for_generation(
@@ -2447,6 +2889,9 @@ def generate_atlas(stale_projects=None, dry_run=False, surgical_files=None):
             )
         effective_stale_projects = sorted(changed_projects | set(missing_cached_projects))
 
+    cached_inventory_checked = False
+    cached_inventory = None
+    enclosing_entry = read_enclosing_package_entry(ROOT, projects["MAIN"]) if "MAIN" in projects else None
     if missing_cached_projects:
         logger.info(f"[CACHE] Atlas cache is partial; missing projects will be rebuilt: {missing_cached_projects}")
 
@@ -2455,8 +2900,16 @@ def generate_atlas(stale_projects=None, dry_run=False, surgical_files=None):
         and len(effective_stale_projects) == 0
         and cached_atlas_covers_projects(prev_atlas, expected_projects)
     ):
-        logger.info("[CACHE] No stale projects detected; lifting atlas directly from cache.")
-        return prev_atlas, [], []
+        if "MAIN" in expected_projects:
+            cached_inventory = capture_inventory(ROOT, prev_atlas["MAIN"])
+            cached_inventory_checked = True
+        main = prev_atlas.get("MAIN", {})
+        contracts = main.get("public_contracts", {})
+        entry_current = bind_enclosing_package_entry(contracts, main.get("files", {}), enclosing_entry) is contracts
+        if entry_current and (not cached_inventory_checked or main.get(TEST_IMPORT_KEY) == cached_inventory):
+            logger.info("[CACHE] No stale projects detected; lifting atlas directly from cache.")
+            return prev_atlas, [], []
+        # A sibling test or config may change while every indexed source remains current.
     
     # Global file cache for Tier 2 [pkey, rel_path] -> entry
     file_cache = {}
@@ -2467,16 +2920,14 @@ def generate_atlas(stale_projects=None, dry_run=False, surgical_files=None):
 
     staging_store = None
     staging_run_id = ""
-    staging_producer_contract = ""
     staged_file_cache = {}
     staged_sequencer_cache = {}
+    from tools.core.artifact_store import STORE
+    text_read_window = prepare_atlas_text_read(getattr(STORE, "state_payload_part_size_bytes", None))
     if not dry_run:
-        from tools.core.artifact_store import STORE
-
         if STORE.use_sqlite:
             try:
                 staging_store = STORE
-                staging_producer_contract = atlas_staging_producer_contract()
                 staging_run_id = staging_store.begin_atlas_staging_run(staging_producer_contract)
                 staged_file_cache = staging_store.load_atlas_staging_files(
                     staging_producer_contract,
@@ -3205,7 +3656,7 @@ def generate_atlas(stale_projects=None, dry_run=False, surgical_files=None):
         import concurrent.futures
 
         def load_entry(entry: Dict):
-            return _load_atlas_source_entry(entry)
+            return _load_atlas_source_entry(entry, text_read_window=text_read_window)
 
         if not entries:
             return []
@@ -3971,6 +4422,9 @@ def generate_atlas(stale_projects=None, dry_run=False, surgical_files=None):
             raw_node_results = node_results_by_file.get(Path(full_path).resolve().as_posix(), [])
             direct_import_binding_evidence = {"status": "unavailable", "records": []}
             module_root_import_call_evidence = extract_module_root_import_call_evidence(None)
+            render_assertions = next((record["renderAssertionEvidence"] for record in raw_node_results
+                                      if isinstance(record, dict) and record.get("name") == "__file_meta__"
+                                      and isinstance(record.get("renderAssertionEvidence"), dict)), None)
             ast_symbols = []
             ast_features = []
             line_breaks = [i for i, char in enumerate(content) if char == '\n']
@@ -4191,13 +4645,21 @@ def generate_atlas(stale_projects=None, dry_run=False, surgical_files=None):
                 "import_records": import_records,
                 **({'import_occurrence_evidence': occurrence_evidence} if occurrence_evidence is not None else {}),
                 "direct_import_binding_evidence": direct_import_binding_evidence,
+                **atlas_mutation_feedback(raw_node_results, f_hash),
                 "module_root_import_call_evidence": module_root_import_call_evidence,
+                **({"render_assertion_evidence": render_assertions} if render_assertions is not None else {}),
                 "internal_deps": internal_deps,
                 "lazy_internal_deps": lazy_internal_deps,
                 "symbols": [s for s in ast_symbols if s['name'] != '__file_meta__'],
                 "features": ast_features,
                 "state_flow": state_flow,
                 "parser_evidence": _file_parser_evidence(raw_node_results, f_lang),
+                **({RETURNED_COVERAGE_KEY: normalize_returned_coverage(
+                    raw_node_results, content, f_hash, file_evidence_context)}
+                   if f_lang in {"typescript", "javascript"} else {}),
+                **({"callable_index_coverage": _callable_index_coverage(
+                    raw_node_results, content, f_hash, file_evidence_context)}
+                   if f_lang in {"typescript", "javascript"} else {}),
                 **({"literal_registry_evidence": registry_evidence,
                     "literal_registry_member_evidence": _literal_registry_member_evidence(raw_node_results, content, file_evidence_context, root_evidence=registry_evidence)}
                    if f_lang == "typescript" else {}),
@@ -4233,6 +4695,8 @@ def generate_atlas(stale_projects=None, dry_run=False, surgical_files=None):
                 "mtime": f_mtime,
                 "size": f_size,
                 "hash": f_hash,
+                "source_text_identity": atlas_text_identity_metadata(entry, f_hash),
+                "source_raw_identity": atlas_raw_identity_metadata(entry, f_hash),
                 "auxiliary_input_identity": auxiliary_identity,
                 "fingerprint": f_fingerprint,
                 "test_link": test_link,
@@ -4305,7 +4769,14 @@ def generate_atlas(stale_projects=None, dry_run=False, surgical_files=None):
                     if target != r_path and target not in atlas["dependencies"][r_path]:
                         atlas["dependencies"][r_path].append(target)
 
+        from tools.core.workspace_package_source_contract import source_capture, fingerprint as workspace_fingerprint
+        capture = source_capture(
+            Path(project_root).as_posix(), source_file_canonicality, atlas["files"],
+            resolution_capture.payload, auxiliary_identity,
+            workspace_fingerprint(staging_producer_contract) if staging_producer_contract else "",
+            surgical=bool(surgical_rel_paths))
         metric = {
+            "workspace_source_capture": capture,
             "project": pkey,
             "files": len(atlas["files"]),
             "pending_ast_files": len(pending_ast_files),
@@ -4440,6 +4911,47 @@ def generate_atlas(stale_projects=None, dry_run=False, surgical_files=None):
 
     build_phase_seconds = perf_counter() - build_phase_start
 
+    config_roots = {key: Path(path) for key, path in projects.items() if key in multi_atlas}
+    if config_roots:
+        config_contexts = project_config_owner_contexts(
+            ROOT, config_roots,
+            capture_id=source_fingerprint({key: multi_atlas[key] for key in config_roots}),
+            surgical_projects=surgical_files_by_project,
+        )
+        for key, context in config_contexts.items():
+            multi_atlas[key] = dict(multi_atlas[key])
+            selected = context.get("candidate", {}).get("config_workspace_relative_path")
+            if selected:
+                selected_path = Path(context["workspace_root"]) / selected
+                if selected_path.is_relative_to(config_roots[key]):
+                    local_name = selected_path.relative_to(config_roots[key]).as_posix()
+                    auxiliary = multi_atlas[key].get("typescript_auxiliary_inputs", {}).get("files", {}).get(local_name, {})
+                    if (auxiliary.get("status") != "ok"
+                            or auxiliary.get("raw_sha256") != context.get("config_input", {}).get("raw_sha256")):
+                        context = {"version": "v1", "scope": "candidate_metadata_only",
+                                   "status": "unavailable_auxiliary_mismatch"}
+            multi_atlas[key]["typescript_config_owner"] = context
+
+    if "MAIN" in multi_atlas and "MAIN" in expected_projects:
+        inventory = cached_inventory if cached_inventory_checked else capture_inventory(ROOT, multi_atlas["MAIN"])
+        multi_atlas["MAIN"] = dict(multi_atlas["MAIN"])
+        store_inventory(multi_atlas["MAIN"], inventory)
+        main = multi_atlas["MAIN"]
+        main["public_contracts"] = bind_enclosing_package_entry(
+            main.get("public_contracts", {}), main["files"], enclosing_entry,
+        )
+
+    selected_scope_inputs = None
+    if runtime_config.PROJECT_FILTER and not surgical_files_by_project:
+        selected_scope_inputs = workspace_selected_scope_inputs(
+            ROOT, projects, {m["project"]: m["workspace_source_capture"] for m in project_metrics},
+            staging_producer_contract, ownership_exclusions,
+            project_observation=project_observation, observation_run_id=observation_run_id)
+    finalize_workspace_package_sources(ROOT, multi_atlas, projects,
+        bounded=bool(surgical_files_by_project or runtime_config.PROJECT_FILTER),
+        scope_inputs=selected_scope_inputs, metadata_inputs=workspace_inputs, operation_binding=workspace_operation,
+        max_file_bytes=STORE.atlas_staging_file_aggregate_limit_bytes if not dry_run else None)
+
     selected_project_keys = sorted(str(project_key) for project_key in multi_atlas)
     bounded_projection = bool(surgical_files_by_project or runtime_config.PROJECT_FILTER)
     preserved_bounded_projects = preserve_unselected_bounded_projects(
@@ -4548,6 +5060,8 @@ def generate_atlas(stale_projects=None, dry_run=False, surgical_files=None):
         ensure_valid_payload("atlas_commit", atlas_commit)
         save_json_atomic(RAW_DIR / "atlas_commit.json", atlas_commit)
         atlas_commit_seconds = perf_counter() - atlas_commit_start
+        complete_atlas_parent_handoff(atlas_parent_handoff, parent_handoff_token,
+            atlas=multi_atlas, atlas_commit=atlas_commit, persist_profile=atlas_persist_profile)
         workload_profile_start = perf_counter()
         workload_profile = build_workload_profile(
             multi_atlas,
@@ -4661,7 +5175,139 @@ def generate_atlas(stale_projects=None, dry_run=False, surgical_files=None):
                 total_elapsed,
             )
         )
+    if not dry_run:
+        finish_atlas_parent_handoff(atlas_parent_handoff, parent_handoff_token)
+        if channel:
+            try:
+                collect_diagnostic(Path(channel), request, atlas_parent_handoff, projects.get(request["project"]))
+            except (OSError, ValueError) as exc:
+                logger.warning("Optional TypeScript diagnostic unavailable: %s", type(exc).__name__)
     return multi_atlas, changed_files, dna_changed_files
+
+
+
+def workspace_selected_scope_inputs(root, projects, captures, staging_recipe, exclusions, *,
+                                    project_observation=None, observation_run_id=""):
+    """Use the existing native authority and completed workers, never a new walk."""
+    from tools.core.analysis_scope_authority import runtime_scope_authority, topology_projection
+    from tools.core.workspace_package_source_contract import fingerprint, relative_path
+    import tools.core.config as runtime_config
+    try:
+        topology = topology_projection(DYNAMIC_CONFIG)
+        authority = runtime_scope_authority(dynamic_config=DYNAMIC_CONFIG,
+            projects=runtime_config.PROJECT_FILTER, project_observation=project_observation,
+            observation_run_id=observation_run_id)
+        if (authority.get("evidence_status") != "BOUNDED_PROJECT_SELECTION"
+                or authority.get("incomplete_reasons")
+                or authority.get("unavailable_requested_projects")
+                or not staging_recipe or set(captures) != set(projects)):
+            return None
+        # Unresolved relationship roles are not ambiguous canonical source roots.
+        # Ownership is qualified below and by the closed context, independently.
+        selected = {k: Path(p).relative_to(root).as_posix() for k, p in projects.items()}
+        if authority.get("effective_runtime_projects") != selected:
+            return None
+        owners = dict(topology.get("project_candidates") or {})
+        if any(not relative_path(p, dot=True) or Path(root, p).resolve() != Path(root, p).absolute()
+               for p in owners.values()) or any(owners.get(k) != p for k, p in selected.items()):
+            return None
+        if topology.get("observation_source") == "external_target_preflight_receipt":
+            kind, run_id, identity = ("external_target_preflight_receipt", topology.get("preflight_run_id"),
+                                      topology.get("preflight_receipt_sha256"))
+        elif authority.get("project_observation_identity") and observation_run_id:
+            kind, run_id, identity = ("validated_current_project_observation", observation_run_id,
+                                      authority["project_observation_identity"])
+        else:
+            return None
+        return {"projects": owners, "captures": captures, "producer_recipe": fingerprint(staging_recipe),
+                "ownership_exclusions": {k: sorted(Path(p).relative_to(root).as_posix()
+                                                  for p in exclusions.get(k, [])) for k in selected},
+                "authority": {k: authority[k] for k in ("contract", "scope_authority_id", "topology_authority_id")} |
+                    {"provenance_kind": kind, "provenance_run_id": run_id, "provenance_identity": identity,
+                     "effective_projects": selected}}
+    except (ValueError, KeyError, TypeError, OSError):
+        return None
+
+
+def finalize_workspace_package_sources(root, multi_atlas, projects, *, bounded=False, max_file_bytes=None, scope_inputs=None, metadata_inputs=None, operation_binding=None):
+    """Enrich only the optional source-candidate plane after worker results settle."""
+    from tools.core.package_contracts import build_workspace_package_contexts, workspace_package_policy, workspace_scope_admission_policy, workspace_metadata_policy
+    from tools.core.workspace_package_source_contract import (
+        CANDIDATE_VERSION, INPUT_VERSION, context_valid, source_scope_descriptor, wire_size)
+    policy = workspace_package_policy()
+    admission_policy = workspace_scope_admission_policy()
+    metadata_policy = workspace_metadata_policy(input_version=metadata_inputs.input_version) if metadata_inputs is not None else workspace_metadata_policy()
+    roots = {key: value for key, value in projects.items() if key in multi_atlas}
+    contexts = build_workspace_package_contexts(root, roots, multi_atlas, bounded=bounded, scope_inputs=scope_inputs, metadata_inputs=metadata_inputs, operation_binding=operation_binding)
+    index = {}
+    for key in roots:
+        for rel, row in multi_atlas[key].get("files", {}).items():
+            if (isinstance(row, dict) and row.get("canonical_file_path") is True
+                and row.get("language") in {"typescript", "javascript"}
+                and row.get("parser_evidence", {}).get("status") == "observed"):
+                index.setdefault(row.get("workspace_rel"), []).append((key, rel, row))
+    for key, context in contexts.items():
+        project = multi_atlas[key]
+        context["metrics"] = dict(context.get("metrics", {}))
+        context["metrics"].update(candidate_emitted=0, candidate_uninspected=0, candidate_file_budget_withheld=0)
+        remaining = policy["max_candidate_records"] if policy else 0
+        valid = context_valid(context, policy, project=key, admission_policy=admission_policy, metadata_policy=metadata_policy)
+        if context["status"] == "captured" and not valid:
+            context = {"version": INPUT_VERSION, "status": "unavailable",
+                       "reason": "workspace_context_budget_exceeded", "metrics": context["metrics"]}
+        for row in project.get("files", {}).values():
+            if not isinstance(row, dict):
+                continue
+            added = []
+            for record in row.get("import_records", []):
+                if not isinstance(record, dict):
+                    continue
+                old = record.get("workspace_source_candidate")
+                if isinstance(old, dict) and old.get("version") == CANDIDATE_VERSION:
+                    record.pop("workspace_source_candidate")
+                if remaining < 1 and valid and record.get("kind") == "named":
+                    context["metrics"]["candidate_uninspected"] += 1
+                if (not valid or remaining < 1 or "workspace_source_candidate" in record
+                    or row.get("canonical_file_path") is not True
+                    or record.get("kind") != "named" or record.get("scope") != "top_level"):
+                    continue
+                candidate = workspace_import_source_candidate(
+                    record.get("raw_source"), str((Path(root) / row["workspace_rel"]).parent),
+                    str(root), key, roots, language=row.get("language"),
+                    package_context=context, source_index=index, package_policy=policy, admission_policy=admission_policy, metadata_policy=metadata_policy)
+                if candidate is not None:
+                    record["workspace_source_candidate"] = candidate
+                    added.append(record)
+                    context["metrics"]["candidate_emitted"] += 1
+                    remaining -= 1
+            if added and type(max_file_bytes) is int and wire_size(row) > max_file_bytes:
+                for record in added:
+                    record.pop("workspace_source_candidate")
+                context["metrics"]["candidate_emitted"] -= len(added)
+                context["metrics"]["candidate_file_budget_withheld"] += len(added)
+        if context["status"] == "captured" and not context_valid(context, policy, project=key, admission_policy=admission_policy, metadata_policy=metadata_policy):
+            for row in project.get("files", {}).values():
+                for record in row.get("import_records", []) if isinstance(row, dict) else ():
+                    if record.get("workspace_source_candidate", {}).get("version") == CANDIDATE_VERSION:
+                        record.pop("workspace_source_candidate")
+            context = {"version": INPUT_VERSION, "status": "unavailable",
+                       "reason": "workspace_context_budget_exceeded", "metrics": context["metrics"]}
+        project["project"]["workspace_package_sources"] = context
+        descriptor = source_scope_descriptor(context)
+        if descriptor is not None:
+            project["project"]["workspace_package_source_scope"] = descriptor
+        else:
+            project["project"].pop("workspace_package_source_scope",None)
+    from tools.core.workspace_package_source_contract import build_importer_catalogs
+    from tools.core.package_contracts import workspace_importer_catalog_policy
+    for key, catalogue in build_importer_catalogs(multi_atlas, policy,
+            enabled=workspace_importer_catalog_policy() is not None, admission_policy=admission_policy, metadata_policy=metadata_policy).items():
+        multi_atlas[key]["project"]["workspace_package_importers"] = catalogue
+        context=multi_atlas[key]["project"]["workspace_package_sources"]
+        if context.get("version")=="v5-declared-workspace-package-inputs" and context.get("status")=="captured":
+            from tools.core.package_contracts import workspace_byte_accounting
+            logger.info("[WORKSPACE_METADATA_FINAL] %s",json.dumps(workspace_byte_accounting(
+                context,policy,stage="catalogue",catalogue=catalogue),sort_keys=True))
 
 
 if __name__ == "__main__":

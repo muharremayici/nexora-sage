@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import stat
 import threading
+import weakref
 from typing import Any
 
 
@@ -263,11 +264,28 @@ def checked_policy(policy: dict) -> dict:
 
 
 @dataclass(frozen=True)
+class OwnedSourceCaptureIdentity:
+    """Factory-observed lexical selection and bytes; not hostile-origin proof."""
+    root: str = field(repr=False)
+    file_key: str = field(repr=False)
+    source_sha256: str
+    source_bytes: int
+    policy_sha256: str
+
+
+@dataclass(frozen=True)
+class _OwnedSourceOrigin:
+    owner_ref: Any = field(repr=False)
+    identity: OwnedSourceCaptureIdentity = field(repr=False)
+
+
+@dataclass(frozen=True)
 class OwnedSourceInput:
     raw: bytes = field(repr=False)
     text: str = field(repr=False)
     source_sha256: str
     policy_json: str = field(repr=False)
+    _capture_origin: Any = field(default=None, init=False, repr=False, compare=False)
 
     def request(self, request_id: str) -> tuple[str, dict]:
         policy = checked_policy(json.loads(self.policy_json))
@@ -324,7 +342,41 @@ def capture_owned_source(path: str | Path, *, root: Path, policy: dict) -> Owned
         raise OwnedTextBridgeError("owned_encoding_refused") from None
     except (OSError, ValueError):
         raise OwnedTextBridgeError("owned_source_unavailable") from None
-    return OwnedSourceInput(raw, text, hashlib.sha256(raw).hexdigest(), canonical(policy))
+    captured = OwnedSourceInput(raw, text, hashlib.sha256(raw).hexdigest(), canonical(policy))
+    identity = OwnedSourceCaptureIdentity(root.as_posix(), source.relative_to(root).as_posix(),
+        captured.source_sha256, len(raw), policy_identity(policy))
+    # Weak ownership rejects accidental copies without a raw-input retention cycle.
+    object.__setattr__(captured, '_capture_origin', _OwnedSourceOrigin(weakref.ref(captured), identity))
+    return captured
+
+
+def owned_source_capture_identity(source: OwnedSourceInput, *, expected_policy: dict) -> OwnedSourceCaptureIdentity:
+    """Inspect the same factory-held capsule; never open a path or build a wire.
+
+    Expected policy is supplied independently by the invoking owner. Internal
+    identity/weakref checks are lifecycle guards, not Python/OS authentication.
+    Existing user-constructed capsules keep their historical request semantics
+    but have no factory-capture identity for this new relation.
+    """
+    policy = checked_policy(expected_policy)
+    origin = getattr(source, '_capture_origin', None)
+    if (type(source) is not OwnedSourceInput or type(origin) is not _OwnedSourceOrigin
+            or not isinstance(origin.owner_ref, weakref.ReferenceType) or origin.owner_ref() is not source):
+        raise OwnedTextBridgeError('owned_capture_unavailable')
+    identity = origin.identity
+    if source.policy_json != canonical(policy) or identity.policy_sha256 != policy_identity(policy):
+        raise OwnedTextBridgeError('owned_capture_policy_mismatch')
+    if (type(source.raw) is not bytes or type(source.text) is not str
+            or len(source.raw) > policy['max_source_bytes'] or len(source.text) > len(source.raw)
+            or len(source.raw) != identity.source_bytes or source.source_sha256 != identity.source_sha256):
+        raise OwnedTextBridgeError('owned_input_changed')
+    try:
+        matches = source.text.encode('utf-8') == source.raw and hashlib.sha256(source.raw).hexdigest() == identity.source_sha256
+    except UnicodeError:
+        matches = False
+    if not matches:
+        raise OwnedTextBridgeError('owned_input_changed')
+    return identity
 
 
 def validate_owned_response(line: str, expected: dict) -> None:

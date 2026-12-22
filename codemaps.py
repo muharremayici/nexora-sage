@@ -457,6 +457,30 @@ def _run_external_target_preflight_if_needed(args, target_env=None):
     return 0
 
 
+def _preflight_for_attempt(args, target_env, generation, failure_reason):
+    try:
+        exit_code = _run_external_target_preflight_if_needed(args, target_env)
+    except subprocess.TimeoutExpired as exc:
+        if not generation:
+            raise
+        exit_code = 124
+        failure_reason = "external_target_preflight_timeout"
+        target_dir, run_id = generation
+        manifest = target_dir / "generations" / run_id / "generation.json"
+        print(
+            f"[TARGET] Preflight for {run_id} timed out after {exc.timeout:g}s. "
+            f"Inspect the last preflight phase and {manifest} before retrying.",
+            file=sys.stderr,
+        )
+    if exit_code and generation:
+        from tools.core.external_target_generation import close_external_target_generation_without_promotion
+
+        close_external_target_generation_without_promotion(
+            *generation, exit_code=exit_code, reason=failure_reason,
+        )
+    return exit_code
+
+
 def _begin_external_target_generation(target_env: dict, *, prefix: str = "sage-run"):
     from tools.core.external_target_generation import (
         begin_external_target_generation,
@@ -834,19 +858,35 @@ def cmd_run(args):
     target_env = _target_root_env(args)
     if target_env is False:
         return 2
+    file_ref = getattr(args, "typescript_diagnostic", None)
+    if file_ref is not None:
+        from tools.core.typescript_inspection_evidence import split_file_ref
+        try:
+            split_file_ref(file_ref)
+        except ValueError as exc:
+            print(f"[TARGET] {exc}")
+            return 2
+        if not target_env or getattr(args, "list_steps", False):
+            print("[TARGET] Recording a TypeScript diagnostic requires an external analysis run.")
+            return 2
     external_generation = None
+    execution_scope_request = None
     if target_env:
         external_generation = _begin_external_target_generation(target_env)
-    preflight_code = _run_external_target_preflight_if_needed(args, target_env)
+        if getattr(args, "step", None) and not getattr(args, "list_steps", False):
+            from tools.core.external_execution_scope import REQUEST_ENV, build_external_scope_request
+            try:
+                execution_scope_request = build_external_scope_request(
+                    run_id=external_generation[1], canonical_root=target_env["CODEMAPS_TARGET_ROOT"],
+                    args=args, preflight_required=not bool(getattr(args, "skip_target_preflight", False)))
+            except ValueError as exc:
+                from tools.core.external_target_generation import finalize_external_target_generation
+                finalize_external_target_generation(*external_generation, exit_code=2)
+                print(f"[TARGET] {exc}")
+                return 2
+            target_env[REQUEST_ENV] = json.dumps(execution_scope_request, separators=(",", ":"))
+    preflight_code = _preflight_for_attempt(args, target_env, external_generation, "external_target_preflight_failed")
     if preflight_code != 0:
-        if external_generation:
-            from tools.core.external_target_generation import finalize_external_target_generation
-
-            finalize_external_target_generation(
-                *external_generation,
-                exit_code=preflight_code,
-                require_audit=False,
-            )
         return preflight_code
     truth_code = ensure_runtime_truth("run", allow_self_heal=target_env is None)
     if truth_code != 0:
@@ -883,17 +923,50 @@ def cmd_run(args):
         cmd.append("--ai-context")
     if args.skip_audit:
         cmd.append("--skip-audit")
-    run_code = run_command(cmd, env=target_env, timeout=None)
+    diagnostic = None
+    if file_ref is not None:
+        from tempfile import TemporaryDirectory
+        from tools.core.typescript_inspection_evidence import CHANNEL_ENV, completed_diagnostic, request_diagnostic
+        target_dir, run_id = external_generation
+        with TemporaryDirectory(prefix="sage-file-diagnostic-") as temp:
+            channel = Path(temp)
+            request = request_diagnostic(channel, target_dir / "generations" / run_id,
+                                         Path(target_env["CODEMAPS_TARGET_ROOT"]), file_ref)
+            run_code = run_command(cmd, env={**target_env, CHANNEL_ENV: temp}, timeout=None)
+            if run_code == 0:
+                diagnostic = completed_diagnostic(channel, request)
+                if diagnostic is None:
+                    print("[TARGET] No verified TypeScript diagnostic was recorded for this selection.")
+    else:
+        run_code = run_command(cmd, env=target_env, timeout=None)
     if target_env:
         from tools.core.external_target_generation import finalize_external_target_generation
 
         target_dir, run_id = external_generation
+        execution_scope_admission = None
+        if execution_scope_request is not None and run_code == 0:
+            import sqlite3
+            from tools.core.external_execution_scope import admit_scope_for_promotion
+            from tools.core.pipeline_run_receipts import pipeline_run_status
+            from tools.core.unmanaged_atomic_io import native_filesystem_path
+            raw_dir = target_dir / "generations" / run_id / ".raw"
+            try:
+                primary = pipeline_run_status(run_id, db_path=raw_dir / "codemaps.db")
+                raw_shadow = Path(native_filesystem_path(raw_dir / "pipeline_run_receipt.json")).read_bytes()
+                execution_scope_admission = admit_scope_for_promotion(
+                    execution_scope_request, primary, json.loads(raw_shadow), hashlib.sha256(raw_shadow).hexdigest())
+            except (OSError, ValueError, sqlite3.Error) as exc:
+                # The required request stays present; finalization must refuse absent admission.
+                print(f"[TARGET] Scope admission failed: {exc}")
         generation = finalize_external_target_generation(
             target_dir,
             run_id,
             exit_code=run_code,
             require_audit=not bool(args.skip_audit),
             require_preflight=not bool(args.skip_target_preflight),
+            **({"execution_scope_request": execution_scope_request,
+                "execution_scope_admission": execution_scope_admission} if execution_scope_request is not None else {}),
+            **({"typescript_diagnostic": diagnostic} if diagnostic is not None else {}),
         )
         if run_code == 0 and generation.get("state") != "VALIDATED":
             print(f"[TARGET] Generation validation failed: {generation.get('validation_error')}")
@@ -928,6 +1001,21 @@ def cmd_run_status(args):
     return run_command(cmd, env=target_env, timeout=timeout)
 
 
+def cmd_ts_references(args):
+    from contextlib import redirect_stdout
+
+    if (len(args.target_root) != 1 or not args.target_root[0].strip()
+            or len(args.project) != 1 or not args.project[0].strip()):
+        print(json.dumps({"status": "UNAVAILABLE", "reason": "one_target_and_project_required", "targets": []}))
+        return 2
+    with redirect_stdout(sys.stderr):
+        from tools.engines.react_frontier_intelligence import local_typescript_reference_report
+
+        report = local_typescript_reference_report(args.project[0], target_root=Path(args.target_root[0]))
+    print(json.dumps(report, ensure_ascii=True, indent=2))
+    return 0 if report["status"] == "OBSERVED" else 1
+
+
 def cmd_watch(args):
     raw_paths = getattr(args, "path", None)
     path_values = (
@@ -957,9 +1045,8 @@ def cmd_watch(args):
                 reason=reason,
             )
 
-    preflight_code = _run_external_target_preflight_if_needed(args, target_env)
+    preflight_code = _preflight_for_attempt(args, target_env, external_generation, "external_watch_preflight_failed")
     if preflight_code != 0:
-        close_external_watch(preflight_code, "external_watch_preflight_failed")
         return preflight_code
     truth_code = ensure_runtime_truth("watch", allow_self_heal=target_env is None)
     if truth_code != 0:
@@ -1409,9 +1496,11 @@ def _emit_target_proof_terminal(**fields) -> None:
 
 
 def _optional_file_sha256(path: Path) -> str | None:
+    from tools.core.unmanaged_atomic_io import native_filesystem_path
+
     try:
         digest = hashlib.sha256()
-        with path.open("rb") as handle:
+        with Path(native_filesystem_path(path)).open("rb") as handle:
             for chunk in iter(lambda: handle.read(1024 * 1024), b""):
                 digest.update(chunk)
         return digest.hexdigest()
@@ -2352,11 +2441,23 @@ def build_parser():
         help="Directory-only report filter for Scoped Host Analyzer; does not bound Atlas or pipeline execution.",
     )
     run_parser.add_argument("--target-root", help="Analyze another repository/folder for this run without rewriting Nexora SAGE runtime config.")
+    run_parser.add_argument("--typescript-diagnostic", metavar="PROJECT::FILE",
+                            help="On Atlas generation, record the first verified TypeScript diagnostic for this exact file.")
     run_parser.add_argument("--skip-target-preflight", action="store_true", help="Skip external target preflight when --target-root is used.")
     run_parser.add_argument("--ai-context", action="store_true", help="Generate AI context at the end of the run.")
     run_parser.add_argument("--skip-audit", action="store_true", help="Skip the audit step.")
     run_parser.add_argument("--list-steps", action="store_true", help="List runnable pipeline steps and exit.")
     run_parser.set_defaults(func=cmd_run)
+
+    references_parser = subparsers.add_parser(
+        "ts-references", help="Report TypeScript project references for one previously analyzed target.",
+        description="Read the target's current validated Atlas and print one local project-reference report as JSON.",
+    )
+    references_parser.add_argument("--target-root", required=True, action="append", metavar="REPOSITORY",
+                                   help="Root of the previously analyzed repository.")
+    references_parser.add_argument("--project", required=True, action="append", metavar="KEY",
+                                   help="One exact, case-sensitive project key in that Atlas.")
+    references_parser.set_defaults(func=cmd_ts_references)
 
     run_status_parser = subparsers.add_parser(
         "run-status",
@@ -2871,7 +2972,7 @@ def main():
     
     # Read-only storage inspection must not create or migrate a missing database.
     # Its explicit apply path acquires the shared pipeline lock before schema setup.
-    if args.command != "storage-maintenance":
+    if args.command not in {"storage-maintenance", "ts-references"}:
         try:
             from tools.core.artifact_store import STORE
             STORE.initialize_schema()

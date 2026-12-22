@@ -4,6 +4,1503 @@
   "description": "JSON Schema contract for the Atlas artifact produced by AST Sequencers and Orchestrators.",
   "type": "object",
   "$defs": {
+    "callable_index_coverage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "scope",
+        "status",
+        "reason",
+        "source_hash",
+        "atlas_source_hash",
+        "ast_contract_version"
+      ],
+      "properties": {
+        "version": {
+          "const": "v1-top-level-direct-const-callables"
+        },
+        "scope": {
+          "const": "source_file_direct_const_callable_declarations"
+        },
+        "status": {
+          "enum": [
+            "observed",
+            "unavailable"
+          ]
+        },
+        "reason": {
+          "enum": [
+            "",
+            "parser_unavailable",
+            "contract_or_identity_invalid"
+          ]
+        },
+        "source_hash": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "atlas_source_hash": {
+          "type": "string"
+        },
+        "ast_contract_version": {
+          "const": "v18.70-graphql-syntax-markers"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "observed"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "reason": {
+                "const": ""
+              },
+              "source_hash": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "atlas_source_hash": {
+                "type": "string",
+                "pattern": "^(?:[0-9a-f]{32}|[0-9a-f]{64})$"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "unavailable"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "reason": {
+                "enum": [
+                  "parser_unavailable",
+                  "contract_or_identity_invalid"
+                ]
+              }
+            }
+          }
+        }
+      ],
+      "description": "Versioned source-file direct-const callable index coverage for JS/TS only. This is not whole-graph, runtime or absence proof; old metadata cannot be promoted."
+    },
+    "sink_forward_import_evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "version",
+        "offset_unit",
+        "source_hash",
+        "ast_contract_version",
+        "records",
+        "omitted",
+        "runtime_execution"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "observed",
+            "incomplete_scan",
+            "unavailable"
+          ]
+        },
+        "version": {
+          "const": "v1-local-sink-forward-named-import-witness"
+        },
+        "offset_unit": {
+          "const": "utf8_bytes"
+        },
+        "source_hash": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "ast_contract_version": {
+          "type": "string"
+        },
+        "records": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "if": {
+              "type": "object",
+              "required": [
+                "status"
+              ],
+              "properties": {
+                "status": {
+                  "const": "unresolved"
+                }
+              }
+            },
+            "then": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "status",
+                "reason",
+                "spans"
+              ],
+              "properties": {
+                "status": {
+                  "const": "unresolved"
+                },
+                "reason": {
+                  "enum": [
+                    "import_binding_unbound",
+                    "import_binding_unsupported",
+                    "import_declarations_ambiguous",
+                    "import_foreign_source",
+                    "import_name_unsupported",
+                    "import_statement_unsupported",
+                    "not_named_value_import",
+                    "type_only_import"
+                  ]
+                },
+                "spans": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "owner",
+                    "owner_binding",
+                    "call",
+                    "sink_call",
+                    "sink_callee",
+                    "sink_binding",
+                    "declaration",
+                    "sink_argument",
+                    "callable",
+                    "callable_body",
+                    "parameter",
+                    "parameter_binding",
+                    "statement",
+                    "forward_call",
+                    "forward_callee",
+                    "parameter_reference"
+                  ],
+                  "properties": {
+                    "owner": {
+                      "$ref": "#/$defs/returned_callback_span"
+                    },
+                    "owner_binding": {
+                      "$ref": "#/$defs/returned_callback_span"
+                    },
+                    "call": {
+                      "$ref": "#/$defs/returned_callback_span"
+                    },
+                    "sink_call": {
+                      "$ref": "#/$defs/returned_callback_span"
+                    },
+                    "sink_callee": {
+                      "$ref": "#/$defs/returned_callback_span"
+                    },
+                    "sink_binding": {
+                      "$ref": "#/$defs/returned_callback_span"
+                    },
+                    "declaration": {
+                      "$ref": "#/$defs/returned_callback_span"
+                    },
+                    "sink_argument": {
+                      "$ref": "#/$defs/returned_callback_span"
+                    },
+                    "callable": {
+                      "$ref": "#/$defs/returned_callback_span"
+                    },
+                    "callable_body": {
+                      "$ref": "#/$defs/returned_callback_span"
+                    },
+                    "parameter": {
+                      "$ref": "#/$defs/returned_callback_span"
+                    },
+                    "parameter_binding": {
+                      "$ref": "#/$defs/returned_callback_span"
+                    },
+                    "statement": {
+                      "$ref": "#/$defs/returned_callback_span"
+                    },
+                    "forward_call": {
+                      "$ref": "#/$defs/returned_callback_span"
+                    },
+                    "forward_callee": {
+                      "$ref": "#/$defs/returned_callback_span"
+                    },
+                    "parameter_reference": {
+                      "$ref": "#/$defs/returned_callback_span"
+                    },
+                    "declaration_initializer": {
+                      "$ref": "#/$defs/returned_callback_span"
+                    }
+                  }
+                }
+              }
+            },
+            "else": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "status",
+                "syntax_kind",
+                "module_source",
+                "local_name",
+                "imported_name",
+                "aliased",
+                "spans"
+              ],
+              "properties": {
+                "status": {
+                  "const": "observed"
+                },
+                "syntax_kind": {
+                  "const": "typescript.SyntaxKind.ImportSpecifier"
+                },
+                "module_source": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "local_name": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "imported_name": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "aliased": {
+                  "type": "boolean"
+                },
+                "spans": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "owner",
+                    "owner_binding",
+                    "call",
+                    "sink_call",
+                    "sink_callee",
+                    "sink_binding",
+                    "declaration",
+                    "sink_argument",
+                    "callable",
+                    "callable_body",
+                    "parameter",
+                    "parameter_binding",
+                    "statement",
+                    "forward_call",
+                    "forward_callee",
+                    "parameter_reference",
+                    "import_binding",
+                    "import_specifier",
+                    "import_statement",
+                    "imported_name",
+                    "module_specifier"
+                  ],
+                  "properties": {
+                    "owner": {
+                      "$ref": "#/$defs/returned_callback_span"
+                    },
+                    "owner_binding": {
+                      "$ref": "#/$defs/returned_callback_span"
+                    },
+                    "call": {
+                      "$ref": "#/$defs/returned_callback_span"
+                    },
+                    "sink_call": {
+                      "$ref": "#/$defs/returned_callback_span"
+                    },
+                    "sink_callee": {
+                      "$ref": "#/$defs/returned_callback_span"
+                    },
+                    "sink_binding": {
+                      "$ref": "#/$defs/returned_callback_span"
+                    },
+                    "declaration": {
+                      "$ref": "#/$defs/returned_callback_span"
+                    },
+                    "sink_argument": {
+                      "$ref": "#/$defs/returned_callback_span"
+                    },
+                    "callable": {
+                      "$ref": "#/$defs/returned_callback_span"
+                    },
+                    "callable_body": {
+                      "$ref": "#/$defs/returned_callback_span"
+                    },
+                    "parameter": {
+                      "$ref": "#/$defs/returned_callback_span"
+                    },
+                    "parameter_binding": {
+                      "$ref": "#/$defs/returned_callback_span"
+                    },
+                    "statement": {
+                      "$ref": "#/$defs/returned_callback_span"
+                    },
+                    "forward_call": {
+                      "$ref": "#/$defs/returned_callback_span"
+                    },
+                    "forward_callee": {
+                      "$ref": "#/$defs/returned_callback_span"
+                    },
+                    "parameter_reference": {
+                      "$ref": "#/$defs/returned_callback_span"
+                    },
+                    "declaration_initializer": {
+                      "$ref": "#/$defs/returned_callback_span"
+                    },
+                    "import_binding": {
+                      "$ref": "#/$defs/returned_callback_span"
+                    },
+                    "import_specifier": {
+                      "$ref": "#/$defs/returned_callback_span"
+                    },
+                    "import_statement": {
+                      "$ref": "#/$defs/returned_callback_span"
+                    },
+                    "imported_name": {
+                      "$ref": "#/$defs/returned_callback_span"
+                    },
+                    "module_specifier": {
+                      "$ref": "#/$defs/returned_callback_span"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "omitted": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "runtime_execution": {
+          "const": "not_established"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "if": {
+        "properties": {
+          "status": {
+            "enum": [
+              "observed",
+              "incomplete_scan"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "source_hash": {
+            "type": "string"
+          },
+          "omitted": {
+            "type": "integer"
+          }
+        }
+      }
+    },
+    "sink_forward_target_evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "version",
+        "offset_unit",
+        "source_hash",
+        "ast_contract_version",
+        "records",
+        "omitted",
+        "runtime_execution"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "observed",
+            "incomplete_scan",
+            "unavailable"
+          ]
+        },
+        "version": {
+          "const": "v1-local-sink-forward-call-target-witness"
+        },
+        "offset_unit": {
+          "const": "utf8_bytes"
+        },
+        "source_hash": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "ast_contract_version": {
+          "type": "string"
+        },
+        "records": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "status",
+                  "reason",
+                  "spans"
+                ],
+                "properties": {
+                  "status": {
+                    "const": "unresolved"
+                  },
+                  "reason": {
+                    "enum": [
+                      "target_binding_unsupported",
+                      "target_callable_body_unavailable",
+                      "target_declaration_unsupported",
+                      "target_declarations_ambiguous",
+                      "target_foreign_source",
+                      "target_unbound"
+                    ]
+                  },
+                  "spans": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "owner",
+                      "owner_binding",
+                      "call",
+                      "sink_call",
+                      "sink_callee",
+                      "sink_binding",
+                      "declaration",
+                      "sink_argument",
+                      "callable",
+                      "callable_body",
+                      "parameter",
+                      "parameter_binding",
+                      "statement",
+                      "forward_call",
+                      "forward_callee",
+                      "parameter_reference"
+                    ],
+                    "properties": {
+                      "owner": {
+                        "$ref": "#/$defs/returned_callback_span"
+                      },
+                      "owner_binding": {
+                        "$ref": "#/$defs/returned_callback_span"
+                      },
+                      "call": {
+                        "$ref": "#/$defs/returned_callback_span"
+                      },
+                      "sink_call": {
+                        "$ref": "#/$defs/returned_callback_span"
+                      },
+                      "sink_callee": {
+                        "$ref": "#/$defs/returned_callback_span"
+                      },
+                      "sink_binding": {
+                        "$ref": "#/$defs/returned_callback_span"
+                      },
+                      "declaration": {
+                        "$ref": "#/$defs/returned_callback_span"
+                      },
+                      "sink_argument": {
+                        "$ref": "#/$defs/returned_callback_span"
+                      },
+                      "callable": {
+                        "$ref": "#/$defs/returned_callback_span"
+                      },
+                      "callable_body": {
+                        "$ref": "#/$defs/returned_callback_span"
+                      },
+                      "parameter": {
+                        "$ref": "#/$defs/returned_callback_span"
+                      },
+                      "parameter_binding": {
+                        "$ref": "#/$defs/returned_callback_span"
+                      },
+                      "statement": {
+                        "$ref": "#/$defs/returned_callback_span"
+                      },
+                      "forward_call": {
+                        "$ref": "#/$defs/returned_callback_span"
+                      },
+                      "forward_callee": {
+                        "$ref": "#/$defs/returned_callback_span"
+                      },
+                      "parameter_reference": {
+                        "$ref": "#/$defs/returned_callback_span"
+                      },
+                      "declaration_initializer": {
+                        "$ref": "#/$defs/returned_callback_span"
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "status",
+                  "syntax_kind",
+                  "initializer_kind",
+                  "spans"
+                ],
+                "properties": {
+                  "status": {
+                    "const": "observed"
+                  },
+                  "syntax_kind": {
+                    "enum": [
+                      "typescript.SyntaxKind.FunctionDeclaration",
+                      "typescript.SyntaxKind.VariableDeclaration"
+                    ]
+                  },
+                  "initializer_kind": {
+                    "enum": [
+                      null,
+                      "typescript.SyntaxKind.ArrowFunction",
+                      "typescript.SyntaxKind.FunctionExpression"
+                    ]
+                  },
+                  "spans": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "owner",
+                      "owner_binding",
+                      "call",
+                      "sink_call",
+                      "sink_callee",
+                      "sink_binding",
+                      "declaration",
+                      "sink_argument",
+                      "callable",
+                      "callable_body",
+                      "parameter",
+                      "parameter_binding",
+                      "statement",
+                      "forward_call",
+                      "forward_callee",
+                      "parameter_reference",
+                      "target_declaration",
+                      "target_binding"
+                    ],
+                    "properties": {
+                      "owner": {
+                        "$ref": "#/$defs/returned_callback_span"
+                      },
+                      "owner_binding": {
+                        "$ref": "#/$defs/returned_callback_span"
+                      },
+                      "call": {
+                        "$ref": "#/$defs/returned_callback_span"
+                      },
+                      "sink_call": {
+                        "$ref": "#/$defs/returned_callback_span"
+                      },
+                      "sink_callee": {
+                        "$ref": "#/$defs/returned_callback_span"
+                      },
+                      "sink_binding": {
+                        "$ref": "#/$defs/returned_callback_span"
+                      },
+                      "declaration": {
+                        "$ref": "#/$defs/returned_callback_span"
+                      },
+                      "sink_argument": {
+                        "$ref": "#/$defs/returned_callback_span"
+                      },
+                      "callable": {
+                        "$ref": "#/$defs/returned_callback_span"
+                      },
+                      "callable_body": {
+                        "$ref": "#/$defs/returned_callback_span"
+                      },
+                      "parameter": {
+                        "$ref": "#/$defs/returned_callback_span"
+                      },
+                      "parameter_binding": {
+                        "$ref": "#/$defs/returned_callback_span"
+                      },
+                      "statement": {
+                        "$ref": "#/$defs/returned_callback_span"
+                      },
+                      "forward_call": {
+                        "$ref": "#/$defs/returned_callback_span"
+                      },
+                      "forward_callee": {
+                        "$ref": "#/$defs/returned_callback_span"
+                      },
+                      "parameter_reference": {
+                        "$ref": "#/$defs/returned_callback_span"
+                      },
+                      "declaration_initializer": {
+                        "$ref": "#/$defs/returned_callback_span"
+                      },
+                      "target_declaration": {
+                        "$ref": "#/$defs/returned_callback_span"
+                      },
+                      "target_binding": {
+                        "$ref": "#/$defs/returned_callback_span"
+                      },
+                      "target_initializer": {
+                        "$ref": "#/$defs/returned_callback_span"
+                      }
+                    }
+                  }
+                },
+                "allOf": [
+                  {
+                    "if": {
+                      "properties": {
+                        "syntax_kind": {
+                          "const": "typescript.SyntaxKind.FunctionDeclaration"
+                        }
+                      }
+                    },
+                    "then": {
+                      "properties": {
+                        "initializer_kind": {
+                          "type": "null"
+                        },
+                        "spans": {
+                          "not": {
+                            "required": [
+                              "target_initializer"
+                            ]
+                          }
+                        }
+                      }
+                    },
+                    "else": {
+                      "properties": {
+                        "initializer_kind": {
+                          "enum": [
+                            "typescript.SyntaxKind.ArrowFunction",
+                            "typescript.SyntaxKind.FunctionExpression"
+                          ]
+                        },
+                        "spans": {
+                          "required": [
+                            "target_initializer"
+                          ]
+                        }
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "omitted": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "runtime_execution": {
+          "const": "not_established"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "if": {
+        "properties": {
+          "status": {
+            "enum": [
+              "observed",
+              "incomplete_scan"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "source_hash": {
+            "type": "string"
+          },
+          "omitted": {
+            "type": "integer"
+          }
+        }
+      }
+    },
+    "sink_parameter_use_evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "version",
+        "offset_unit",
+        "source_hash",
+        "ast_contract_version",
+        "records",
+        "omitted",
+        "runtime_execution"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "observed",
+            "incomplete_scan",
+            "unavailable"
+          ]
+        },
+        "version": {
+          "const": "v1-local-sink-parameter-forwarding-witness"
+        },
+        "offset_unit": {
+          "const": "utf8_bytes"
+        },
+        "source_hash": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "ast_contract_version": {
+          "type": "string"
+        },
+        "records": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "status",
+                  "reason",
+                  "spans"
+                ],
+                "properties": {
+                  "status": {
+                    "const": "unsupported_shape"
+                  },
+                  "reason": {
+                    "enum": [
+                      "parameter_binding_unavailable",
+                      "unsupported_body_form",
+                      "unsupported_callable_form",
+                      "unsupported_callable_modifiers",
+                      "unsupported_declaration_kind",
+                      "unsupported_forward_call",
+                      "unsupported_parameter_form"
+                    ]
+                  },
+                  "spans": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "owner",
+                      "owner_binding",
+                      "call",
+                      "sink_call",
+                      "sink_callee",
+                      "sink_binding",
+                      "declaration",
+                      "sink_argument"
+                    ],
+                    "properties": {
+                      "owner": {
+                        "$ref": "#/$defs/returned_callback_span"
+                      },
+                      "owner_binding": {
+                        "$ref": "#/$defs/returned_callback_span"
+                      },
+                      "call": {
+                        "$ref": "#/$defs/returned_callback_span"
+                      },
+                      "sink_call": {
+                        "$ref": "#/$defs/returned_callback_span"
+                      },
+                      "sink_callee": {
+                        "$ref": "#/$defs/returned_callback_span"
+                      },
+                      "sink_binding": {
+                        "$ref": "#/$defs/returned_callback_span"
+                      },
+                      "declaration": {
+                        "$ref": "#/$defs/returned_callback_span"
+                      },
+                      "sink_argument": {
+                        "$ref": "#/$defs/returned_callback_span"
+                      },
+                      "declaration_initializer": {
+                        "$ref": "#/$defs/returned_callback_span"
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "status",
+                  "callable_kind",
+                  "statement_kind",
+                  "argument_index",
+                  "parameter_index",
+                  "spans"
+                ],
+                "properties": {
+                  "status": {
+                    "const": "observed"
+                  },
+                  "callable_kind": {
+                    "enum": [
+                      "function_declaration",
+                      "const_arrow",
+                      "const_function_expression"
+                    ]
+                  },
+                  "statement_kind": {
+                    "enum": [
+                      "expression",
+                      "return"
+                    ]
+                  },
+                  "argument_index": {
+                    "type": "integer",
+                    "const": 0
+                  },
+                  "parameter_index": {
+                    "type": "integer",
+                    "const": 0
+                  },
+                  "spans": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "owner",
+                      "owner_binding",
+                      "call",
+                      "sink_call",
+                      "sink_callee",
+                      "sink_binding",
+                      "declaration",
+                      "sink_argument",
+                      "callable",
+                      "callable_body",
+                      "parameter",
+                      "parameter_binding",
+                      "statement",
+                      "forward_call",
+                      "forward_callee",
+                      "parameter_reference"
+                    ],
+                    "properties": {
+                      "owner": {
+                        "$ref": "#/$defs/returned_callback_span"
+                      },
+                      "owner_binding": {
+                        "$ref": "#/$defs/returned_callback_span"
+                      },
+                      "call": {
+                        "$ref": "#/$defs/returned_callback_span"
+                      },
+                      "sink_call": {
+                        "$ref": "#/$defs/returned_callback_span"
+                      },
+                      "sink_callee": {
+                        "$ref": "#/$defs/returned_callback_span"
+                      },
+                      "sink_binding": {
+                        "$ref": "#/$defs/returned_callback_span"
+                      },
+                      "declaration": {
+                        "$ref": "#/$defs/returned_callback_span"
+                      },
+                      "sink_argument": {
+                        "$ref": "#/$defs/returned_callback_span"
+                      },
+                      "callable": {
+                        "$ref": "#/$defs/returned_callback_span"
+                      },
+                      "callable_body": {
+                        "$ref": "#/$defs/returned_callback_span"
+                      },
+                      "parameter": {
+                        "$ref": "#/$defs/returned_callback_span"
+                      },
+                      "parameter_binding": {
+                        "$ref": "#/$defs/returned_callback_span"
+                      },
+                      "statement": {
+                        "$ref": "#/$defs/returned_callback_span"
+                      },
+                      "forward_call": {
+                        "$ref": "#/$defs/returned_callback_span"
+                      },
+                      "forward_callee": {
+                        "$ref": "#/$defs/returned_callback_span"
+                      },
+                      "parameter_reference": {
+                        "$ref": "#/$defs/returned_callback_span"
+                      },
+                      "declaration_initializer": {
+                        "$ref": "#/$defs/returned_callback_span"
+                      }
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        },
+        "omitted": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "runtime_execution": {
+          "const": "not_established"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "if": {
+        "properties": {
+          "status": {
+            "enum": [
+              "observed",
+              "incomplete_scan"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "source_hash": {
+            "type": "string"
+          },
+          "omitted": {
+            "type": "integer"
+          }
+        }
+      }
+    },
+    "sink_declaration_evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "version",
+        "offset_unit",
+        "source_hash",
+        "ast_contract_version",
+        "records",
+        "omitted",
+        "runtime_execution"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "observed",
+            "incomplete_scan",
+            "unavailable"
+          ]
+        },
+        "version": {
+          "const": "v1-local-sink-declaration-witness"
+        },
+        "offset_unit": {
+          "const": "utf8_bytes"
+        },
+        "source_hash": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "ast_contract_version": {
+          "type": "string"
+        },
+        "records": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "syntax_kind",
+              "initializer_kind",
+              "spans"
+            ],
+            "properties": {
+              "syntax_kind": {
+                "type": "string",
+                "pattern": "^typescript\\.SyntaxKind\\.[A-Za-z][A-Za-z0-9]*$"
+              },
+              "initializer_kind": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "string",
+                    "pattern": "^typescript\\.SyntaxKind\\.[A-Za-z][A-Za-z0-9]*$"
+                  }
+                ]
+              },
+              "spans": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "owner",
+                  "owner_binding",
+                  "call",
+                  "sink_call",
+                  "sink_callee",
+                  "sink_binding",
+                  "declaration"
+                ],
+                "properties": {
+                  "owner": {
+                    "$ref": "#/$defs/returned_callback_span"
+                  },
+                  "owner_binding": {
+                    "$ref": "#/$defs/returned_callback_span"
+                  },
+                  "call": {
+                    "$ref": "#/$defs/returned_callback_span"
+                  },
+                  "sink_call": {
+                    "$ref": "#/$defs/returned_callback_span"
+                  },
+                  "sink_callee": {
+                    "$ref": "#/$defs/returned_callback_span"
+                  },
+                  "sink_binding": {
+                    "$ref": "#/$defs/returned_callback_span"
+                  },
+                  "declaration": {
+                    "$ref": "#/$defs/returned_callback_span"
+                  },
+                  "declaration_initializer": {
+                    "$ref": "#/$defs/returned_callback_span"
+                  }
+                }
+              }
+            },
+            "if": {
+              "properties": {
+                "initializer_kind": {
+                  "type": "null"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "spans": {
+                  "not": {
+                    "required": [
+                      "declaration_initializer"
+                    ]
+                  }
+                }
+              }
+            },
+            "else": {
+              "properties": {
+                "spans": {
+                  "required": [
+                    "declaration_initializer"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "omitted": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "runtime_execution": {
+          "const": "not_established"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "if": {
+        "properties": {
+          "status": {
+            "enum": [
+              "observed",
+              "incomplete_scan"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "source_hash": {
+            "type": "string"
+          },
+          "omitted": {
+            "type": "integer"
+          }
+        }
+      }
+    },
+    "typescript_config_owner_context": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "version",
+            "scope",
+            "status"
+          ],
+          "properties": {
+            "version": {
+              "const": "v1"
+            },
+            "scope": {
+              "const": "candidate_metadata_only"
+            },
+            "status": {
+              "enum": [
+                "unavailable_surgical_scan",
+                "unavailable_auxiliary_mismatch"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "version",
+            "scope",
+            "workspace_root",
+            "capture_id",
+            "input_policy_identity",
+            "candidate",
+            "config_input"
+          ],
+          "properties": {
+            "version": {
+              "const": "v1"
+            },
+            "scope": {
+              "const": "candidate_metadata_only"
+            },
+            "workspace_root": {
+              "type": "string",
+              "minLength": 1
+            },
+            "capture_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "input_policy_identity": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "candidate": {
+              "type": "object",
+              "required": [
+                "source_project_id",
+                "status",
+                "candidate_lookup_observations",
+                "lookup_scope",
+                "unresolved_reasons"
+              ],
+              "properties": {
+                "source_project_id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "status": {
+                  "enum": [
+                    "candidate",
+                    "unavailable"
+                  ]
+                },
+                "source_project_root": {
+                  "type": "string"
+                },
+                "selection_basis": {
+                  "enum": [
+                    "project_local",
+                    "workspace_candidate",
+                    null
+                  ]
+                },
+                "candidate_lookup_observations": {
+                  "type": "array",
+                  "maxItems": 2,
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "file",
+                      "status"
+                    ],
+                    "properties": {
+                      "file": {
+                        "type": "string"
+                      },
+                      "status": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                },
+                "lookup_scope": {
+                  "const": "this_capture_only"
+                },
+                "unresolved_reasons": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            "config_input": {
+              "type": [
+                "object",
+                "null"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "atlas_source_text_identity": {
+      "type": "object",
+      "required": [
+        "version",
+        "role",
+        "raw_disk_identity",
+        "status"
+      ],
+      "properties": {
+        "version": {
+          "const": "v1"
+        },
+        "role": {
+          "const": "atlas_source_text"
+        },
+        "raw_disk_identity": {
+          "const": "not_observed"
+        },
+        "status": {
+          "enum": [
+            "observed",
+            "unavailable"
+          ]
+        }
+      },
+      "if": {
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "status": {
+            "const": "observed"
+          }
+        }
+      },
+      "then": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "algorithm",
+          "decoder",
+          "newlines",
+          "utf8_bytes",
+          "sha256"
+        ],
+        "properties": {
+          "version": {},
+          "role": {},
+          "raw_disk_identity": {},
+          "status": {},
+          "algorithm": {
+            "const": "sha256"
+          },
+          "decoder": {
+            "const": "utf8_ignore"
+          },
+          "newlines": {
+            "const": "preserved"
+          },
+          "utf8_bytes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}(?![\\s\\S])"
+          }
+        }
+      },
+      "else": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "reason"
+        ],
+        "properties": {
+          "version": {},
+          "role": {},
+          "raw_disk_identity": {},
+          "status": {},
+          "reason": {
+            "enum": [
+              "buffer_unavailable",
+              "policy_unavailable",
+              "digest_unavailable",
+              "observation_unavailable",
+              "private_source",
+              "held_text_changed",
+              "atlas_hash_mismatch"
+            ]
+          }
+        }
+      }
+    },
+    "atlas_source_raw_identity": {
+      "type": "object",
+      "required": [
+        "version",
+        "role",
+        "status"
+      ],
+      "properties": {
+        "version": {
+          "const": "v1"
+        },
+        "role": {
+          "const": "atlas_source_raw"
+        },
+        "status": {
+          "enum": [
+            "observed",
+            "unavailable"
+          ]
+        }
+      },
+      "if": {
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "status": {
+            "const": "observed"
+          }
+        }
+      },
+      "then": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "algorithm",
+          "acquisition",
+          "text_relation",
+          "raw_bytes",
+          "sha256",
+          "source_text_sha256"
+        ],
+        "properties": {
+          "version": {},
+          "role": {},
+          "status": {},
+          "algorithm": {
+            "const": "sha256"
+          },
+          "acquisition": {
+            "const": "same_forward_read"
+          },
+          "text_relation": {
+            "const": "same_entry_decoded_text"
+          },
+          "raw_bytes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}(?![\\s\\S])"
+          },
+          "source_text_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}(?![\\s\\S])"
+          }
+        }
+      },
+      "else": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "reason"
+        ],
+        "properties": {
+          "version": {},
+          "role": {},
+          "status": {},
+          "reason": {
+            "enum": [
+              "buffer_unavailable",
+              "policy_unavailable",
+              "digest_unavailable",
+              "text_observation_unavailable",
+              "observation_unavailable",
+              "private_source",
+              "capture_relation_mismatch",
+              "held_text_changed",
+              "atlas_hash_mismatch"
+            ]
+          }
+        }
+      }
+    },
     "import_occurrence_row": {
       "type": "object",
       "additionalProperties": false,
@@ -1000,29 +2497,22 @@
     },
     "workspace_import_source_candidate": {
       "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "version",
-        "source_project",
-        "target_ref",
-        "workspace_rel"
-      ],
-      "properties": {
-        "version": {
-          "const": "v1-declared-workspace-alias-source"
+      "if": {
+        "required": [
+          "version"
+        ],
+        "properties": {
+          "version": {
+            "const": "v1-declared-workspace-alias-source"
+          }
         },
-        "source_project": {
-          "type": "string",
-          "minLength": 1
-        },
-        "target_ref": {
-          "type": "string",
-          "minLength": 1
-        },
-        "workspace_rel": {
-          "type": "string",
-          "minLength": 1
-        }
+        "type": "object"
+      },
+      "then": {
+        "$ref": "#/$defs/workspace_alias_source_candidate_v1"
+      },
+      "else": {
+        "$ref": "#/$defs/workspace_package_source_candidate_v2"
       }
     },
     "factory_argument_const_evidence": {
@@ -15332,6 +16822,11 @@
           "runtime_execution"
         ],
         "properties": {
+          "binding_admission_version": {
+            "type": "string",
+            "const": "v1-unique-top-level-import-declaration",
+            "description": "Current unique top-level value-import declaration admission. A missing field is legacy evidence, not this guarantee."
+          },
           "status": {
             "enum": [
               "observed",
@@ -15445,6 +16940,11 @@
         "runtime_execution"
       ],
       "properties": {
+        "binding_admission_version": {
+          "type": "string",
+          "const": "v1-unique-top-level-import-declaration",
+          "description": "Current unique top-level value-import declaration admission. A missing field is legacy evidence, not this guarantee."
+        },
         "status": {
           "enum": [
             "observed",
@@ -15615,7 +17115,7 @@
       }
     },
     "same_file_direct_call_evidence": {
-      "description": "Bounded direct identifier call syntax linked by the TypeScript checker to one top-level same-file callable declaration. No alias, nested call, type or runtime claim.",
+      "description": "Bounded direct identifier call syntax linked by the TypeScript checker to one top-level same-file callable declaration. No alias, nested call, type or runtime claim. Legacy records remain inspectable but are not usable by the current reader without the canonical coordinate header.",
       "type": "object",
       "required": [
         "status",
@@ -15678,10 +17178,90 @@
                 "type": "integer",
                 "minimum": 1
               }
-            }
+            },
+            "additionalProperties": false
+          }
+        },
+        "version": {
+          "const": "v1-same-file-direct-call-canonical-target"
+        },
+        "offset_unit": {
+          "const": "utf8_bytes"
+        },
+        "source_hash": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "ast_contract_version": {
+          "const": "v18.70-graphql-syntax-markers"
+        },
+        "reason": {
+          "const": "same_file_direct_call_coordinate_unavailable"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "version"
+            ]
+          },
+          "then": {
+            "required": [
+              "version",
+              "offset_unit",
+              "source_hash",
+              "ast_contract_version"
+            ]
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "offset_unit"
+            ]
+          },
+          "then": {
+            "required": [
+              "version",
+              "offset_unit",
+              "source_hash",
+              "ast_contract_version"
+            ]
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "source_hash"
+            ]
+          },
+          "then": {
+            "required": [
+              "version",
+              "offset_unit",
+              "source_hash",
+              "ast_contract_version"
+            ]
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "ast_contract_version"
+            ]
+          },
+          "then": {
+            "required": [
+              "version",
+              "offset_unit",
+              "source_hash",
+              "ast_contract_version"
+            ]
           }
         }
-      }
+      ],
+      "additionalProperties": false
     },
     "class_instance_event_call_evidence": {
       "description": "Literal event-call syntax through a readonly class field directly initialized from one named import. Runtime instance ownership, delivery and callback execution are not established.",
@@ -16090,6 +17670,2736 @@
           }
         }
       }
+    },
+    "returned_callable_coverage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "scope",
+        "status",
+        "reason",
+        "source_hash",
+        "atlas_source_hash",
+        "ast_contract_version"
+      ],
+      "properties": {
+        "version": {
+          "enum": [
+            "v1-direct-returned-callable-source",
+            "v2-direct-returned-callable-source",
+            "v3-direct-returned-callable-source"
+          ]
+        },
+        "scope": {
+          "const": "source_file_top_level_direct_return_anonymous_callable_own_body_calls"
+        },
+        "status": {
+          "enum": [
+            "observed",
+            "unavailable"
+          ]
+        },
+        "reason": {
+          "type": "string"
+        },
+        "source_hash": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "atlas_source_hash": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{32}([0-9a-f]{32})?$"
+        },
+        "ast_contract_version": {
+          "type": "string"
+        }
+      }
+    },
+    "workspace_alias_source_candidate_v1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "source_project",
+        "target_ref",
+        "workspace_rel"
+      ],
+      "properties": {
+        "version": {
+          "const": "v1-declared-workspace-alias-source"
+        },
+        "source_project": {
+          "type": "string",
+          "minLength": 1
+        },
+        "target_ref": {
+          "type": "string",
+          "minLength": 1
+        },
+        "workspace_rel": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "workspace_package_source_inputs": {
+      "type": "object",
+      "if": {
+        "type": "object",
+        "required": [
+          "version"
+        ],
+        "properties": {
+          "version": {
+            "const": "v5-declared-workspace-package-inputs"
+          }
+        }
+      },
+      "then": {
+        "type": "object",
+        "if": {
+          "type": "object",
+          "required": [
+            "status"
+          ],
+          "properties": {
+            "status": {
+              "const": "captured"
+            }
+          }
+        },
+        "then": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "version": {
+              "const": "v5-declared-workspace-package-inputs"
+            },
+            "status": {
+              "const": "captured"
+            },
+            "root": {
+              "type": "string",
+              "minLength": 1
+            },
+            "policy_sha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "declarations": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "manifest": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "path": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "raw_sha256": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$"
+                    },
+                    "size_bytes": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 1048576
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "raw_sha256",
+                    "size_bytes"
+                  ]
+                },
+                "patterns": {
+                  "type": "array",
+                  "maxItems": 64,
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              },
+              "required": [
+                "manifest",
+                "patterns"
+              ]
+            },
+            "packages": {
+              "type": "array",
+              "maxItems": 257,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "maxLength": 512
+                  },
+                  "root": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "dependencies": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "enum": [
+                        "workspace:*",
+                        "workspace:^",
+                        "workspace:~"
+                      ]
+                    }
+                  },
+                  "export_mode": {
+                    "enum": [
+                      "absent",
+                      "exact",
+                      "unsupported"
+                    ]
+                  },
+                  "exports": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "manifest_sha256": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  },
+                  "manifest_bytes": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 1048576
+                  },
+                  "unsupported_intents": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "conflicting_intents": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                },
+                "required": [
+                  "name",
+                  "root",
+                  "dependencies",
+                  "export_mode",
+                  "exports",
+                  "manifest_sha256",
+                  "manifest_bytes",
+                  "unsupported_intents",
+                  "conflicting_intents"
+                ]
+              }
+            },
+            "projects": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "input_identity": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "source_project": {
+              "type": "string",
+              "minLength": 1
+            },
+            "metrics": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "scope_admission": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "version": {
+                  "const": "v1-workspace-selected-source-admission"
+                },
+                "claim": {
+                  "const": "positive_source_associations_only"
+                },
+                "policy_sha256": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                "authority": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "contract": {
+                      "const": "repository_analysis_scope_authority_v1"
+                    },
+                    "scope_authority_id": {
+                      "type": "string",
+                      "pattern": "^(sha256:)?[0-9a-f]{64}$"
+                    },
+                    "topology_authority_id": {
+                      "type": "string",
+                      "pattern": "^(sha256:)?[0-9a-f]{64}$"
+                    },
+                    "provenance_kind": {
+                      "enum": [
+                        "external_target_preflight_receipt",
+                        "validated_current_project_observation"
+                      ]
+                    },
+                    "provenance_run_id": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 512
+                    },
+                    "provenance_identity": {
+                      "type": "string",
+                      "pattern": "^(sha256:)?[0-9a-f]{64}$"
+                    },
+                    "effective_projects": {
+                      "type": "object",
+                      "minProperties": 1,
+                      "maxProperties": 256,
+                      "additionalProperties": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    }
+                  },
+                  "required": [
+                    "contract",
+                    "scope_authority_id",
+                    "topology_authority_id",
+                    "provenance_kind",
+                    "provenance_run_id",
+                    "provenance_identity",
+                    "effective_projects"
+                  ]
+                },
+                "captures": {
+                  "type": "object",
+                  "minProperties": 1,
+                  "maxProperties": 256,
+                  "additionalProperties": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "status": {
+                        "const": "complete"
+                      },
+                      "mode": {
+                        "const": "full_owned_source_walk"
+                      },
+                      "root": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "source_count": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "inventory_sha256": {
+                        "type": "string",
+                        "pattern": "^[0-9a-f]{64}$"
+                      },
+                      "materialized_sha256": {
+                        "type": "string",
+                        "pattern": "^[0-9a-f]{64}$"
+                      },
+                      "walk_identity": {
+                        "type": "string",
+                        "pattern": "^[0-9a-f]{64}$"
+                      },
+                      "auxiliary_identity": {
+                        "type": "string",
+                        "pattern": "^[0-9a-f]{64}$"
+                      },
+                      "recipe_sha256": {
+                        "type": "string",
+                        "pattern": "^[0-9a-f]{64}$"
+                      }
+                    },
+                    "required": [
+                      "status",
+                      "mode",
+                      "root",
+                      "source_count",
+                      "inventory_sha256",
+                      "materialized_sha256",
+                      "walk_identity",
+                      "auxiliary_identity",
+                      "recipe_sha256"
+                    ]
+                  }
+                },
+                "ownership_exclusions": {
+                  "type": "object",
+                  "minProperties": 1,
+                  "maxProperties": 256,
+                  "additionalProperties": {
+                    "type": "array",
+                    "maxItems": 256,
+                    "uniqueItems": true,
+                    "items": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 512
+                    }
+                  }
+                },
+                "producer_recipe": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                "scope_identity": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                }
+              },
+              "required": [
+                "version",
+                "claim",
+                "policy_sha256",
+                "authority",
+                "captures",
+                "ownership_exclusions",
+                "producer_recipe",
+                "scope_identity"
+              ]
+            },
+            "metadata_projection": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "version": {
+                  "const": "v3-workspace-package-metadata-projection"
+                },
+                "policy_sha256": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                "roster_identity": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                "source_scope": {
+                  "enum": [
+                    "unfiltered_legacy",
+                    "qualified_selected"
+                  ]
+                },
+                "producer_recipe": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                "materialized_projects": {
+                  "type": "array",
+                  "maxItems": 256,
+                  "uniqueItems": true,
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 512
+                  }
+                },
+                "absent_roots": {
+                  "type": "array",
+                  "maxItems": 256,
+                  "uniqueItems": true,
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 512
+                  }
+                },
+                "dependency_projection": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "version": {
+                      "const": "v1-workspace-dependency-projection"
+                    },
+                    "mode": {
+                      "const": "explicit_workspace_intents_only"
+                    }
+                  },
+                  "required": [
+                    "version",
+                    "mode"
+                  ]
+                }
+              },
+              "required": [
+                "version",
+                "policy_sha256",
+                "roster_identity",
+                "source_scope",
+                "producer_recipe",
+                "materialized_projects",
+                "absent_roots",
+                "dependency_projection"
+              ]
+            }
+          },
+          "required": [
+            "version",
+            "status",
+            "root",
+            "policy_sha256",
+            "declarations",
+            "packages",
+            "projects",
+            "input_identity",
+            "source_project",
+            "metrics",
+            "scope_admission",
+            "metadata_projection"
+          ]
+        },
+        "else": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "version": {
+              "const": "v5-declared-workspace-package-inputs"
+            },
+            "status": {
+              "const": "unavailable"
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1
+            },
+            "metrics": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "first_failure": {
+              "$ref": "#/$defs/workspace_metadata_first_failure"
+            },
+            "byte_accounting": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "if": {
+                "type": "object",
+                "required": [
+                  "detail_omitted"
+                ],
+                "properties": {
+                  "detail_omitted": {
+                    "const": true
+                  }
+                }
+              },
+              "then": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "version": {
+                    "const": "v1-workspace-metadata-byte-accounting"
+                  },
+                  "stage": {
+                    "enum": [
+                      "packet",
+                      "context",
+                      "catalogue"
+                    ]
+                  },
+                  "normative_format": {
+                    "const": "json_default_utf8_v1"
+                  },
+                  "limit_source": {
+                    "const": "max_catalog_metadata_bytes"
+                  },
+                  "limit": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "observed_total": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ],
+                    "minimum": 0
+                  },
+                  "known_floor": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "full_joint_qualified": {
+                    "type": "boolean"
+                  },
+                  "detail_omitted": {
+                    "const": true
+                  },
+                  "detail_sha256": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  }
+                },
+                "required": [
+                  "version",
+                  "stage",
+                  "normative_format",
+                  "limit_source",
+                  "limit",
+                  "observed_total",
+                  "known_floor",
+                  "full_joint_qualified",
+                  "detail_omitted"
+                ]
+              },
+              "else": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "version": {
+                    "const": "v1-workspace-metadata-byte-accounting"
+                  },
+                  "stage": {
+                    "enum": [
+                      "packet",
+                      "context",
+                      "catalogue"
+                    ]
+                  },
+                  "normative_format": {
+                    "const": "json_default_utf8_v1"
+                  },
+                  "limit_source": {
+                    "const": "max_catalog_metadata_bytes"
+                  },
+                  "limit": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "observed_total": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ],
+                    "minimum": 0
+                  },
+                  "known_floor": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "full_joint_qualified": {
+                    "type": "boolean"
+                  },
+                  "components": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "declarations": {
+                        "type": [
+                          "integer",
+                          "null"
+                        ],
+                        "minimum": 0
+                      },
+                      "shared_dependency_header": {
+                        "type": [
+                          "integer",
+                          "null"
+                        ],
+                        "minimum": 0
+                      },
+                      "package_rows": {
+                        "type": [
+                          "integer",
+                          "null"
+                        ],
+                        "minimum": 0
+                      },
+                      "absence_roots": {
+                        "type": [
+                          "integer",
+                          "null"
+                        ],
+                        "minimum": 0
+                      },
+                      "packet_structure": {
+                        "type": [
+                          "integer",
+                          "null"
+                        ],
+                        "minimum": 0
+                      },
+                      "context_added_fields": {
+                        "type": [
+                          "integer",
+                          "null"
+                        ],
+                        "minimum": 0
+                      },
+                      "source_scope": {
+                        "type": [
+                          "integer",
+                          "null"
+                        ],
+                        "minimum": 0
+                      },
+                      "catalogue": {
+                        "type": [
+                          "integer",
+                          "null"
+                        ],
+                        "minimum": 0
+                      },
+                      "extra_materialized_views": {
+                        "type": [
+                          "integer",
+                          "null"
+                        ],
+                        "minimum": 0
+                      }
+                    },
+                    "required": [
+                      "declarations",
+                      "shared_dependency_header",
+                      "package_rows",
+                      "absence_roots",
+                      "packet_structure",
+                      "context_added_fields",
+                      "source_scope",
+                      "catalogue",
+                      "extra_materialized_views"
+                    ]
+                  },
+                  "row_count": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "absent_count": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "max_encoded_row_bytes": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "max_virtual_row_bytes": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "max_row_index": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ],
+                    "minimum": 0
+                  }
+                },
+                "required": [
+                  "version",
+                  "stage",
+                  "normative_format",
+                  "limit_source",
+                  "limit",
+                  "observed_total",
+                  "known_floor",
+                  "full_joint_qualified",
+                  "components",
+                  "row_count",
+                  "absent_count",
+                  "max_encoded_row_bytes",
+                  "max_virtual_row_bytes",
+                  "max_row_index"
+                ]
+              }
+            }
+          },
+          "required": [
+            "version",
+            "status",
+            "reason",
+            "metrics",
+            "first_failure",
+            "byte_accounting"
+          ]
+        }
+      },
+      "else": {
+        "type": "object",
+        "if": {
+          "type": "object",
+          "required": [
+            "version"
+          ],
+          "properties": {
+            "version": {
+              "const": "v4-declared-workspace-package-inputs"
+            }
+          }
+        },
+        "then": {
+          "type": "object",
+          "if": {
+            "type": "object",
+            "required": [
+              "status"
+            ],
+            "properties": {
+              "status": {
+                "const": "captured"
+              }
+            }
+          },
+          "then": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "version": {
+                "const": "v4-declared-workspace-package-inputs"
+              },
+              "status": {
+                "const": "captured"
+              },
+              "root": {
+                "type": "string",
+                "minLength": 1
+              },
+              "policy_sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "declarations": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "manifest": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "path": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "raw_sha256": {
+                        "type": "string",
+                        "pattern": "^[0-9a-f]{64}$"
+                      },
+                      "size_bytes": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 1048576
+                      }
+                    },
+                    "required": [
+                      "path",
+                      "raw_sha256",
+                      "size_bytes"
+                    ]
+                  },
+                  "patterns": {
+                    "type": "array",
+                    "maxItems": 64,
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                },
+                "required": [
+                  "manifest",
+                  "patterns"
+                ]
+              },
+              "packages": {
+                "type": "array",
+                "maxItems": 257,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "name": {
+                      "type": "string",
+                      "maxLength": 512
+                    },
+                    "root": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "member": {
+                      "type": "boolean"
+                    },
+                    "manifest": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "path": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "raw_sha256": {
+                          "type": "string",
+                          "pattern": "^[0-9a-f]{64}$"
+                        },
+                        "size_bytes": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 1048576
+                        }
+                      },
+                      "required": [
+                        "path",
+                        "raw_sha256",
+                        "size_bytes"
+                      ]
+                    },
+                    "dependencies": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "enum": [
+                          "workspace:*",
+                          "workspace:^",
+                          "workspace:~"
+                        ]
+                      }
+                    },
+                    "export_mode": {
+                      "enum": [
+                        "absent",
+                        "exact",
+                        "unsupported"
+                      ]
+                    },
+                    "exports": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    },
+                    "dependency_projection": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "version": {
+                          "const": "v1-workspace-dependency-projection"
+                        },
+                        "mode": {
+                          "const": "explicit_workspace_intents_only"
+                        },
+                        "declared_key_count": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "positive_count": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "unsupported_count": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "conflict_count": {
+                          "type": "integer",
+                          "minimum": 0
+                        }
+                      },
+                      "required": [
+                        "version",
+                        "mode",
+                        "declared_key_count",
+                        "positive_count",
+                        "unsupported_count",
+                        "conflict_count"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "root",
+                    "member",
+                    "manifest",
+                    "dependencies",
+                    "export_mode",
+                    "exports",
+                    "dependency_projection"
+                  ]
+                }
+              },
+              "projects": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "input_identity": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "source_project": {
+                "type": "string",
+                "minLength": 1
+              },
+              "metrics": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "scope_admission": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "version": {
+                    "const": "v1-workspace-selected-source-admission"
+                  },
+                  "claim": {
+                    "const": "positive_source_associations_only"
+                  },
+                  "policy_sha256": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  },
+                  "authority": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "contract": {
+                        "const": "repository_analysis_scope_authority_v1"
+                      },
+                      "scope_authority_id": {
+                        "type": "string",
+                        "pattern": "^(sha256:)?[0-9a-f]{64}$"
+                      },
+                      "topology_authority_id": {
+                        "type": "string",
+                        "pattern": "^(sha256:)?[0-9a-f]{64}$"
+                      },
+                      "provenance_kind": {
+                        "enum": [
+                          "external_target_preflight_receipt",
+                          "validated_current_project_observation"
+                        ]
+                      },
+                      "provenance_run_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 512
+                      },
+                      "provenance_identity": {
+                        "type": "string",
+                        "pattern": "^(sha256:)?[0-9a-f]{64}$"
+                      },
+                      "effective_projects": {
+                        "type": "object",
+                        "minProperties": 1,
+                        "maxProperties": 256,
+                        "additionalProperties": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      }
+                    },
+                    "required": [
+                      "contract",
+                      "scope_authority_id",
+                      "topology_authority_id",
+                      "provenance_kind",
+                      "provenance_run_id",
+                      "provenance_identity",
+                      "effective_projects"
+                    ]
+                  },
+                  "captures": {
+                    "type": "object",
+                    "minProperties": 1,
+                    "maxProperties": 256,
+                    "additionalProperties": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "status": {
+                          "const": "complete"
+                        },
+                        "mode": {
+                          "const": "full_owned_source_walk"
+                        },
+                        "root": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "source_count": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "inventory_sha256": {
+                          "type": "string",
+                          "pattern": "^[0-9a-f]{64}$"
+                        },
+                        "materialized_sha256": {
+                          "type": "string",
+                          "pattern": "^[0-9a-f]{64}$"
+                        },
+                        "walk_identity": {
+                          "type": "string",
+                          "pattern": "^[0-9a-f]{64}$"
+                        },
+                        "auxiliary_identity": {
+                          "type": "string",
+                          "pattern": "^[0-9a-f]{64}$"
+                        },
+                        "recipe_sha256": {
+                          "type": "string",
+                          "pattern": "^[0-9a-f]{64}$"
+                        }
+                      },
+                      "required": [
+                        "status",
+                        "mode",
+                        "root",
+                        "source_count",
+                        "inventory_sha256",
+                        "materialized_sha256",
+                        "walk_identity",
+                        "auxiliary_identity",
+                        "recipe_sha256"
+                      ]
+                    }
+                  },
+                  "ownership_exclusions": {
+                    "type": "object",
+                    "minProperties": 1,
+                    "maxProperties": 256,
+                    "additionalProperties": {
+                      "type": "array",
+                      "maxItems": 256,
+                      "uniqueItems": true,
+                      "items": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 512
+                      }
+                    }
+                  },
+                  "producer_recipe": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  },
+                  "scope_identity": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  }
+                },
+                "required": [
+                  "version",
+                  "claim",
+                  "policy_sha256",
+                  "authority",
+                  "captures",
+                  "ownership_exclusions",
+                  "producer_recipe",
+                  "scope_identity"
+                ]
+              },
+              "metadata_projection": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "version": {
+                    "const": "v2-workspace-package-metadata-projection"
+                  },
+                  "policy_sha256": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  },
+                  "roster_identity": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  },
+                  "source_scope": {
+                    "enum": [
+                      "unfiltered_legacy",
+                      "qualified_selected"
+                    ]
+                  },
+                  "producer_recipe": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  },
+                  "materialized_projects": {
+                    "type": "array",
+                    "maxItems": 256,
+                    "uniqueItems": true,
+                    "items": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 512
+                    }
+                  },
+                  "directory_observations": {
+                    "type": "array",
+                    "maxItems": 256,
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "root": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 512
+                        },
+                        "manifest": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 512
+                        },
+                        "status": {
+                          "const": "observed_absent"
+                        },
+                        "matched_patterns": {
+                          "type": "array",
+                          "maxItems": 256,
+                          "uniqueItems": true,
+                          "items": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 512
+                          }
+                        },
+                        "covering_patterns": {
+                          "type": "array",
+                          "maxItems": 256,
+                          "uniqueItems": true,
+                          "items": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 512
+                          }
+                        },
+                        "descendants": {
+                          "type": "array",
+                          "maxItems": 256,
+                          "uniqueItems": true,
+                          "items": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 512
+                          }
+                        },
+                        "disposition": {
+                          "enum": [
+                            "declared_container",
+                            "non_package_at_observed_root"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "root",
+                        "manifest",
+                        "status",
+                        "matched_patterns",
+                        "covering_patterns",
+                        "descendants",
+                        "disposition"
+                      ]
+                    }
+                  }
+                },
+                "required": [
+                  "version",
+                  "policy_sha256",
+                  "directory_observations",
+                  "roster_identity",
+                  "source_scope",
+                  "producer_recipe",
+                  "materialized_projects"
+                ]
+              }
+            },
+            "required": [
+              "version",
+              "status",
+              "root",
+              "policy_sha256",
+              "declarations",
+              "packages",
+              "projects",
+              "input_identity",
+              "source_project",
+              "metrics",
+              "scope_admission",
+              "metadata_projection"
+            ]
+          },
+          "else": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "version": {
+                "const": "v4-declared-workspace-package-inputs"
+              },
+              "status": {
+                "const": "unavailable"
+              },
+              "reason": {
+                "type": "string",
+                "minLength": 1
+              },
+              "metrics": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "first_failure": {
+                "$ref": "#/$defs/workspace_metadata_first_failure"
+              }
+            },
+            "required": [
+              "version",
+              "status",
+              "reason",
+              "metrics",
+              "first_failure"
+            ]
+          }
+        },
+        "else": {
+          "type": "object",
+          "if": {
+            "required": [
+              "status"
+            ],
+            "properties": {
+              "status": {
+                "const": "captured"
+              }
+            },
+            "type": "object"
+          },
+          "then": {
+            "type": "object",
+            "if": {
+              "type": "object",
+              "required": [
+                "version"
+              ],
+              "properties": {
+                "version": {
+                  "const": "v3-declared-workspace-package-inputs"
+                }
+              }
+            },
+            "then": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "version": {
+                  "const": "v3-declared-workspace-package-inputs"
+                },
+                "status": {
+                  "const": "captured"
+                },
+                "root": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "policy_sha256": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                "declarations": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "manifest": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "path": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "raw_sha256": {
+                          "type": "string",
+                          "pattern": "^[0-9a-f]{64}$"
+                        },
+                        "size_bytes": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 1048576
+                        }
+                      },
+                      "required": [
+                        "path",
+                        "raw_sha256",
+                        "size_bytes"
+                      ]
+                    },
+                    "patterns": {
+                      "type": "array",
+                      "maxItems": 64,
+                      "items": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    }
+                  },
+                  "required": [
+                    "manifest",
+                    "patterns"
+                  ]
+                },
+                "packages": {
+                  "type": "array",
+                  "maxItems": 257,
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "name": {
+                        "type": "string",
+                        "maxLength": 512
+                      },
+                      "root": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "member": {
+                        "type": "boolean"
+                      },
+                      "manifest": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                          "path": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "raw_sha256": {
+                            "type": "string",
+                            "pattern": "^[0-9a-f]{64}$"
+                          },
+                          "size_bytes": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 1048576
+                          }
+                        },
+                        "required": [
+                          "path",
+                          "raw_sha256",
+                          "size_bytes"
+                        ]
+                      },
+                      "dependencies": {
+                        "type": "object",
+                        "additionalProperties": {
+                          "enum": [
+                            "workspace:*",
+                            "workspace:^",
+                            "workspace:~"
+                          ]
+                        }
+                      },
+                      "export_mode": {
+                        "enum": [
+                          "absent",
+                          "exact",
+                          "unsupported"
+                        ]
+                      },
+                      "exports": {
+                        "type": "object",
+                        "additionalProperties": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "dependency_projection": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                          "version": {
+                            "const": "v1-workspace-dependency-projection"
+                          },
+                          "mode": {
+                            "const": "explicit_workspace_intents_only"
+                          },
+                          "declared_key_count": {
+                            "type": "integer",
+                            "minimum": 0
+                          },
+                          "positive_count": {
+                            "type": "integer",
+                            "minimum": 0
+                          },
+                          "unsupported_count": {
+                            "type": "integer",
+                            "minimum": 0
+                          },
+                          "conflict_count": {
+                            "type": "integer",
+                            "minimum": 0
+                          }
+                        },
+                        "required": [
+                          "version",
+                          "mode",
+                          "declared_key_count",
+                          "positive_count",
+                          "unsupported_count",
+                          "conflict_count"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "name",
+                      "root",
+                      "member",
+                      "manifest",
+                      "dependencies",
+                      "export_mode",
+                      "exports",
+                      "dependency_projection"
+                    ]
+                  }
+                },
+                "projects": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "input_identity": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                "source_project": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "metrics": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                },
+                "scope_admission": {
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "version": {
+                      "const": "v1-workspace-selected-source-admission"
+                    },
+                    "claim": {
+                      "const": "positive_source_associations_only"
+                    },
+                    "policy_sha256": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$"
+                    },
+                    "authority": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "contract": {
+                          "const": "repository_analysis_scope_authority_v1"
+                        },
+                        "scope_authority_id": {
+                          "type": "string",
+                          "pattern": "^(sha256:)?[0-9a-f]{64}$"
+                        },
+                        "topology_authority_id": {
+                          "type": "string",
+                          "pattern": "^(sha256:)?[0-9a-f]{64}$"
+                        },
+                        "provenance_kind": {
+                          "enum": [
+                            "external_target_preflight_receipt",
+                            "validated_current_project_observation"
+                          ]
+                        },
+                        "provenance_run_id": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 512
+                        },
+                        "provenance_identity": {
+                          "type": "string",
+                          "pattern": "^(sha256:)?[0-9a-f]{64}$"
+                        },
+                        "effective_projects": {
+                          "type": "object",
+                          "minProperties": 1,
+                          "maxProperties": 256,
+                          "additionalProperties": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        }
+                      },
+                      "required": [
+                        "contract",
+                        "scope_authority_id",
+                        "topology_authority_id",
+                        "provenance_kind",
+                        "provenance_run_id",
+                        "provenance_identity",
+                        "effective_projects"
+                      ]
+                    },
+                    "captures": {
+                      "type": "object",
+                      "minProperties": 1,
+                      "maxProperties": 256,
+                      "additionalProperties": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                          "status": {
+                            "const": "complete"
+                          },
+                          "mode": {
+                            "const": "full_owned_source_walk"
+                          },
+                          "root": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "source_count": {
+                            "type": "integer",
+                            "minimum": 0
+                          },
+                          "inventory_sha256": {
+                            "type": "string",
+                            "pattern": "^[0-9a-f]{64}$"
+                          },
+                          "materialized_sha256": {
+                            "type": "string",
+                            "pattern": "^[0-9a-f]{64}$"
+                          },
+                          "walk_identity": {
+                            "type": "string",
+                            "pattern": "^[0-9a-f]{64}$"
+                          },
+                          "auxiliary_identity": {
+                            "type": "string",
+                            "pattern": "^[0-9a-f]{64}$"
+                          },
+                          "recipe_sha256": {
+                            "type": "string",
+                            "pattern": "^[0-9a-f]{64}$"
+                          }
+                        },
+                        "required": [
+                          "status",
+                          "mode",
+                          "root",
+                          "source_count",
+                          "inventory_sha256",
+                          "materialized_sha256",
+                          "walk_identity",
+                          "auxiliary_identity",
+                          "recipe_sha256"
+                        ]
+                      }
+                    },
+                    "ownership_exclusions": {
+                      "type": "object",
+                      "minProperties": 1,
+                      "maxProperties": 256,
+                      "additionalProperties": {
+                        "type": "array",
+                        "maxItems": 256,
+                        "uniqueItems": true,
+                        "items": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 512
+                        }
+                      }
+                    },
+                    "producer_recipe": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$"
+                    },
+                    "scope_identity": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$"
+                    }
+                  },
+                  "required": [
+                    "version",
+                    "claim",
+                    "policy_sha256",
+                    "authority",
+                    "captures",
+                    "ownership_exclusions",
+                    "producer_recipe",
+                    "scope_identity"
+                  ]
+                },
+                "metadata_projection": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "version": {
+                      "const": "v1-workspace-package-metadata-projection"
+                    },
+                    "policy_sha256": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$"
+                    },
+                    "container_probes": {
+                      "type": "array",
+                      "maxItems": 256,
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                          "root": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 512
+                          },
+                          "manifest": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 512
+                          },
+                          "status": {
+                            "const": "observed_absent"
+                          },
+                          "matched_patterns": {
+                            "type": "array",
+                            "maxItems": 256,
+                            "uniqueItems": true,
+                            "items": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 512
+                            }
+                          },
+                          "covering_patterns": {
+                            "type": "array",
+                            "maxItems": 256,
+                            "uniqueItems": true,
+                            "items": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 512
+                            }
+                          },
+                          "descendants": {
+                            "type": "array",
+                            "maxItems": 256,
+                            "uniqueItems": true,
+                            "items": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 512
+                            }
+                          }
+                        },
+                        "required": [
+                          "root",
+                          "manifest",
+                          "status",
+                          "matched_patterns",
+                          "covering_patterns",
+                          "descendants"
+                        ]
+                      }
+                    },
+                    "roster_identity": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$"
+                    },
+                    "source_scope": {
+                      "enum": [
+                        "unfiltered_legacy",
+                        "qualified_selected"
+                      ]
+                    },
+                    "producer_recipe": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$"
+                    },
+                    "materialized_projects": {
+                      "type": "array",
+                      "maxItems": 256,
+                      "uniqueItems": true,
+                      "items": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 512
+                      }
+                    }
+                  },
+                  "required": [
+                    "version",
+                    "policy_sha256",
+                    "container_probes",
+                    "roster_identity",
+                    "source_scope",
+                    "producer_recipe",
+                    "materialized_projects"
+                  ]
+                }
+              },
+              "required": [
+                "version",
+                "status",
+                "root",
+                "policy_sha256",
+                "declarations",
+                "packages",
+                "projects",
+                "input_identity",
+                "source_project",
+                "metrics",
+                "scope_admission",
+                "metadata_projection"
+              ]
+            },
+            "else": {
+              "if": {
+                "type": "object",
+                "required": [
+                  "version"
+                ],
+                "properties": {
+                  "version": {
+                    "const": "v2-declared-workspace-package-inputs-selected-scope"
+                  }
+                }
+              },
+              "then": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "version": {
+                    "const": "v2-declared-workspace-package-inputs-selected-scope"
+                  },
+                  "status": {
+                    "const": "captured"
+                  },
+                  "root": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "policy_sha256": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  },
+                  "declarations": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "manifest": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                          "path": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "raw_sha256": {
+                            "type": "string",
+                            "pattern": "^[0-9a-f]{64}$"
+                          },
+                          "size_bytes": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 1048576
+                          }
+                        },
+                        "required": [
+                          "path",
+                          "raw_sha256",
+                          "size_bytes"
+                        ]
+                      },
+                      "patterns": {
+                        "type": "array",
+                        "maxItems": 64,
+                        "items": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      }
+                    },
+                    "required": [
+                      "manifest",
+                      "patterns"
+                    ]
+                  },
+                  "packages": {
+                    "type": "array",
+                    "maxItems": 257,
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "name": {
+                          "type": "string",
+                          "maxLength": 512
+                        },
+                        "root": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "member": {
+                          "type": "boolean"
+                        },
+                        "manifest": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "properties": {
+                            "path": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "raw_sha256": {
+                              "type": "string",
+                              "pattern": "^[0-9a-f]{64}$"
+                            },
+                            "size_bytes": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 1048576
+                            }
+                          },
+                          "required": [
+                            "path",
+                            "raw_sha256",
+                            "size_bytes"
+                          ]
+                        },
+                        "dependencies": {
+                          "type": "object",
+                          "additionalProperties": {
+                            "enum": [
+                              "workspace:*",
+                              "workspace:^",
+                              "workspace:~",
+                              "unsupported"
+                            ]
+                          }
+                        },
+                        "export_mode": {
+                          "enum": [
+                            "absent",
+                            "exact",
+                            "unsupported"
+                          ]
+                        },
+                        "exports": {
+                          "type": "object",
+                          "additionalProperties": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          }
+                        }
+                      },
+                      "required": [
+                        "name",
+                        "root",
+                        "member",
+                        "manifest",
+                        "dependencies",
+                        "export_mode",
+                        "exports"
+                      ]
+                    }
+                  },
+                  "projects": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "input_identity": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  },
+                  "source_project": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "metrics": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  },
+                  "scope_admission": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "version": {
+                        "const": "v1-workspace-selected-source-admission"
+                      },
+                      "claim": {
+                        "const": "positive_source_associations_only"
+                      },
+                      "policy_sha256": {
+                        "type": "string",
+                        "pattern": "^[0-9a-f]{64}$"
+                      },
+                      "authority": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                          "contract": {
+                            "const": "repository_analysis_scope_authority_v1"
+                          },
+                          "scope_authority_id": {
+                            "type": "string",
+                            "pattern": "^(sha256:)?[0-9a-f]{64}$"
+                          },
+                          "topology_authority_id": {
+                            "type": "string",
+                            "pattern": "^(sha256:)?[0-9a-f]{64}$"
+                          },
+                          "provenance_kind": {
+                            "enum": [
+                              "external_target_preflight_receipt",
+                              "validated_current_project_observation"
+                            ]
+                          },
+                          "provenance_run_id": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 512
+                          },
+                          "provenance_identity": {
+                            "type": "string",
+                            "pattern": "^(sha256:)?[0-9a-f]{64}$"
+                          },
+                          "effective_projects": {
+                            "type": "object",
+                            "minProperties": 1,
+                            "maxProperties": 256,
+                            "additionalProperties": {
+                              "type": "string",
+                              "minLength": 1
+                            }
+                          }
+                        },
+                        "required": [
+                          "contract",
+                          "scope_authority_id",
+                          "topology_authority_id",
+                          "provenance_kind",
+                          "provenance_run_id",
+                          "provenance_identity",
+                          "effective_projects"
+                        ]
+                      },
+                      "captures": {
+                        "type": "object",
+                        "minProperties": 1,
+                        "maxProperties": 256,
+                        "additionalProperties": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "properties": {
+                            "status": {
+                              "const": "complete"
+                            },
+                            "mode": {
+                              "const": "full_owned_source_walk"
+                            },
+                            "root": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "source_count": {
+                              "type": "integer",
+                              "minimum": 0
+                            },
+                            "inventory_sha256": {
+                              "type": "string",
+                              "pattern": "^[0-9a-f]{64}$"
+                            },
+                            "materialized_sha256": {
+                              "type": "string",
+                              "pattern": "^[0-9a-f]{64}$"
+                            },
+                            "walk_identity": {
+                              "type": "string",
+                              "pattern": "^[0-9a-f]{64}$"
+                            },
+                            "auxiliary_identity": {
+                              "type": "string",
+                              "pattern": "^[0-9a-f]{64}$"
+                            },
+                            "recipe_sha256": {
+                              "type": "string",
+                              "pattern": "^[0-9a-f]{64}$"
+                            }
+                          },
+                          "required": [
+                            "status",
+                            "mode",
+                            "root",
+                            "source_count",
+                            "inventory_sha256",
+                            "materialized_sha256",
+                            "walk_identity",
+                            "auxiliary_identity",
+                            "recipe_sha256"
+                          ]
+                        }
+                      },
+                      "ownership_exclusions": {
+                        "type": "object",
+                        "minProperties": 1,
+                        "maxProperties": 256,
+                        "additionalProperties": {
+                          "type": "array",
+                          "maxItems": 256,
+                          "uniqueItems": true,
+                          "items": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 512
+                          }
+                        }
+                      },
+                      "producer_recipe": {
+                        "type": "string",
+                        "pattern": "^[0-9a-f]{64}$"
+                      },
+                      "scope_identity": {
+                        "type": "string",
+                        "pattern": "^[0-9a-f]{64}$"
+                      }
+                    },
+                    "required": [
+                      "version",
+                      "claim",
+                      "policy_sha256",
+                      "authority",
+                      "captures",
+                      "ownership_exclusions",
+                      "producer_recipe",
+                      "scope_identity"
+                    ]
+                  }
+                },
+                "required": [
+                  "version",
+                  "status",
+                  "root",
+                  "policy_sha256",
+                  "declarations",
+                  "packages",
+                  "projects",
+                  "input_identity",
+                  "source_project",
+                  "metrics",
+                  "scope_admission"
+                ]
+              },
+              "else": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "version": {
+                    "const": "v1-declared-workspace-package-inputs"
+                  },
+                  "status": {
+                    "const": "captured"
+                  },
+                  "root": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "policy_sha256": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  },
+                  "declarations": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "manifest": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                          "path": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "raw_sha256": {
+                            "type": "string",
+                            "pattern": "^[0-9a-f]{64}$"
+                          },
+                          "size_bytes": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 1048576
+                          }
+                        },
+                        "required": [
+                          "path",
+                          "raw_sha256",
+                          "size_bytes"
+                        ]
+                      },
+                      "patterns": {
+                        "type": "array",
+                        "maxItems": 64,
+                        "items": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      }
+                    },
+                    "required": [
+                      "manifest",
+                      "patterns"
+                    ]
+                  },
+                  "packages": {
+                    "type": "array",
+                    "maxItems": 257,
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "name": {
+                          "type": "string",
+                          "maxLength": 512
+                        },
+                        "root": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "member": {
+                          "type": "boolean"
+                        },
+                        "manifest": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "properties": {
+                            "path": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "raw_sha256": {
+                              "type": "string",
+                              "pattern": "^[0-9a-f]{64}$"
+                            },
+                            "size_bytes": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 1048576
+                            }
+                          },
+                          "required": [
+                            "path",
+                            "raw_sha256",
+                            "size_bytes"
+                          ]
+                        },
+                        "dependencies": {
+                          "type": "object",
+                          "additionalProperties": {
+                            "enum": [
+                              "workspace:*",
+                              "workspace:^",
+                              "workspace:~",
+                              "unsupported"
+                            ]
+                          }
+                        },
+                        "export_mode": {
+                          "enum": [
+                            "absent",
+                            "exact",
+                            "unsupported"
+                          ]
+                        },
+                        "exports": {
+                          "type": "object",
+                          "additionalProperties": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          }
+                        }
+                      },
+                      "required": [
+                        "name",
+                        "root",
+                        "member",
+                        "manifest",
+                        "dependencies",
+                        "export_mode",
+                        "exports"
+                      ]
+                    }
+                  },
+                  "projects": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "input_identity": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  },
+                  "source_project": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "metrics": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  }
+                },
+                "required": [
+                  "version",
+                  "status",
+                  "root",
+                  "policy_sha256",
+                  "declarations",
+                  "packages",
+                  "projects",
+                  "input_identity",
+                  "source_project",
+                  "metrics"
+                ]
+              }
+            }
+          },
+          "else": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "version": {
+                "enum": [
+                  "v1-declared-workspace-package-inputs",
+                  "v3-declared-workspace-package-inputs"
+                ]
+              },
+              "status": {
+                "const": "unavailable"
+              },
+              "reason": {
+                "type": "string",
+                "minLength": 1
+              },
+              "metrics": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
+            },
+            "required": [
+              "version",
+              "status",
+              "reason",
+              "metrics"
+            ]
+          }
+        }
+      }
+    },
+    "workspace_package_source_candidate_v2": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "source_project": {
+          "type": "string",
+          "minLength": 1
+        },
+        "target_ref": {
+          "type": "string",
+          "minLength": 1
+        },
+        "workspace_rel": {
+          "type": "string",
+          "minLength": 1
+        },
+        "package_name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "target_ast_contract_version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "version": {
+          "const": "v2-declared-workspace-package-source"
+        },
+        "subpath": {
+          "type": "string"
+        },
+        "workspace_input_identity": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "target_source_hash": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      },
+      "required": [
+        "source_project",
+        "target_ref",
+        "workspace_rel",
+        "package_name",
+        "target_ast_contract_version",
+        "version",
+        "subpath",
+        "workspace_input_identity",
+        "target_source_hash"
+      ]
+    },
+    "workspace_package_importers": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "const": "v1-declared-workspace-package-importers"
+        },
+        "scope": {
+          "const": "recorded_package_source_candidate_imports_only"
+        },
+        "status": {
+          "enum": [
+            "complete",
+            "partial",
+            "unavailable"
+          ]
+        },
+        "target_project": {
+          "type": "string",
+          "minLength": 1
+        },
+        "workspace_input_identity": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "records": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "caller_ref": {
+                "type": "string",
+                "minLength": 1
+              },
+              "caller_import_record_index": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "target_ref": {
+                "type": "string",
+                "minLength": 1
+              },
+              "route_fingerprint": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              }
+            },
+            "required": [
+              "caller_ref",
+              "caller_import_record_index",
+              "target_ref",
+              "route_fingerprint"
+            ]
+          }
+        },
+        "record_count": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "omitted": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "withheld_reasons": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 1
+          }
+        }
+      },
+      "required": [
+        "version",
+        "scope",
+        "status",
+        "target_project",
+        "workspace_input_identity",
+        "records",
+        "record_count",
+        "omitted",
+        "withheld_reasons"
+      ]
+    },
+    "workspace_package_source_scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "const": "v1-workspace-package-source-scope"
+        },
+        "origin": {
+          "const": "native_workspace_metadata"
+        },
+        "context_input_identity": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "root": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "source_scope": {
+          "enum": [
+            "unfiltered_legacy",
+            "qualified_selected"
+          ]
+        },
+        "producer_recipe": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "selection_identity": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "materialized_projects": {
+          "type": "array",
+          "maxItems": 256,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          }
+        }
+      },
+      "required": [
+        "version",
+        "origin",
+        "context_input_identity",
+        "root",
+        "source_scope",
+        "producer_recipe",
+        "selection_identity",
+        "materialized_projects"
+      ]
+    },
+    "workspace_metadata_first_failure": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "const": "v1-workspace-metadata-first-refusal"
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        },
+        "stage": {
+          "enum": [
+            "declaration",
+            "enumeration",
+            "manifest_read",
+            "manifest_decode",
+            "record_projection",
+            "packet_budget",
+            "admission"
+          ]
+        },
+        "failed_root": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 512
+        },
+        "expected_manifest": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 512
+        },
+        "omitted_reference_digests": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        },
+        "declaration_identity": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "pattern_indices": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "maxItems": 64,
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 63
+          }
+        },
+        "counters": {
+          "type": "object",
+          "additionalProperties": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          }
+        },
+        "counter_availability": {
+          "type": "object",
+          "additionalProperties": {
+            "enum": [
+              "known",
+              "unknown"
+            ]
+          }
+        },
+        "enumeration_complete": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "budget_observation": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "limit_source": {
+              "type": "string"
+            },
+            "observed": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "required": [
+            "limit_source",
+            "observed",
+            "limit"
+          ]
+        },
+        "observation_availability": {
+          "enum": [
+            "complete",
+            "bounded_partial",
+            "unavailable"
+          ]
+        }
+      },
+      "required": [
+        "version",
+        "reason",
+        "stage",
+        "failed_root",
+        "expected_manifest",
+        "omitted_reference_digests",
+        "declaration_identity",
+        "pattern_indices",
+        "counters",
+        "counter_availability",
+        "enumeration_complete",
+        "budget_observation",
+        "observation_availability"
+      ]
     }
   },
   "additionalProperties": {
@@ -16152,6 +20462,15 @@
                 "type": "object"
               }
             }
+          },
+          "workspace_package_sources": {
+            "$ref": "#/$defs/workspace_package_source_inputs"
+          },
+          "workspace_package_importers": {
+            "$ref": "#/$defs/workspace_package_importers"
+          },
+          "workspace_package_source_scope": {
+            "$ref": "#/$defs/workspace_package_source_scope"
           }
         }
       },
@@ -16172,6 +20491,12 @@
           "properties": {
             "type": {
               "type": "string"
+            },
+            "source_text_identity": {
+              "$ref": "#/$defs/atlas_source_text_identity"
+            },
+            "source_raw_identity": {
+              "$ref": "#/$defs/atlas_source_raw_identity"
             },
             "import_records": {
               "type": "array",
@@ -16400,6 +20725,9 @@
             "ast_contract_version": {
               "type": "string"
             },
+            "callable_index_coverage": {
+              "$ref": "#/$defs/callable_index_coverage"
+            },
             "symbols": {
               "type": "array",
               "items": {
@@ -16415,6 +20743,18 @@
                   "features"
                 ],
                 "properties": {
+                  "local_arrow_sink_declaration_evidence": {
+                    "$ref": "#/$defs/sink_declaration_evidence"
+                  },
+                  "local_arrow_sink_forward_target_evidence": {
+                    "$ref": "#/$defs/sink_forward_target_evidence"
+                  },
+                  "local_arrow_sink_forward_import_evidence": {
+                    "$ref": "#/$defs/sink_forward_import_evidence"
+                  },
+                  "local_arrow_sink_parameter_use_evidence": {
+                    "$ref": "#/$defs/sink_parameter_use_evidence"
+                  },
                   "name": {
                     "type": "string"
                   },
@@ -16848,6 +21188,9 @@
                   }
                 }
               }
+            },
+            "returned_callable_coverage": {
+              "$ref": "#/$defs/returned_callable_coverage"
             }
           }
         }
@@ -16861,6 +21204,338 @@
             "type": "string"
           }
         }
+      },
+      "declared_test_imports": {
+        "type": "object",
+        "required": [
+          "version",
+          "status"
+        ],
+        "properties": {
+          "runner": {
+            "enum": [
+              "vitest",
+              "jest"
+            ]
+          },
+          "profile": {
+            "const": "jest_tsconfig_paths"
+          },
+          "type_reexports": {
+            "$ref": "#/additionalProperties/properties/declared_test_imports/properties/reexports"
+          },
+          "type_uses": {
+            "type": "array",
+            "maxItems": 512,
+            "items": {
+              "type": "object",
+              "required": [
+                "test",
+                "module",
+                "source",
+                "name",
+                "local",
+                "import_line",
+                "use_line",
+                "source_sha256",
+                "test_sha256"
+              ],
+              "properties": {
+                "test": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "module": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "source": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "name": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "local": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "import_line": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "use_line": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "source_sha256": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                "test_sha256": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                }
+              }
+            }
+          },
+          "version": {
+            "const": 1
+          },
+          "status": {
+            "enum": [
+              "captured",
+              "unavailable"
+            ]
+          },
+          "reason": {
+            "type": "string"
+          },
+          "test_root": {
+            "type": "string",
+            "minLength": 1
+          },
+          "unresolved_imports": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "reexports": {
+            "type": "object",
+            "required": [
+              "status",
+              "routes"
+            ],
+            "properties": {
+              "status": {
+                "enum": [
+                  "captured",
+                  "partial"
+                ]
+              },
+              "routes": {
+                "type": "array",
+                "maxItems": 512,
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "entry",
+                    "name",
+                    "source",
+                    "source_name",
+                    "export_line",
+                    "declaration_line",
+                    "witnesses"
+                  ],
+                  "properties": {
+                    "entry": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "name": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "source": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "source_name": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "export_line": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "declaration_line": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "witnesses": {
+                      "type": "object",
+                      "minProperties": 2,
+                      "maxProperties": 16,
+                      "additionalProperties": {
+                        "type": "string",
+                        "pattern": "^[0-9a-f]{64}$"
+                      }
+                    },
+                    "extensionless": {
+                      "type": "array",
+                      "maxItems": 15,
+                      "uniqueItems": true,
+                      "items": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "test_files": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 128
+          },
+          "declarations": {
+            "type": "object",
+            "minProperties": 1,
+            "maxProperties": 2,
+            "additionalProperties": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            }
+          },
+          "imports": {
+            "type": "array",
+            "maxItems": 512,
+            "items": {
+              "type": "object",
+              "required": [
+                "test",
+                "module",
+                "source",
+                "test_sha256",
+                "source_sha256",
+                "line",
+                "column"
+              ],
+              "properties": {
+                "test": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "names": {
+                  "type": "array",
+                  "uniqueItems": true,
+                  "maxItems": 64,
+                  "items": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z_$][A-Za-z0-9_$]{0,127}$"
+                  }
+                },
+                "module": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "source": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "import_form": {
+                  "const": "jest_before_each_require"
+                },
+                "test_sha256": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                "source_sha256": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                "line": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "column": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            }
+          }
+        },
+        "oneOf": [
+          {
+            "properties": {
+              "status": {
+                "const": "captured"
+              }
+            },
+            "required": [
+              "test_root",
+              "test_files",
+              "declarations",
+              "imports"
+            ],
+            "if": {
+              "required": [
+                "runner"
+              ],
+              "properties": {
+                "runner": {
+                  "const": "jest"
+                }
+              }
+            },
+            "then": {
+              "if": {
+                "required": [
+                  "profile"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "declarations": {
+                    "required": [
+                      "package.json",
+                      "tsconfig.json"
+                    ]
+                  },
+                  "reexports": {
+                    "properties": {
+                      "routes": {
+                        "items": {
+                          "required": [
+                            "extensionless"
+                          ]
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "else": {
+                "properties": {
+                  "declarations": {
+                    "required": [
+                      "package.json"
+                    ],
+                    "maxProperties": 1
+                  }
+                }
+              }
+            },
+            "else": {
+              "not": {
+                "required": [
+                  "profile"
+                ]
+              },
+              "properties": {
+                "declarations": {
+                  "required": [
+                    "tsconfig.json"
+                  ],
+                  "minProperties": 2
+                }
+              }
+            }
+          },
+          {
+            "properties": {
+              "status": {
+                "const": "unavailable"
+              }
+            },
+            "required": [
+              "reason"
+            ]
+          }
+        ]
       },
       "resolved_module_importer_index": {
         "type": "object",
@@ -16974,6 +21649,9 @@
           }
         }
       },
+      "typescript_config_owner": {
+        "$ref": "#/$defs/typescript_config_owner_context"
+      },
       "declaration_contract_evidence": {
         "$ref": "#/$defs/declaration_contract_evidence"
       },
@@ -16983,6 +21661,32 @@
       "public_contracts": {
         "type": "object",
         "properties": {
+          "enclosing_package_entry": {
+            "type": "object",
+            "required": [
+              "workspace_manifest",
+              "manifest_sha256",
+              "exports_target",
+              "project_file"
+            ],
+            "properties": {
+              "workspace_manifest": {
+                "const": "package.json"
+              },
+              "manifest_sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "exports_target": {
+                "type": "string",
+                "pattern": "^\\./"
+              },
+              "project_file": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          },
           "source": {
             "type": "string",
             "enum": [

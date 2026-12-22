@@ -27,10 +27,13 @@ from tools.core.scoped_graph_projection import (
     get_transitive_dependents,
 )
 from tools.core.path_identity import strip_current_directory_prefix
+from tools.core.target_repository_trust import is_target_path_contained
 from tools.core.changed_file_scope import (
     change_scope_evidence as _change_scope_evidence,
     get_changed_files_from_watchdog,
     get_git_changed_files,
+    capture_git_change_scope,
+    GitChangeScopeObservation,
 )
 from tools.core.watchdog_runtime_contract import (
     evaluate_watchdog_quant_input_evidence,
@@ -105,14 +108,21 @@ def _signal_kind(path: Path) -> str | None:
     return None
 
 
-def _filter_signal_files(paths: List[str]) -> tuple[list[dict[str, str]], dict[str, int]]:
+def _filter_signal_files(paths: List[str], *, git_observation=None, subject_only=False) -> tuple[list[dict[str, str]], dict[str, int]]:
     seen: set[str] = set()
     accepted: list[dict[str, str]] = []
     rejected = {"non_file": 0, "unsupported_kind": 0, "managed_projection": 0, "duplicate": 0}
+    if subject_only:
+        rejected["outside_subject"] = 0
     for raw in paths:
-        resolved = _existing_file_for(raw)
-        if resolved is None:
+        resolved = (git_observation.resolve(raw, ROOT)
+                    if isinstance(git_observation, GitChangeScopeObservation)
+                    else _existing_file_for(raw) if git_observation is None else None)
+        if resolved is None or not resolved.is_file():
             rejected["non_file"] += 1
+            continue
+        if subject_only and not is_target_path_contained(ROOT, resolved):
+            rejected["outside_subject"] += 1
             continue
         if is_managed_clean_mirror_path(resolved):
             rejected["managed_projection"] += 1
@@ -121,7 +131,7 @@ def _filter_signal_files(paths: List[str]) -> tuple[list[dict[str, str]], dict[s
         if kind is None:
             rejected["unsupported_kind"] += 1
             continue
-        display = _display_path(resolved)
+        display = raw if git_observation is not None else _display_path(resolved)
         if display in seen:
             rejected["duplicate"] += 1
             continue
@@ -554,18 +564,21 @@ def run_quant_engine(
             }
         )
         watchdog_changed, watchdog_evidence = get_changed_files_from_watchdog()
+        git_observation = None
         focus_source = str(focus_source or "watchdog_first").lower()
         if focus_source == "watchdog":
             l1_candidates = sorted(set(watchdog_changed))
             source_mode = "watchdog_only"
             change_scope_evidence = watchdog_evidence
         elif focus_source == "git":
-            git_changed, git_evidence = get_git_changed_files()
+            git_observation = capture_git_change_scope()
+            git_changed, git_evidence = list(git_observation.files), git_observation.evidence()
             l1_candidates = sorted(set(git_changed))
             source_mode = "git_only"
             change_scope_evidence = git_evidence
         elif focus_source == "merged":
-            git_changed, git_evidence = get_git_changed_files()
+            git_observation = capture_git_change_scope()
+            git_changed, git_evidence = list(git_observation.files), git_observation.evidence()
             l1_candidates = sorted(set(watchdog_changed) | set(git_changed))
             source_mode = "watchdog_git_merged"
             merged_available = watchdog_evidence.get("status") == "available" and git_evidence.get("status") == "available"
@@ -583,7 +596,8 @@ def run_quant_engine(
                 source_mode = "watchdog_primary"
                 change_scope_evidence = watchdog_evidence
             else:
-                git_changed, git_evidence = get_git_changed_files()
+                git_observation = capture_git_change_scope()
+                git_changed, git_evidence = list(git_observation.files), git_observation.evidence()
                 l1_candidates = sorted(set(git_changed))
                 source_mode = "git_fallback"
                 change_scope_evidence = git_evidence
@@ -591,7 +605,28 @@ def run_quant_engine(
         if change_scope_evidence.get("status") != "available":
             unavailable_inputs.append("change_scope")
             input_evidence_status = "PARTIAL"
-        filtered_files, rejected_counts = _filter_signal_files(l1_candidates)
+        if git_observation is not None:
+            filtered_files, rejected_counts = _filter_signal_files(git_changed, git_observation=git_observation)
+            if source_mode == "watchdog_git_merged":
+                watch_rows, watch_rejected = _filter_signal_files(watchdog_changed, subject_only=True)
+                seen = {row["path"] for row in filtered_files}
+                for row in watch_rows:
+                    if row["path"] not in seen:
+                        filtered_files.append(row)
+                        seen.add(row["path"])
+                    else:
+                        rejected_counts["duplicate"] += 1
+                for key, value in watch_rejected.items():
+                    rejected_counts[key] = rejected_counts.get(key, 0) + value
+                if watch_rejected["outside_subject"]:
+                    change_scope_evidence.update(status="unavailable", shape_status="not_evaluated",
+                        scope_status="partial", reason="watchdog_path_outside_subject",
+                        watchdog_subject_status="unavailable")
+                    if "change_scope" not in unavailable_inputs:
+                        unavailable_inputs.append("change_scope")
+                    input_evidence_status = "PARTIAL"
+        else:
+            filtered_files, rejected_counts = _filter_signal_files(l1_candidates)
         rev_adj = build_reverse_dependency_graph(circular_deps_data)
         graph_nodes = set((circular_deps_data.get("nodes") or {}).keys())
         broad_evidence_deferred = False
@@ -775,7 +810,7 @@ def run_quant_engine(
     result = {
         "meta": {
             "kind": "contexts_active_signals",
-            "version": "v1",
+            "version": "v2",
             "generator": "tools.engines.quant_engine",
             "source_mode": source_mode,
             "input_evidence_status": input_evidence_status,

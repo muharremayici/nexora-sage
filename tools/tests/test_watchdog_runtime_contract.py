@@ -629,7 +629,7 @@ class WatchdogRuntimeContractTests(unittest.TestCase):
                 ),
             ),
             patch.object(quant_engine, "get_changed_files_from_watchdog", side_effect=AssertionError("stale session read")),
-            patch.object(quant_engine, "get_git_changed_files", side_effect=AssertionError("git scope rediscovery")),
+            patch.object(quant_engine, "capture_git_change_scope", side_effect=AssertionError("git scope rediscovery")),
             patch.object(
                 quant_engine,
                 "save_json_atomic",
@@ -750,11 +750,11 @@ class WatchdogRuntimeContractTests(unittest.TestCase):
 
         self.assertEqual(files, [])
         self.assertEqual(evidence["status"], "unavailable")
-        self.assertEqual(evidence["reason"], "one_or_more_git_probes_failed")
+        self.assertEqual(evidence["reason"], "git_root_probe_failed")
         self.assertEqual(evidence["probes"][0]["stderr"], "unsafe repository")
         self.assertEqual(
             [call.kwargs["label"] for call in run_probe.call_args_list],
-            ["quant_git_diff_unstaged", "quant_git_diff_cached", "quant_git_status_porcelain"],
+            ["quant_git_worktree_root"],
         )
 
     def test_watchdog_change_scope_uses_sqlite_truth_without_json_shadow(self):
@@ -806,6 +806,9 @@ class WatchdogRuntimeContractTests(unittest.TestCase):
             reason="one_or_more_git_probes_failed",
         )
         saved = {}
+        failed = type("Result", (), {"returncode": 128, "stdout": "", "stderr": "unsafe repository"})()
+        with patch.object(changed_file_scope, "run_observed_subprocess", return_value=(failed, 0.1)):
+            native_failure = changed_file_scope.capture_git_change_scope()
 
         with (
             patch.object(quant_engine, "load_json_file", side_effect=lambda path, default: payloads.get(Path(path).name, default)),
@@ -815,7 +818,7 @@ class WatchdogRuntimeContractTests(unittest.TestCase):
                 "get_changed_files_from_watchdog",
                 return_value=([], quant_engine._change_scope_evidence("unavailable", "watchdog_session.json", [])),
             ),
-            patch.object(quant_engine, "get_git_changed_files", return_value=([], unavailable)),
+            patch.object(quant_engine, "capture_git_change_scope", return_value=native_failure),
             patch.object(quant_engine, "_filter_signal_files", return_value=([], {"non_file": 0, "unsupported_kind": 0, "duplicate": 0})),
             patch.object(quant_engine, "save_json_atomic", side_effect=lambda _path, payload: saved.update(payload)),
             patch.object(quant_engine, "write_current_atlas_lineage"),

@@ -43,6 +43,7 @@ DEFAULT_OPERATIONAL_LIMITS: dict[str, Any] = {
     },
     "quant_git_status_timeout_seconds": 5,
     "react_v11_fixture_ast_timeout_seconds": 60,
+    "react_frontier_ts_diagnostics_timeout_seconds": 90,
     "setup_interactive_timeout_seconds": 180,
     "setup_wizard_step_timeout_seconds": 1200,
     "sqlite_busy_timeout_ms": 30000,
@@ -70,6 +71,10 @@ def operational_limit_seconds(key: str) -> int:
         return max(1, int(value))
     except (TypeError, ValueError):
         return max(1, int(DEFAULT_OPERATIONAL_LIMITS[key]))
+
+
+def react_frontier_ts_diagnostics_timeout_seconds() -> int:
+    return operational_limit_seconds("react_frontier_ts_diagnostics_timeout_seconds")
 
 
 def watchdog_git_restore_timeout_seconds() -> int:
@@ -224,6 +229,66 @@ def _policy_integer_at_path(policy: dict[str, Any], path: str) -> int:
     return max(1, int(value))
 
 
+def plan_canonical_family_execution_budget(selected_units, *, unit_costs, fixed_costs, policy):
+    """Plan all-fresh work, including parent costs; confer no evidence authority."""
+    def number(value):
+        if type(value) not in (int, float):
+            return False
+        try:
+            return math.isfinite(float(value)) and value >= 0
+        except (OverflowError, ValueError):
+            return False
+
+    if (not isinstance(selected_units, list) or not selected_units
+            or any(not isinstance(unit, str) or not unit for unit in selected_units)
+            or len(selected_units) != len(set(selected_units))):
+        raise ValueError("invalid_family_budget_inventory")
+    if not all(isinstance(value, dict) for value in (unit_costs, fixed_costs, policy)):
+        raise ValueError("invalid_family_budget_inputs")
+    floor, ceiling, margin = (policy.get(key) for key in
+                              ("minimum_seconds", "maximum_seconds", "headroom_ratio"))
+    roles = policy.get("fixed_cost_roles")
+    if (not all(number(value) for value in (floor, ceiling, margin))
+            or floor <= 0 or ceiling < floor or not isinstance(roles, list) or not roles
+            or any(not isinstance(role, str) or not role for role in roles)
+            or len(roles) != len(set(roles))):
+        raise ValueError("invalid_family_budget_policy")
+    result = {"status": "INCOMPLETE_COST_EVIDENCE",
+              "authority": "planning_only_no_test_reuse_or_publication",
+              "execution_assumption": "all_fresh_no_unverified_reuse_credit",
+              "selected_units": len(selected_units), "missing_unit_costs": [],
+              "missing_fixed_costs": [], "publication_authority": False}
+    measured = []
+    for unit in selected_units:
+        row = unit_costs.get(unit)
+        if (not isinstance(row, dict) or row.get("complete") is not True
+                or row.get("scope") != "whole_native_unit_work"
+                or not number(row.get("seconds"))):
+            result["missing_unit_costs"].append(unit)
+        else:
+            measured.append(float(row["seconds"]))
+    for role in roles:
+        row = fixed_costs.get(role)
+        if (not isinstance(row, dict) or row.get("complete") is not True
+                or not number(row.get("seconds"))):
+            result["missing_fixed_costs"].append(role)
+        else:
+            measured.append(float(row["seconds"]))
+    if result["missing_unit_costs"] or result["missing_fixed_costs"]:
+        return result
+    base = sum(measured)
+    proposed = base * (1.0 + margin)
+    if not number(proposed):
+        return {**result, "status": "COST_ESTIMATE_OUT_OF_RANGE"}
+    required = max(math.ceil(floor), math.ceil(proposed))
+    result.update(estimated_work_seconds=base, headroom_ratio=margin,
+                  required_seconds=required, maximum_seconds=ceiling,
+                  estimate_is_not_runtime_guarantee=True)
+    if required > ceiling:
+        return {**result, "status": "BUDGET_EXCEEDS_POLICY_CEILING"}
+    return {**result, "status": "BUDGET_PLAN_READY", "timeout_seconds": required}
+
+
 def release_proof_timeout_profile_minimum_seconds(profile_id: str) -> int | None:
     """Resolve a release-proof nested-plan floor from the central execution policy."""
 
@@ -235,6 +300,11 @@ def release_proof_timeout_profile_minimum_seconds(profile_id: str) -> int | None
     profile = profiles.get(normalized) if isinstance(profiles, dict) else {}
     if not isinstance(profile, dict):
         raise ValueError(f"Unknown release-proof timeout profile: {normalized}")
+    if profile.get("strategy") == "canonical_family_workload_v1":
+        # A floor alone must never authorize this profile's execution.
+        plan_canonical_family_execution_budget(["shape"], unit_costs={}, fixed_costs={},
+                                               policy=profile)
+        return int(math.ceil(profile["minimum_seconds"]))
     paths = profile.get("nested_operational_limit_paths")
     if not isinstance(paths, list) or not paths:
         raise ValueError(f"Release-proof timeout profile '{normalized}' has no nested operational limit paths.")

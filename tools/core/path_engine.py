@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
 import re
 
 from tools.core.config import DYNAMIC_CONFIG, ENVIRONMENT, PRIMARY_ALIAS, normalize_path
@@ -489,7 +490,7 @@ def resolve_project_import(source: str, current_file_dir: str, workspace_root: s
     return source
 
 
-def workspace_import_source_candidate(source: str, current_file_dir: str, workspace_root: str,
+def _workspace_alias_source_candidate(source: str, current_file_dir: str, workspace_root: str,
                                       source_project: str, projects: dict, *, language="typescript") -> dict | None:
     """Adapt the existing declared-alias resolver to selected project ownership, not graph authority."""
     if language not in {"typescript", "javascript"} or source_project not in projects:
@@ -524,3 +525,49 @@ def workspace_import_source_candidate(source: str, current_file_dir: str, worksp
     rel = to_posix_path(os.path.relpath(target, target_root))
     return {"version": "v1-declared-workspace-alias-source", "source_project": source_project,
             "target_ref": f"{target_project}::{rel}", "workspace_rel": to_posix_path(os.path.relpath(target, root))}
+
+def workspace_import_source_candidate(source: str, current_file_dir: str, workspace_root: str,
+                                      source_project: str, projects: dict, *, language="typescript",
+                                      package_context=None, source_index=None, package_policy=None,
+                                      admission_policy=None, metadata_policy=None, scoped_alias_maps=None) -> dict | None:
+    """One optional source route; held package metadata never changes graph resolution."""
+    if package_context is None:
+        return _workspace_alias_source_candidate(source, current_file_dir, workspace_root,
+                                                source_project, projects, language=language)
+    from tools.core.workspace_package_source_contract import (
+        CANDIDATE_VERSION, candidate_valid, context_valid, source_bases, source_spellings)
+    if language not in {"typescript", "javascript"} or not context_valid(
+            package_context, package_policy, project=source_project,
+            admission_policy=admission_policy, metadata_policy=metadata_policy) or not isinstance(source_index, dict):
+        return None
+    root = Path(workspace_root).absolute()
+    current = Path(current_file_dir).absolute()
+    if not current.is_relative_to(root) or root.as_posix() != package_context["root"]:
+        return None
+    caller_path = current.relative_to(root).as_posix()
+    # An explicit alias (including an unsupported/ambiguous one) must not fall
+    # through to a competing package interpretation.
+    for scope in (ENVIRONMENT.get("scoped_path_aliases", []) or []) if scoped_alias_maps is None else scoped_alias_maps:
+        scope_root = str(scope.get("scope_root") or ".") if isinstance(scope, dict) else ""
+        if scope_root == "." or caller_path == scope_root or caller_path.startswith(scope_root + "/"):
+            for key in (scope.get("path_aliases") or {}) if isinstance(scope, dict) else ():
+                prefix = str(key).removesuffix("*").rstrip("/")
+                if source == prefix or source.startswith(prefix + "/"):
+                    return None
+    route = source_bases(package_context, source, caller_path, package_policy)
+    if route is None:
+        return None
+    matches = [item for spelling in source_spellings(route[2], package_policy)
+               for item in source_index.get(spelling, [])]
+    if len(matches) != 1:
+        return None
+    owner, rel, row = matches[0]
+    candidate = {"version": CANDIDATE_VERSION, "source_project": source_project,
+                 "target_ref": f"{owner}::{rel}", "workspace_rel": row.get("workspace_rel"),
+                 "package_name": route[0]["name"], "subpath": route[1],
+                 "workspace_input_identity": package_context["input_identity"],
+                 "target_source_hash": row.get("hash"),
+                 "target_ast_contract_version": row.get("ast_contract_version")}
+    return candidate if candidate_valid(candidate, package_context, package_policy,
+        project=source_project, source=source, caller_path=caller_path,
+        admission_policy=admission_policy, metadata_policy=metadata_policy) else None

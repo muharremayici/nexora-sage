@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import sys
-import time
 from types import SimpleNamespace
 from pathlib import Path
 import subprocess
@@ -17,31 +16,79 @@ from tools.core import subprocess_telemetry
 from tools.core.subprocess_telemetry import run_observed_subprocess
 
 
-def test_observed_subprocess_enforces_timeout_and_returns_promptly(monkeypatch, tmp_path):
-    monkeypatch.setattr("tools.core.subprocess_telemetry.record_execution_duration", lambda *_args: None)
-    started = time.perf_counter()
+def test_observed_subprocess_applies_timeout_before_cleanup(monkeypatch, tmp_path):
+    command = ["controlled-child"]
+    elapsed = 0.0
+    waits = []
+    cleanup_started = []
+
+    def communicate(*, timeout):
+        nonlocal elapsed
+        assert not waits
+        waits.append(timeout)
+        elapsed += timeout
+        raise subprocess.TimeoutExpired(command, timeout)
+
+    child = SimpleNamespace(communicate=communicate, returncode=None)
+
+    def collect(process):
+        nonlocal elapsed
+        assert process is child
+        cleanup_started.append(elapsed)
+        elapsed += 3.0
+        return "", ""
+
+    monkeypatch.setattr(subprocess_telemetry, "time", SimpleNamespace(perf_counter=lambda: elapsed))
+    monkeypatch.setattr(subprocess_telemetry.subprocess, "Popen", lambda *_args, **_kwargs: child)
+    monkeypatch.setattr(subprocess_telemetry, "_collect_timed_out_process", collect)
+    monkeypatch.setattr(subprocess_telemetry, "record_execution_duration", lambda *_args: None)
 
     result, duration_seconds = run_observed_subprocess(
-        [sys.executable, "-c", "import time; time.sleep(3)"],
-        cwd=Path(tmp_path),
-        label="timeout-regression-child",
-        timeout=0.2,
-        heartbeat_seconds=0.1,
+        command, cwd=tmp_path, label="timeout-deadline-fixture", timeout=0.2, heartbeat_seconds=0.1
     )
 
+    assert waits == cleanup_started == [1.0]
     assert result.returncode == 124
-    assert "Timed out after" in result.stderr
-    assert duration_seconds < 2.5
-    assert time.perf_counter() - started < 2.5
+    assert "Timed out after 1.0s" in result.stderr
+    assert duration_seconds == 4.0
+
+
+def test_observed_subprocess_timeout_exits_the_owned_child(monkeypatch, tmp_path):
+    command = [sys.executable, "-c", "import time; time.sleep(30)"]
+    actual_popen = subprocess_telemetry.subprocess.Popen
+    child = None
+
+    def capture_owned_child(argv, *args, **kwargs):
+        nonlocal child
+        process = actual_popen(argv, *args, **kwargs)
+        if argv == command:
+            child = process
+        return process
+
+    monkeypatch.setattr(subprocess_telemetry.subprocess, "Popen", capture_owned_child)
+    monkeypatch.setattr(subprocess_telemetry, "record_execution_duration", lambda *_args: None)
+
+    try:
+        result, _ = run_observed_subprocess(
+            command, cwd=tmp_path, label="timeout-regression-child", timeout=0.2, heartbeat_seconds=0.1
+        )
+
+        assert result.returncode == 124
+        assert "Timed out after 1.0s" in result.stderr
+        assert "bounded cleanup grace period" not in result.stderr
+        assert child is not None and child.poll() not in (None, 0)
+    finally:
+        if child is not None and child.poll() is None:
+            subprocess_telemetry.terminate_process_tree(child)
 
 
 def test_timed_out_collection_never_falls_back_to_unbounded_wait(monkeypatch):
     class NeverExits:
         def __init__(self) -> None:
-            self.calls = 0
+            self.waits = []
 
         def communicate(self, *, timeout: float):
-            self.calls += 1
+            self.waits.append(timeout)
             raise subprocess.TimeoutExpired("fixture", timeout)
 
     terminated: list[object] = []
@@ -52,7 +99,7 @@ def test_timed_out_collection_never_falls_back_to_unbounded_wait(monkeypatch):
 
     assert stdout == ""
     assert "bounded cleanup grace period" in stderr
-    assert process.calls == 2
+    assert process.waits == [2, 2]
     assert terminated == [process, process]
 
 

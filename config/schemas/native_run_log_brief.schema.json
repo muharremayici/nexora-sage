@@ -2,7 +2,7 @@
   "type": "object",
   "required": [
     "version",
-    "format_id",
+    "parser",
     "input_scope",
     "limits",
     "boundary"
@@ -10,10 +10,7 @@
   "additionalProperties": false,
   "properties": {
     "version": {
-      "const": "v1"
-    },
-    "format_id": {
-      "const": "eslint_9_39_1_json_v1"
+      "const": "v2"
     },
     "input_scope": {
       "const": "same_invocation_validated_receipt_only"
@@ -48,6 +45,9 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 384
+    },
+    "parser": {
+      "const": "eslint_json_result_array_v1"
     }
   }
 }

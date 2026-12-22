@@ -671,6 +671,7 @@
     },
     "quant_git_status_timeout_seconds": 5,
     "react_v11_fixture_ast_timeout_seconds": 60,
+    "react_frontier_ts_diagnostics_timeout_seconds": 90,
     "setup_interactive_timeout_seconds": 180,
     "setup_wizard_step_timeout_seconds": 1200,
     "sqlite_busy_timeout_ms": 30000,
@@ -735,6 +736,26 @@
       "headroom_ratio": 0.2,
       "minimum_timeout_seconds": 600,
       "rationale": "Release proof evaluates the explicit MAIN Quality Gates closure over the fresh bounded-analysis evidence produced by its direct dependency and requires quality_gate.json to be rewritten during the step. It does not rebuild Atlas a second time. Target findings remain evidence rather than SAGE product-process failure."
+    },
+    "canonical_family_workload": {
+      "strategy": "canonical_family_workload_v1",
+      "authority": "planning_only_no_test_reuse_or_publication",
+      "minimum_seconds": 1800,
+      "maximum_seconds": 10800,
+      "headroom_ratio": 0.5,
+      "fixed_cost_roles": [
+        "frontend_and_launch_identity",
+        "family_runtime_capture",
+        "common_startup_identity",
+        "shared_unit_capture",
+        "source_closeout",
+        "runtime_closeout",
+        "lease_cleanup"
+      ],
+      "maximum_input_bytes": 16777216,
+      "maximum_evidence_files": 2048,
+      "maximum_evidence_bytes": 268435456,
+      "rationale": "Plan the native inventory as all-fresh whole-unit work plus measured parent roles. Preserve every existing per-step floor. Fifty percent planning headroom covers estimated historical work and observed overhead; it is not a runtime guarantee. The reviewed three-hour ceiling is the next whole-hour resource boundary above the largest retained all-fresh plan (7219 seconds); it prevents automatic unbounded growth. Missing observations or a ceiling breach refuse before candidate preparation; no guessed reuse discount or test acceptance is granted."
     }
   },
   "local_duration_guidance": {
@@ -2634,5 +2655,139 @@
   },
   "wildcard_read_artifacts": [
     "*"
-  ]
+  ],
+  "external_target_atlas_carry_forward": {
+    "version": "v1",
+    "envelope_version": "v2",
+    "enabled": true,
+    "supported_backend": "sqlite_primary",
+    "require_complete_preflight": true,
+    "state_names": [
+      "atlas",
+      "atlas_commit",
+      ".pipeline_cache"
+    ],
+    "tables": [
+      "projects",
+      "files",
+      "symbols",
+      "dependencies",
+      "source_snapshots",
+      "symbol_search_members",
+      "symbol_search_accessors",
+      "symbol_search_actions",
+      "symbol_search_import_bindings",
+      "symbol_search_qualified_import_calls"
+    ],
+    "excluded_tables": [
+      "findings",
+      "artifact_facts",
+      "governance_trace_events",
+      "target_write_leases",
+      "atlas_staging_runs",
+      "atlas_staging_files",
+      "atlas_staging_file_parts",
+      "sage_sqlite_maintenance_runs"
+    ],
+    "source_roots": [
+      "tools/engines/generate_atlas.py",
+      "tools/core/cache_manager.py",
+      "tools/core/artifact_store.py",
+      "tools/core/atlas_integrity.py",
+      "tools/core/atlas_store_transfer.py"
+    ],
+    "conditional_import_leaves": [
+      "tools/core/typescript_inspection_evidence.py"
+    ],
+    "node_roots": [
+      "tools/engines/ast_sequencer.cjs"
+    ],
+    "node_builtin_modules": [
+      "fs",
+      "path",
+      "buffer",
+      "crypto",
+      "os",
+      "util",
+      "assert",
+      "module",
+      "readline"
+    ],
+    "toolchain_files": [
+      "tools/engines/package.json",
+      "tools/engines/package-lock.json",
+      "tools/engines/node_modules/typescript/package.json",
+      "tools/engines/node_modules/typescript/lib/typescript.js"
+    ],
+    "policy_files": [
+      "config/language_registry.json",
+      "config/language_agnostic_symbols.json",
+      "config/source_snapshot_store_policy.json",
+      "config/analysis_snapshot_lineage_contract.json",
+      "config/agent_surface_contract.json"
+    ],
+    "runtime_config_fields": [
+      "host_intelligence",
+      "audit",
+      "quality_gates",
+      "workspace_root",
+      "source_extensions",
+      "project_roles",
+      "skip_dirs",
+      "use_sqlite",
+      "variations",
+      "project_display_names",
+      "architecture",
+      "environment",
+      "plugins"
+    ],
+    "runtime_metadata_fields": [
+      "_meta",
+      "_compiled_from",
+      "_provenance",
+      "_repository_topology",
+      "_target_root_override"
+    ],
+    "unsupported_environment": [
+      "NODE_OPTIONS",
+      "NODE_PATH",
+      "PYTHONPATH",
+      "PYTHONHOME",
+      "SAGE_TS_DIAGNOSTIC_CHANNEL"
+    ],
+    "source_languages": [
+      "typescript",
+      "javascript"
+    ],
+    "maximum_source_files": 256,
+    "maximum_source_bytes": 16777216,
+    "maximum_workspace_file_bytes": 2097152,
+    "maximum_workspace_total_bytes": 33554432,
+    "admission_model": "ordinary_declared_local_toolchain_not_loaded_code_attestation",
+    "telemetry_states": [
+      "MISS",
+      "REFUSED",
+      "ADMITTED",
+      "TRANSFERRED"
+    ],
+    "claim_boundary": "Exact Atlas data reuse only; no derived evidence, full repository, semantic, target read or publication authority.",
+    "maximum_runtime_file_bytes": 134217728
+  },
+  "external_explicit_scope": {
+    "version": "external_explicit_scope_v1",
+    "request_env": "CODEMAPS_EXTERNAL_SCOPE_REQUEST",
+    "maximum_request_bytes": 4096,
+    "route": "external_explicit_step_only",
+    "audit_artifact": "audit_report",
+    "scope_owner": "tools.core.pipeline_registry.external_explicit_scope_plan",
+    "receipt_owner": "tools.core.pipeline_run_receipts.pipeline_run_status",
+    "finalizer_owner": "tools.core.external_target_generation.finalize_external_target_generation",
+    "missing_plan": "fail_closed_no_legacy_fallback",
+    "legacy_default_require_audit": true,
+    "trace_stages": [
+      "PREPARED",
+      "CONFIRMED"
+    ],
+    "publication_authority": false
+  }
 }

@@ -20,6 +20,7 @@ from tools.core.audit_finding_generation import (
 from tools.core.principle_packs import principles_for_context
 from tools.core.agent_packet_budget import COMPACT_AGENT_PACKET_TOKENS, context_budget_profile
 from tools.core.contextos_signal_limits import contextos_signal_limit
+from tools.core.changed_file_scope import git_evidence_row, git_scope_errors, signals_git_scope_errors
 from tools.core.path_identity import strip_current_directory_prefix
 from tools.core.import_classifier import import_specifier_from_audit_detail
 from tools.core.target_repository_trust import load_target_repository_threat_boundary_contract
@@ -1474,6 +1475,59 @@ def render_surgical_operation_brief(packet: dict[str, Any], *, debug: bool = Fal
     return "\n".join(lines)
 
 
+def _change_scope_summary(data: dict[str, Any]) -> dict[str, Any]:
+    inputs = data.get("input_evidence")
+    row = inputs.get("change_scope") if isinstance(inputs, dict) else None
+    row = row if isinstance(row, dict) else {}
+    meta = data.get("meta") if isinstance(data.get("meta"), dict) else {}
+    git = git_evidence_row(row)
+    result = {"source": row.get("source", "not_available"),
+              "observation_status": row.get("status", "unavailable"),
+              "subject_ref": "analysis_root",
+              "details_ref": "signals.input_evidence.change_scope"}
+    if git is None:
+        return ({**result, "binding_status": "unavailable", "reason": "git_evidence_missing"}
+                if signals_git_scope_errors(data) else {**result, "binding_status": "not_git_observation"})
+    if meta.get("version") != "v2":
+        return {**result, "binding_status": "legacy_unbound", "reason": "legacy_scope_not_bound"}
+    errors = git_scope_errors(row)
+    if errors:
+        return {**result, "binding_status": "unavailable", "reason": "invalid_git_scope_contract"}
+    scope = git["git_scope"]
+    return {**result, "binding_status": scope["coverage_status"],
+            "vcs_relation": scope["relation"], "path_base": scope["path_base"],
+            "coverage_domain": scope["coverage_domain"],
+            "reported_paths": scope["reported_path_count"],
+            "reason": row.get("reason") or scope.get("reason"),
+            "consistency": scope["consistency"]}
+
+
+def _project_scope_input_evidence(data: dict[str, Any], scope: str) -> dict[str, Any]:
+    inputs = data.get("input_evidence", {})
+    meta = data.get("meta")
+    if scope == "full" or not isinstance(meta, dict) or meta.get("version") != "v2":
+        return inputs
+    row = inputs.get("change_scope") if isinstance(inputs, dict) else None
+    git = git_evidence_row(row)
+    if git is None:
+        return inputs
+    # Public orientation retains status/code/counts; diagnostics stay exact in
+    # the canonical artifact and in explicitly requested full output.
+    probes = []
+    reference = "signals.input_evidence.change_scope" + (".git" if git is not row else "")
+    if not isinstance(git.get("probes"), list):
+        return inputs
+    for index, probe in enumerate(git.get("probes", [])):
+        if not isinstance(probe, dict):
+            return inputs
+        probes.append({**{k:v for k,v in probe.items() if k != "stderr"},
+            "stderr_characters": len(str(probe.get("stderr", ""))),
+            "stderr_ref": f"{reference}.probes[{index}].stderr"})
+    projected = {**git, "probes": probes, "diagnostics_presentation": "canonical_refs"}
+    change = projected if git is row else {**row, "git": projected}
+    return {**inputs, "change_scope": change}
+
+
 def render_active_signals(
     data: dict[str, Any],
     *,
@@ -1484,6 +1538,7 @@ def render_active_signals(
     scope: str = "summary",
     resolve_absolute_path: Callable[[str, str], Path],
 ) -> str:
+    scope_summary = _change_scope_summary(data)
     active_signals = [sanitize_signal(sig) for sig in data.get("active_signals", []) if isinstance(sig, dict)]
     meta = data.get("meta", {}) if isinstance(data.get("meta"), dict) else {}
     source_mode = str(meta.get("source_mode") or "unknown")
@@ -1518,6 +1573,7 @@ def render_active_signals(
                     "current_change_scope": current_change_scope,
                     "current_turn_claim": current_turn_claim,
                     "signal_origin": signal_origin,
+                    "change_scope": scope_summary,
                     "repository_content_trust": repository_content_trust,
                     "repository_content_directive": repository_content_directive,
                     "active_signals": [],
@@ -1537,6 +1593,7 @@ def render_active_signals(
                 "current_change_scope": current_change_scope,
                 "current_turn_claim": current_turn_claim,
                 "signal_origin": signal_origin,
+                "change_scope": scope_summary,
                 "repository_content_trust": repository_content_trust,
                 "target_files": [],
                 "managed_projection_changes_excluded": managed_projection_count,
@@ -1613,7 +1670,7 @@ def render_active_signals(
     sanitized = {
         "meta": meta,
         "summary": data.get("summary", {}),
-        "input_evidence": data.get("input_evidence", {}),
+        "input_evidence": _project_scope_input_evidence(data, scope),
         "analysis_root": data.get("analysis_root") or "",
         "path_contract": path_contract,
         "target_files": focus_files,
@@ -1627,6 +1684,7 @@ def render_active_signals(
         "current_change_scope": current_change_scope,
         "current_turn_claim": current_turn_claim,
         "signal_origin": signal_origin,
+        "change_scope": scope_summary,
         "repository_content_trust": repository_content_trust,
         "repository_content_directive": repository_content_directive,
         "active_signals": visible_signals,
@@ -1663,6 +1721,7 @@ def render_active_signals(
         "current_change_scope": current_change_scope,
         "current_turn_claim": current_turn_claim,
         "signal_origin": signal_origin,
+        "change_scope": scope_summary,
         "managed_projection_changes_excluded": managed_projection_count,
         "next_action": "Inspect one listed target_file or call get_surgical_operation_packet before editing.",
         "do": [

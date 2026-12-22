@@ -10,9 +10,11 @@ import ast
 import hashlib
 import json
 import os
+import re
 import stat
-from pathlib import Path
-from typing import Any, Mapping
+from functools import cache
+from pathlib import Path, PureWindowsPath
+from typing import Any, Callable, Mapping
 
 from tools.core.config import CODE_MAPS_DIR
 from tools.core.source_layer_classifier import classify_source_layer
@@ -81,6 +83,158 @@ _REVIEWED_SEMANTIC_CLOSURE_FLOORS = {
     },
 }
 
+_COMPLETED_POLICY_KEY = "reviewed_completed_dependency_policy_identity"
+_COMPLETED_POLICY_DESCRIPTOR = {
+    "schema": "nexora_reviewed_step_dependency_policy_identity_v1",
+    "authority": "completed_identity_only_no_gate_or_checkpoint_relaxation",
+    "scope": "reviewed_semantic_closures_only",
+}
+_SCOPED_FIXTURE_DESCRIPTOR = {
+    **_COMPLETED_POLICY_DESCRIPTOR, "schema": "nexora_reviewed_step_dependency_policy_identity_v2",
+}
+_SCOPED_LAUNCH_DESCRIPTOR = {
+    **_COMPLETED_POLICY_DESCRIPTOR, "schema": "nexora_reviewed_step_dependency_policy_identity_v3",
+}
+# Closed role classification, not a second engine inventory. Only these test
+# execution components can lose their *implicit* byte dependency. A validator
+# reading any of them still binds the file via its actual source closure.
+_FAMILY_EXECUTION_ENGINES = frozenset({
+    "tools/core/distribution_test_selection.py",
+    "tools/core/release_test_runtime_inputs.py",
+    "tools/core/runtime_input_read_lease.py",
+    "tools/core/distribution_test_readset.py",
+    "tools/core/distribution_test_file_reuse.py",
+    "tools/core/distribution_test_family_evidence.py",
+    "tools/core/windows_process_arguments.py",
+})
+_DEPENDENCY_CONTRACT_RELATIVE = "config/release_validation_dependency_contract.json"
+_FULL_STARTUP = "config_full_tree_v1"
+_REVIEWED_STARTUP = "reviewed_config_inputs_v1"
+# Common inputs of config import, doctrine compilation, classification and
+# output persistence. Step reviews can extend this floor but never subtract it.
+_STARTUP_INPUTS = (
+    "config/codemaps.config.json", "config/codemaps.discovery.json",
+    "config/codemaps.overrides.json", "config/codemaps.adapters.json",
+    "config/architecture_doctrine.json", "config/doctrines/manifest.json",
+    "config/architecture_profiles.json", "config/language_registry.json",
+    "config/framework_capabilities.json", "config/runtime_config_compiler_contract.json",
+    "config/source_layer_classification_policy.json", "config/source_layer_taxonomy.json",
+    "config/artifact_registry.json", "config/pipeline_execution_policy.json",
+)
+
+
+def reviewed_input_shape_sha256(closure: Mapping[str, Any]) -> str:
+    """Bind every reviewed input declaration, separately from mutable data bytes."""
+    return canonical_sha256({key: value for key, value in closure.items()
+                             if key != "reviewed_input_contract"})
+
+
+def reviewed_program_sha256(paths: set[Path], *, root: Path,
+                            captured: Mapping[Path, bytes] | None = None) -> str:
+    """Review executable Python bytes, never execute a module to infer its reads."""
+    rows = []
+    for path in sorted(paths):
+        if path.suffix == ".py":
+            source = path.read_bytes() if captured is None else captured[path]
+            raw = source.decode("utf-8-sig").replace("\r\n", "\n")
+            rows.append({"path": path.relative_to(root).as_posix(),
+                         "sha256_utf8_lf": hashlib.sha256(raw.encode("utf-8")).hexdigest()})
+    return canonical_sha256(rows) if rows else ""
+
+
+def _reviewed_input_floor(step_id: str, closure: Mapping[str, Any], step: Mapping[str, Any]):
+    """Legacy floors stay intact; additional scopes need a bound input review.
+
+    This protocol admits only exact Python commands with conservative config
+    startup coverage. Test families, native programs and variable arguments need
+    their own complete reviewed protocols; a version label cannot grant admission.
+    """
+    legacy = _REVIEWED_SEMANTIC_CLOSURE_FLOORS.get(step_id)
+    if legacy is not None:
+        return legacy
+    review = closure.get("reviewed_input_contract")
+    schema = review.get("schema") if isinstance(review, Mapping) else None
+    extended = schema == "nexora_reviewed_python_step_inputs_v2"
+    review_fields = {"schema", "entrypoint", "input_shape_sha256", "program_sha256"}
+    if extended:
+        review_fields.add("command_sha256")
+    if (not isinstance(review, Mapping)
+            or set(review) != review_fields
+            or schema not in {"nexora_reviewed_python_step_inputs_v1", "nexora_reviewed_python_step_inputs_v2"}
+            or review.get("input_shape_sha256") != reviewed_input_shape_sha256(closure)
+            or not isinstance(review.get("program_sha256"), str)
+            or len(review["program_sha256"]) != 64
+            or any(c not in "0123456789abcdef" for c in review["program_sha256"])):
+        return None
+    entry = _safe_relative_path(review.get("entrypoint"))
+    command = step.get("command")
+    exact, text = closure.get("exact_paths"), closure.get("source_text_only_paths", [])
+    if (not isinstance(exact, list) or not exact or not isinstance(text, list)
+            or any(not isinstance(path, str) for path in exact + text)
+            or len(exact) != len(set(exact)) or len(text) != len(set(text))
+            or not set(text) <= set(exact)):
+        return None
+    python_token, root_token = "$" + "{python}", "$" + "{code_maps}/"
+    startup = closure.get("startup_configuration_tree")
+    scoped = extended and startup == _REVIEWED_STARTUP
+    if "recursive_python_text_roots" in closure:
+        roots = closure["recursive_python_text_roots"]
+        if (not scoped or not isinstance(roots, list) or not 1 <= len(roots) <= 64
+                or any(not isinstance(item, str) or not item or item == "."
+                       or _safe_relative_path(item) != item for item in roots)
+                or len(set(roots)) != len(roots)):
+            return None
+    if (not entry or not entry.endswith(".py")
+            or not isinstance(command, list) or len(command) < 2
+            or command[0] not in ("python", python_token)
+            or entry not in exact or entry in text
+            or (startup != _FULL_STARTUP and not scoped)
+            or (scoped and not any(path.startswith("config/") for path in exact))
+            or any(not isinstance(token, str) or not token for token in command)):
+        return None
+    if extended:
+        direct = command[1] in (entry, root_token + entry)
+        module = (len(command) >= 3 and command[1] == "-m"
+                  and command[2] == entry.removesuffix(".py").replace("/", "."))
+        expansions = closure.get("contract_path_expansions")
+        if (not (direct or module)
+                or review.get("command_sha256") != canonical_sha256(command)
+                or not isinstance(expansions, list)
+                or closure.get("require_contract_path_expansions") is not bool(expansions)
+                or closure.get("expanded_path_role") != "source_text"):
+            return None
+        selectors = set()
+        for expansion in expansions:
+            if not _closed_manifest_selector_valid(expansion) or ("source_files" in expansion and not scoped):
+                return None
+            selectors.add((expansion["contract"], expansion["json_pointer"], expansion["path_field"]))
+        if len(selectors) != len(expansions):
+            return None
+        return {"exact_paths": {entry}, "contract_path_expansions": selectors,
+                "source_text_only_paths": set(text), "startup_configuration_tree": startup,
+                "manifest_selector_protocol": "closed_json_pointer_paths_v1"}
+    if (len(command) != 2 or command[1] not in (entry, root_token + entry)
+            or closure.get("contract_path_expansions") != []
+            or closure.get("require_contract_path_expansions") is not False
+            or "expanded_path_role" in closure):
+        return None
+    return {"exact_paths": {entry}, "contract_path_expansions": set(),
+            "source_text_only_paths": set(text),
+            "startup_configuration_tree": "config_full_tree_v1"}
+
+
+def reviewed_completed_policy_descriptor_valid(value: Any) -> bool:
+    return isinstance(value, Mapping) and dict(value) in (
+        _COMPLETED_POLICY_DESCRIPTOR, _SCOPED_FIXTURE_DESCRIPTOR, _SCOPED_LAUNCH_DESCRIPTOR,
+    )
+
+
+def dependency_policy_is_current(context: Any) -> bool:
+    """One structural gate for native consumers; local input refusals stay local."""
+    return (isinstance(context, Mapping)
+            and context.get("structurally_complete", context.get("complete")) is True
+            and not context.get("contract_errors", []))
+
 
 def canonical_sha256(value: Any) -> str:
     return hashlib.sha256(
@@ -116,6 +270,8 @@ def _safe_relative_path(value: Any) -> str | None:
     if (
         not text
         or "\\" in text
+        or ":" in text
+        or bool(PureWindowsPath(text).root)
         or candidate.is_absolute()
         or ".." in candidate.parts
         or candidate.as_posix() != text
@@ -190,6 +346,33 @@ def validate_dependency_contract(
     root: Path = CODE_MAPS_DIR,
 ) -> list[str]:
     errors: list[str] = []
+    if "family_runtime_input_capture" in contract:
+        from tools.core.release_test_runtime_inputs import startup_source_errors
+
+        try:
+            errors.extend(startup_source_errors(root, contract["family_runtime_input_capture"]))
+        except (OSError, ValueError):
+            errors.append("family_runtime_input_policy_invalid")
+        for step_id in contract.get("validation", {}).get("engine_test_shard_step_ids", []):
+            if contract.get("source_recipes", {}).get(step_id, {}).get("runtime_input_contract") != "/family_runtime_input_capture":
+                errors.append(f"family_runtime_input_binding_missing:{step_id}")
+    elif "canonical_family_file_admission" in contract:
+        errors.append("family_runtime_input_policy_missing")
+    if "canonical_family_file_admission" in contract or "canonical_family_native_fixture_inputs" in contract:
+        from tools.core.distribution_unit_input_identity import validate_canonical_file_policy as file_admission_policy, validate_native_contract
+        try:
+            file_admission_policy(contract)
+            validate_native_contract(contract.get("canonical_family_native_fixture_inputs"))
+        except (ValueError, TypeError):
+            errors.append("canonical_family_file_admission_policy_invalid")
+    if "canonical_family_file_admission" in contract:
+        for step_id in contract.get("validation", {}).get("engine_test_shard_step_ids", []):
+            if step_id not in contract.get("step_dispositions", {}).get("always_fresh", []):
+                errors.append(f"canonical_file_aggregate_requires_current_inputs:{step_id}")
+    if _COMPLETED_POLICY_KEY in contract and not reviewed_completed_policy_descriptor_valid(
+        contract[_COMPLETED_POLICY_KEY]
+    ):
+        errors.append("reviewed_completed_dependency_policy_identity_invalid")
     if "canonical_test_unit_admission" in contract:
         from tools.core.distribution_unit_input_identity import validate_canonical_unit_policy as validate_unit_admission
 
@@ -283,6 +466,8 @@ def validate_dependency_contract(
     declared_fresh = {
         step_id for step_id, disposition in disposition_map.items() if disposition == "always_fresh"
     }
+    incremental_families = set(validation.get("engine_test_shard_step_ids", [])) if contract.get("canonical_family_file_admission") else set()
+    expected_fresh.update(incremental_families)
     if expected_fresh != declared_fresh:
         errors.append("always_fresh_step_set_mismatch")
     if (
@@ -308,7 +493,7 @@ def validate_dependency_contract(
     if disposition_map.get("engine_contract_tests") != "global_source_fingerprint_until_mapped":
         errors.append("engine_contract_tests_must_remain_global_until_semantic_shard_closures_exist")
     for shard_step_id in expected_shards:
-        if disposition_map.get(shard_step_id) != "global_source_fingerprint_until_mapped":
+        if disposition_map.get(shard_step_id) != ("always_fresh" if shard_step_id in incremental_families else "global_source_fingerprint_until_mapped"):
             errors.append(
                 f"engine_test_shard_must_remain_global_until_semantic_closure_exists:{shard_step_id}"
             )
@@ -343,14 +528,14 @@ def validate_dependency_contract(
     }
     if reviewed_ids != declared_reviewed or set(map(str, closures)) != reviewed_ids:
         errors.append("reviewed_semantic_step_set_mismatch")
-    if reviewed_ids != set(_REVIEWED_SEMANTIC_CLOSURE_FLOORS):
+    if not set(_REVIEWED_SEMANTIC_CLOSURE_FLOORS) <= reviewed_ids:
         errors.append("reviewed_semantic_step_hard_floor_mismatch")
     for step_id in sorted(reviewed_ids):
         row = closures.get(step_id)
         if not isinstance(row, Mapping):
             errors.append(f"semantic_closure_missing:{step_id}")
             continue
-        hard_floor = _REVIEWED_SEMANTIC_CLOSURE_FLOORS.get(step_id)
+        hard_floor = _reviewed_input_floor(step_id, row, step_rows.get(step_id, {}))
         if not isinstance(hard_floor, Mapping):
             errors.append(f"semantic_closure_hard_floor_missing:{step_id}")
             continue
@@ -399,8 +584,8 @@ def validate_dependency_contract(
                 path = _resolve_under_root(root, relative or "")
                 if relative is None or path is None:
                     errors.append(f"semantic_closure_path_unsafe:{step_id}:{value}")
-                elif not path.is_file():
-                    errors.append(f"semantic_closure_path_missing:{step_id}:{relative}")
+                # Availability is an invocation-local input observation below.
+                # One missing input must not revoke unrelated reviewed receipts.
         expansions = row.get("contract_path_expansions")
         if not isinstance(expansions, list) or (needs_expansions and not expansions):
             errors.append(f"semantic_closure_expansion_missing:{step_id}")
@@ -431,15 +616,80 @@ def validate_dependency_contract(
                 continue
             relative = _safe_relative_path(expansion.get("contract"))
             path = _resolve_under_root(root, relative or "")
-            if relative is None or path is None or not path.is_file():
+            if (relative is None or path is None
+                    or (row.get("startup_configuration_tree") != _REVIEWED_STARTUP and not path.is_file())):
                 errors.append(f"semantic_closure_expansion_contract_invalid:{step_id}")
-            if expansion.get("json_pointer") != "/exact_path_rules/*/path" or expansion.get("path_field") != "path":
+            if hard_floor.get("manifest_selector_protocol") == "closed_json_pointer_paths_v1":
+                if not _closed_manifest_selector_valid(expansion):
+                    errors.append(f"semantic_closure_expansion_selector_invalid:{step_id}")
+            elif expansion.get("json_pointer") != "/exact_path_rules/*/path" or expansion.get("path_field") != "path":
                 errors.append(f"semantic_closure_expansion_selector_invalid:{step_id}")
     from tools.core.release_validation_source_recipe import validate_source_recipes
     errors.extend(validate_source_recipes(
         contract.get("source_recipes", {}), domain_map, disposition_map,
         family_context={"steps": step_rows, "inventory": foreign["test_inventory"],
-                        "step_ids": validation.get("engine_test_shard_step_ids", [])}))
+                        "step_ids": validation.get("engine_test_shard_step_ids", []),
+                        "file_admission_enabled": bool(incremental_families)}))
+    errors.extend(native_observation_binding_errors(contract.get("source_recipes", {}), domain_map, step_rows))
+    return sorted(set(errors))
+
+
+def native_observation_binding_errors(recipes, domains, steps):
+    """Validate cross-step observation relationships under the existing graph owner."""
+    if not isinstance(recipes, Mapping):
+        return []  # validate_source_recipes already refuses this input; do not mask it.
+    if not isinstance(domains, Mapping) or not isinstance(steps, Mapping):
+        return ["source_recipe_observation_graph_unavailable"]
+
+    def step_row(step_id):
+        row = steps.get(step_id)
+        return row if isinstance(row, Mapping) else {}
+
+    errors = []
+    for step_id, recipe in recipes.items():
+        if not isinstance(recipe, Mapping) or recipe.get("kind") != "source_input_recipe_v1":
+            continue
+        binding = recipe.get("native_observation_binding")
+        if (not isinstance(binding, Mapping) or set(binding) != {"version", "prerequisite_step_id"}
+                or binding.get("version") != "v1" or not isinstance(binding.get("prerequisite_step_id"), str)):
+            continue  # The source-recipe owner reports malformed descriptor fields.
+        prerequisite_id = binding["prerequisite_step_id"]
+        consumer, prerequisite = step_row(step_id), step_row(prerequisite_id)
+        roots = recipe.get("executable_python_roots", [])
+        roots = set(roots) if isinstance(roots, list) and all(isinstance(p, str) for p in roots) else set()
+        for row in (consumer, prerequisite):
+            command = row.get("command", [])
+            command = command if isinstance(command, list) else []
+            scripts = {part for part in command if isinstance(part, str) and part.endswith(".py")}
+            allowed = roots | {chr(36) + "{code_maps}/" + path for path in roots}
+            if not scripts or not scripts.issubset(allowed):
+                errors.append(f"source_recipe_observation_executable_unbound:{step_id}")
+        pending, visited = [prerequisite_id], set()
+        while pending:
+            current = pending.pop()
+            if current in visited:
+                continue
+            visited.add(current)
+            dependencies = step_row(current).get("depends_on", [])
+            if isinstance(dependencies, list):
+                pending.extend(value for value in dependencies if isinstance(value, str))
+        if prerequisite_id == step_id or step_id in visited:
+            errors.append(f"source_recipe_observation_cycle:{step_id}")
+        dependencies = consumer.get("depends_on", [])
+        modes = consumer.get("dependency_failure_modes", {})
+        if not consumer or not prerequisite:
+            errors.append(f"source_recipe_observation_step_missing:{step_id}")
+        elif (not isinstance(dependencies, list) or prerequisite_id not in dependencies
+              or not isinstance(modes, Mapping) or modes.get(prerequisite_id, "blocking") != "blocking"):
+            errors.append(f"source_recipe_observation_dependency_not_blocking:{step_id}")
+        if (consumer.get("fresh_artifact_required") is not True
+                or prerequisite.get("fresh_artifact_required") is not True
+                or not consumer.get("raw_artifact") or not prerequisite.get("raw_artifact")):
+            errors.append(f"source_recipe_observation_fresh_artifact_required:{step_id}")
+        # A prerequisite may legitimately validate SAGE itself while the consumer
+        # validates SAGE-on-repository behavior; retain each declared proof domain.
+        if not domains.get(prerequisite_id) or not domains.get(step_id):
+            errors.append(f"source_recipe_observation_domain_unknown:{step_id}")
     return sorted(set(errors))
 
 
@@ -523,11 +773,33 @@ def _package_initializers(path: Path, *, root: Path, index: Mapping[str, Path]) 
     return initializers, risks
 
 
+
+def _local_namespace_package_exists(
+    module: str, *, root: Path, module_index: Mapping[str, Path],
+) -> bool:
+    """A real confined namespace directory can supply a module, its parent cannot."""
+    parts = module.split(".")
+    if not parts or any(not part.isidentifier() for part in parts):
+        return False
+    for end in range(1, len(parts) + 1):
+        parent = module_index.get(".".join(parts[:end]))
+        if parent is not None and parent.name != "__init__.py":
+            return False
+    relative = "/".join(parts)
+    try:
+        path = _resolve_under_root(root, relative)
+        return path == root / relative and path.is_dir()
+    except (OSError, RuntimeError):
+        return False
+
+
 def _local_python_import_closure(
     seeds: set[Path],
     *,
     root: Path,
     module_index: Mapping[str, Path] | None = None,
+    import_nodes: dict[str, tuple[ast.AST, ...]] | None = None,
+    captured_program: dict[Path, bytes] | None = None,
 ) -> tuple[set[Path], list[str]]:
     index = dict(module_index or _module_index(root))
     pending = sorted((path for path in seeds if path.suffix == ".py"), reverse=True)
@@ -549,12 +821,23 @@ def _local_python_import_closure(
         pending.extend(initializers - visited)
         risks.extend(package_risks)
         try:
-            tree = ast.parse(path.read_text(encoding="utf-8"), filename=path.as_posix())
+            source = path.read_bytes()
+            if captured_program is not None:
+                captured_program[path] = source
+            digest = hashlib.sha256(source).hexdigest()
+            nodes = import_nodes.get(digest) if import_nodes is not None else None
+            if nodes is None:
+                tree = ast.parse(source.decode("utf-8"), filename=path.as_posix())
+                nodes = tuple(node for node in ast.walk(tree)
+                              if isinstance(node, (ast.Import, ast.ImportFrom))
+                              or (isinstance(node, ast.Call) and _call_name(node) in _DYNAMIC_IMPORT_CALLS))
+                if import_nodes is not None:
+                    import_nodes[digest] = nodes
         except (OSError, UnicodeError, SyntaxError) as exc:
             risks.append(f"python_parse_failed:{path.relative_to(root).as_posix()}:{type(exc).__name__}")
             continue
         source_module, is_package = _module_name(path, root)
-        for node in ast.walk(tree):
+        for node in nodes:
             if isinstance(node, ast.Call) and _call_name(node) in _DYNAMIC_IMPORT_CALLS:
                 literal_module = _literal_module_import(node)
                 if literal_module:
@@ -602,12 +885,117 @@ def _local_python_import_closure(
                 if target is not None and target not in visited:
                     pending.append(target)
                 elif required_local and module.startswith("tools") and module not in index:
-                    parent = ".".join(module.split(".")[:-1])
-                    if parent not in index:
+                    if not _local_namespace_package_exists(module, root=root, module_index=index):
                         risks.append(
                             f"unresolved_local_import:{path.relative_to(root).as_posix()}:{module}"
                         )
     return visited, sorted(set(risks))
+
+
+def _closed_manifest_selector_valid(expansion: Any) -> bool:
+    """Validate the finite JSON selector declared by a pinned v2 input review."""
+    if (not isinstance(expansion, Mapping)
+            or not {"contract", "json_pointer", "path_field"} <= set(expansion)
+            or set(expansion) - {"contract", "json_pointer", "path_field", "path_template", "source_files"}
+            or _safe_relative_path(expansion.get("contract")) is None):
+        return False
+    if "source_files" in expansion and (
+            expansion["source_files"] not in ("*.py", "**/*.py")
+            or "path_template" in expansion or expansion["path_field"] != "*"
+            or not isinstance(expansion["json_pointer"], str)
+            or "*" in expansion["json_pointer"].rsplit("/", 1)[0]):
+        return False
+    template = expansion.get("path_template", "{value}")
+    if (not isinstance(template, str) or len(template) > 1024 or template.count("{value}") != 1
+            or "{" in template.replace("{value}", "") or "}" in template.replace("{value}", "")
+            or _safe_relative_path(template.replace("{value}", "member")) is None):
+        return False
+    pointer = expansion.get("json_pointer")
+    if (not isinstance(pointer, str) or not pointer.startswith("/")
+            or len(pointer) > 1024 or len(pointer.split("/")) > 33
+            or re.search(r"~(?![01])", pointer)):
+        return False
+    parts = pointer.split("/")[1:]
+    return (all(part and ("*" not in part or part == "*") for part in parts)
+            and expansion.get("path_field") == parts[-1].replace("~1", "/").replace("~0", "~"))
+
+
+def _closed_manifest_values(payload: Any, pointer: str) -> list[Any]:
+    """Select declared values without evaluating code or inferring path roles."""
+    values = [payload]
+    wildcard_branch = False
+    for token in pointer.split("/")[1:]:
+        part = token.replace("~1", "/").replace("~0", "~")
+        selected = []
+        for value in values:
+            if part == "*" and isinstance(value, dict):
+                selected.extend(value[key] for key in sorted(value))
+            elif part == "*" and isinstance(value, list):
+                selected.extend(value)
+            elif isinstance(value, dict) and part in value:
+                selected.append(value[part])
+            elif (isinstance(value, list) and re.fullmatch(r"0|[1-9][0-9]*", part)
+                  and int(part) < len(value)):
+                selected.append(value[int(part)])
+            else:
+                # Heterogeneous manifest rows may omit the selected field.
+                # The complete manifest bytes remain an input. Missing roots
+                # still refuse; present non-path values refuse at acquisition.
+                if not wildcard_branch:
+                    raise ValueError("closed_manifest_pointer_missing_or_wrong_type")
+        values = selected
+        wildcard_branch = wildcard_branch or part == "*"
+    return values
+
+
+def _checked_input(root: Path, relative: str) -> Path:
+    """Keep lexical identity, including intermediate directories, for every input."""
+    if not isinstance(relative, str) or relative in ("", ".") or _safe_relative_path(relative) != relative:
+        raise ValueError("reviewed_input_unsafe")
+    current = root
+    for part in Path(relative).parts:
+        current = current / part
+        state = current.lstat()
+        if stat.S_ISLNK(state.st_mode) or getattr(state, "st_file_attributes", 0) & 0x400:
+            raise ValueError("reviewed_input_alias")
+    return current
+
+
+def _python_source_members(root: Path, values: list[Any], pattern: str) -> set[Path]:
+    """Mirror only the two reviewed Python scan forms, without glob error suppression."""
+    if not values or pattern not in ("*.py", "**/*.py") or len(values) > 2048:
+        raise ValueError("source_scan_declaration_invalid")
+    pending = {_checked_input(root, value) for value in values}
+    visited: set[Path] = set()
+    members: set[Path] = set()
+    total_bytes = entries_seen = 0
+    while pending:
+        directory = pending.pop()
+        visited.add(directory)
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                entries_seen += 1
+                if entries_seen > 8192:
+                    raise ValueError("source_scan_entry_limit")
+                state = entry.stat(follow_symlinks=False)
+                if stat.S_ISLNK(state.st_mode) or getattr(state, "st_file_attributes", 0) & 0x400:
+                    raise ValueError("source_scan_alias")
+                path = Path(entry.path)
+                if stat.S_ISDIR(state.st_mode):
+                    if path.match("*.py"):
+                        raise ValueError("source_scan_nonregular_member")
+                    if pattern == "**/*.py" and path not in visited:
+                        pending.add(path)
+                elif path.match("*.py"):
+                    if not stat.S_ISREG(state.st_mode):
+                        raise ValueError("source_scan_nonregular_member")
+                    members.add(path)
+                    total_bytes += state.st_size
+                    if len(members) > 2048 or total_bytes > 64 * 1024 * 1024:
+                        raise ValueError("source_scan_input_limit")
+    if not members:
+        raise ValueError("source_scan_empty")
+    return members
 
 
 def _expanded_paths(
@@ -618,6 +1006,11 @@ def _expanded_paths(
     paths: set[Path] = set()
     reasons: list[str] = []
     expansions = closure.get("contract_path_expansions")
+    if "recursive_python_text_roots" in closure:
+        try:
+            paths.update(_python_source_members(root, closure["recursive_python_text_roots"], "**/*.py"))
+        except (ValueError, OSError):
+            reasons.append("literal_python_source_tree_unavailable")
     for expansion in expansions if isinstance(expansions, list) else []:
         if not isinstance(expansion, Mapping):
             reasons.append("contract_path_expansion_invalid")
@@ -628,7 +1021,18 @@ def _expanded_paths(
             reasons.append(f"contract_path_expansion_missing:{relative or 'unsafe'}")
             continue
         paths.add(contract_path)
-        if expansion.get("json_pointer") != "/exact_path_rules/*/path" or expansion.get("path_field") != "path":
+        extended = (isinstance(closure.get("reviewed_input_contract"), Mapping)
+                    and closure["reviewed_input_contract"].get("schema") == "nexora_reviewed_python_step_inputs_v2")
+        if extended and not _closed_manifest_selector_valid(expansion):
+            reasons.append(f"contract_path_expansion_selector_unsupported:{relative}")
+            continue
+        if extended:
+            try:
+                _checked_input(root, expansion["contract"])
+            except (OSError, ValueError):
+                reasons.append(f"contract_path_expansion_unsafe:{relative}")
+                continue
+        if not extended and (expansion.get("json_pointer") != "/exact_path_rules/*/path" or expansion.get("path_field") != "path"):
             reasons.append(f"contract_path_expansion_selector_unsupported:{relative}")
             continue
         try:
@@ -636,27 +1040,60 @@ def _expanded_paths(
         except ValueError as exc:
             reasons.append(f"contract_path_expansion_unreadable:{relative}:{exc}")
             continue
-        rows = payload.get("exact_path_rules")
-        if not isinstance(rows, list):
-            reasons.append(f"contract_path_expansion_rows_missing:{relative}")
-            continue
-        for row in rows:
-            value = row.get("path") if isinstance(row, Mapping) else None
+        if extended:
+            try:
+                values = _closed_manifest_values(payload, expansion["json_pointer"])
+                if "source_files" in expansion:
+                    parent = expansion["json_pointer"].rsplit("/", 1)[0]
+                    roots = _closed_manifest_values(payload, parent) if parent else [payload]
+                    if len(roots) != 1 or not isinstance(roots[0], list) or roots[0] != values:
+                        raise ValueError("source_scan_expected_list")
+                    paths.update(_python_source_members(root, values, expansion["source_files"]))
+                    continue
+            except (ValueError, OSError):
+                reasons.append(f"contract_path_expansion_rows_missing:{relative}")
+                continue
+        else:
+            rows = payload.get("exact_path_rules")
+            if not isinstance(rows, list):
+                reasons.append(f"contract_path_expansion_rows_missing:{relative}")
+                continue
+            values = [row.get("path") if isinstance(row, Mapping) else None for row in rows]
+        for value in values:
+            if extended and not isinstance(value, str):
+                reasons.append("expanded_path_value_not_string")
+                continue
+            if extended and isinstance(value, str):
+                if not value or _safe_relative_path(value) != value:
+                    reasons.append(f"expanded_path_unsafe:{value}")
+                    continue
+                # This is literal substitution in a reviewed path declaration,
+                # never format evaluation, command construction or code loading.
+                value = expansion.get("path_template", "{value}").replace("{value}", value)
             expanded_relative = _safe_relative_path(value)
             expanded = _resolve_under_root(root, expanded_relative or "")
             if expanded_relative is None or expanded is None:
                 reasons.append(f"expanded_path_unsafe:{value}")
             elif not expanded.is_file():
                 reasons.append(f"expanded_path_missing:{expanded_relative}")
+            elif extended:
+                try:
+                    paths.add(_checked_input(root, expanded_relative))
+                except (ValueError, OSError):
+                    reasons.append(f"expanded_path_unsafe:{expanded_relative}")
             else:
                 paths.add(expanded)
     return paths, sorted(set(reasons))
 
 
-def _file_rows(paths: set[Path], *, root: Path) -> list[dict[str, Any]]:
+def _file_rows(paths: set[Path], *, root: Path,
+               captured: dict[str, bytes] | None = None,
+               program: Mapping[Path, bytes] | None = None) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     for path in sorted(paths, key=lambda item: item.relative_to(root).as_posix()):
-        content = path.read_bytes()
+        content = program[path] if program is not None and path in program else path.read_bytes()
+        if captured is not None:
+            captured[path.relative_to(root).as_posix()] = content
         rows.append(
             {
                 "path": path.relative_to(root).as_posix(),
@@ -665,6 +1102,62 @@ def _file_rows(paths: set[Path], *, root: Path) -> list[dict[str, Any]]:
             }
         )
     return rows
+
+
+def _reviewed_completed_policy_material(step_id, payload, engine_rows):
+    """Project implicit policy inputs after validation. Raw reads always bind."""
+    projected = dict(payload)
+    descriptor = payload[_COMPLETED_POLICY_KEY]
+    native_key = "canonical_family_native_fixture_inputs"
+    validation = payload["validation"]
+    independent = (
+        step_id in payload["semantic_closures"]
+        and step_id not in validation.get("engine_test_shard_step_ids", ())
+        and step_id != validation.get("engine_test_aggregate_step_id")
+        and step_id not in payload.get("source_recipes", {})
+    )
+    launch = payload.get("family_runtime_input_capture")
+    scoped_launch = independent and descriptor == _SCOPED_LAUNCH_DESCRIPTOR and launch is not None
+    if scoped_launch:
+        # Keep the inventory, authority, protocol, limits and future fields.
+        # All actual pins passed the current startup gate before projection.
+        projected["family_runtime_input_capture"] = {
+            **launch, "startup_source_modules": sorted(launch["startup_source_modules"]),
+        }
+    if (independent and descriptor in (_SCOPED_FIXTURE_DESCRIPTOR, _SCOPED_LAUNCH_DESCRIPTOR)
+            and native_key in payload):
+        # These rows select child inputs only inside canonical family execution.
+        # Whole-policy validity is checked before projection. Preserve the format,
+        # unrecognized controls and the presence of the native policy itself.
+        projected[native_key] = {key: value for key, value in payload[native_key].items()
+                                 if key not in {"programs", "inputs", "owned_source_programs"}}
+    for key in ("semantic_closures", "source_recipes"):
+        if key in payload:
+            rows = payload[key]
+            projected[key] = {step_id: rows[step_id]} if step_id in rows else {}
+    projected["step_dispositions"] = {
+        disposition: [step_id] if step_id in values else []
+        for disposition, values in payload["step_dispositions"].items()
+    }
+    projected["validation"] = dict(payload["validation"], reviewed_semantic_step_ids=[step_id])
+    policy_sha256 = canonical_sha256(projected)
+    rows = []
+    for row in engine_rows:
+        path = row["path"]
+        if path == _DEPENDENCY_CONTRACT_RELATIVE:
+            rows.append({"path": path, "role": "reviewed_completed_policy_projection",
+                         "sha256": policy_sha256})
+        elif scoped_launch and path in _FAMILY_EXECUTION_ENGINES:
+            rows.append({"path": path, "role": "family_execution_only"})
+        else:
+            rows.append(row)
+    return {
+        "policy_sha256": policy_sha256,
+        "engine_sha256": canonical_sha256({
+            "identity_schema": descriptor["schema"],
+            "semantic_dependency_contract_sha256": policy_sha256, "files": rows,
+        }),
+    }
 
 
 def resolve_local_python_import_closure(
@@ -720,14 +1213,16 @@ def _global_fallback(
     *,
     root: Path,
     contract_sha256: str,
+    fallback_fingerprint: Callable[[], str] | None = None,
 ) -> dict[str, Any]:
-    global_identity = source_state_identity(root)
+    fingerprint = (fallback_fingerprint() if fallback_fingerprint is not None
+                   else str(source_state_identity(root).get("fingerprint") or ""))
     return {
         "step_id": step_id,
         "disposition": disposition,
         "reuse_eligible": False,
         "identity_mode": "global_source_fingerprint_execute",
-        "source_dependency_sha256": str(global_identity.get("fingerprint") or ""),
+        "source_dependency_sha256": fingerprint,
         "semantic_dependency_contract_sha256": contract_sha256,
         "closure": {"paths": [], "layers": [], "file_count": 0},
         "reasons": sorted(set(reasons)) or ["global_source_fingerprint_required"],
@@ -786,7 +1281,7 @@ def _completed_dependency_input_plan(step_id, closure, payload, root, contract_s
     return plan
 
 
-def _startup_configuration_paths(root: Path) -> tuple[set[Path], list[str], list[str]]:
+def _startup_configuration_paths(root: Path, profile: str = _FULL_STARTUP) -> tuple[set[Path], list[str], list[str]]:
     """Bind conservative startup data without running its compiler or loaders."""
     if any(value and (key.startswith("CODEMAPS_TARGET_") or key in {
             "CODEMAPS_TOPOLOGY_MODE", "CODEMAPS_EXTERNAL_RUN_ID"})
@@ -795,9 +1290,14 @@ def _startup_configuration_paths(root: Path) -> tuple[set[Path], list[str], list
     config = root / "config"
     files: set[Path] = set()
     directories: list[str] = []
-    pending = [config]
+    if profile not in (_FULL_STARTUP, _REVIEWED_STARTUP):
+        return set(), [], ["startup_configuration_profile_invalid"]
+    scoped = profile == _REVIEWED_STARTUP
+    pending = [] if scoped else [config]
     total_bytes = 0
     try:
+        if scoped:
+            files.update(_checked_input(root, name) for name in _STARTUP_INPUTS)
         while pending:
             directory = pending.pop()
             state = directory.lstat()
@@ -826,14 +1326,26 @@ def _startup_configuration_paths(root: Path) -> tuple[set[Path], list[str], list
         if manifest in files:
             data = _load_json(manifest, label="startup doctrine manifest")
             rows = data.get("active_doctrines")
-            if not isinstance(rows, list) or not rows:
+            if not isinstance(rows, list) or not rows or len(rows) > 2048:
                 return set(), [], ["startup_doctrine_manifest_invalid"]
             for row in rows:
                 value = row.get("path") if isinstance(row, Mapping) else None
                 relative = _safe_relative_path(value)
+                if scoped and relative and relative == value:
+                    files.add(_checked_input(root, "config/doctrines/" + relative))
+                elif scoped:
+                    return set(), [], ["startup_doctrine_manifest_invalid"]
                 target = (manifest.parent / relative).resolve() if relative else None
                 if target not in files:
                     return set(), [], ["startup_doctrine_member_unavailable_or_unconfined"]
+        if scoped:
+            for path in files:
+                state = path.lstat()
+                if not stat.S_ISREG(state.st_mode):
+                    return set(), [], ["startup_configuration_nonregular_input"]
+                total_bytes += state.st_size
+                if len(files) > 2048 or total_bytes > 64 * 1024 * 1024:
+                    return set(), [], ["startup_configuration_inventory_budget_exceeded"]
     except (OSError, ValueError, UnicodeError) as exc:
         return set(), [], [f"startup_configuration_unavailable:{type(exc).__name__}"]
     return files, sorted(directories), []
@@ -842,15 +1354,26 @@ def _startup_configuration_paths(root: Path) -> tuple[set[Path], list[str], list
 def reviewed_source_inputs_current(projection: Mapping[str, Any], *, root: Path) -> dict[str, Any]:
     """Refuse reuse and baseline creation if mutable startup inputs drifted."""
     closure = projection.get("closure", {})
-    paths, directories, reasons = _startup_configuration_paths(root)
+    if not isinstance(closure, Mapping):
+        return {"matches": False, "reasons": ["reviewed_input_rows_missing"]}
+    profile = closure.get("startup_configuration_tree", _FULL_STARTUP)
+    paths, directories, reasons = _startup_configuration_paths(root, profile)
     if reasons:
         return {"matches": False, "reasons": reasons}
     try:
         expected = closure.get("paths", [])
-        if not expected or any(not isinstance(row, Mapping) for row in expected):
+        if not isinstance(expected, list) or not expected or any(not isinstance(row, Mapping) for row in expected):
             return {"matches": False, "reasons": ["reviewed_input_rows_missing"]}
+        if profile == _REVIEWED_STARTUP:
+            if not isinstance(closure.get("contract_path_expansions"), list):
+                return {"matches": False, "reasons": ["reviewed_selectors_missing"]}
+            expanded, errors = _expanded_paths(closure, root=root)
+            if errors or _input_membership(paths, expanded, root) != closure.get("membership_sha256"):
+                return {"matches": False, "reasons": errors or ["reviewed_membership_changed"]}
+            paths.update(expanded)
         for row in expected:
-            path = _resolve_under_root(root, row.get("path", ""))
+            path = (_checked_input(root, row.get("path", "")) if profile == _REVIEWED_STARTUP
+                    else _resolve_under_root(root, row.get("path", "")))
             if path is None:
                 return {"matches": False, "reasons": ["reviewed_input_path_unavailable"]}
             paths.add(path)
@@ -861,6 +1384,11 @@ def reviewed_source_inputs_current(projection: Mapping[str, Any], *, root: Path)
     return {"matches": matches, "reasons": [] if matches else ["reviewed_source_inputs_changed"]}
 
 
+def _input_membership(startup: set[Path], expanded: set[Path], root: Path) -> str:
+    return canonical_sha256([sorted(path.relative_to(root).as_posix() for path in group)
+                             for group in (startup, expanded)])
+
+
 def _resolve_reviewed_step_dependency_identity(
     step_id: str,
     *,
@@ -869,6 +1397,9 @@ def _resolve_reviewed_step_dependency_identity(
     disposition: str,
     contract_sha256: str,
     module_index: Mapping[str, Path],
+    fallback_fingerprint: Callable[[], str],
+    completed_policy: Mapping[str, str] | None = None,
+    import_nodes: dict[str, tuple[ast.AST, ...]] | None = None,
 ) -> dict[str, Any]:
     closures = payload.get("semantic_closures")
     closure = closures.get(step_id) if isinstance(closures, Mapping) else None
@@ -879,9 +1410,11 @@ def _resolve_reviewed_step_dependency_identity(
             ["semantic_closure_missing"],
             root=root,
             contract_sha256=contract_sha256,
+            fallback_fingerprint=fallback_fingerprint,
         )
     paths: set[Path] = set()
     reasons: list[str] = []
+    startup = closure.get("startup_configuration_tree")
     for value in closure.get("exact_paths", []) if isinstance(closure.get("exact_paths"), list) else []:
         relative = _safe_relative_path(value)
         path = _resolve_under_root(root, relative or "")
@@ -889,28 +1422,65 @@ def _resolve_reviewed_step_dependency_identity(
             reasons.append(f"exact_path_unsafe:{value}")
         elif not path.is_file():
             reasons.append(f"exact_path_missing:{relative}")
+        elif startup == _REVIEWED_STARTUP:
+            try:
+                paths.add(_checked_input(root, value))
+            except (ValueError, OSError):
+                reasons.append(f"exact_path_unsafe:{value}")
         else:
             paths.add(path)
     expanded, expansion_reasons = _expanded_paths(closure, root=root)
     paths.update(expanded)
     reasons.extend(expansion_reasons)
+    text_paths = {root / value for value in closure.get("source_text_only_paths", [])}
+    if closure.get("expanded_path_role") == "source_text":
+        # Manifest members are read as data. A real import from an execution
+        # root still traverses them and contributes to the reviewed program.
+        # A tree may include its own validator. Explicit execution seeds
+        # keep their role even when the program also reads them as text.
+        text_paths.update(expanded - {root / value for value in closure.get("exact_paths", [])})
+    program_paths = {path for path in paths - text_paths if path.suffix == ".py"}
+    # One observation per executable supplies imports, the reviewed program
+    # pin and file identity. Consumption still rechecks the live filesystem.
+    captured_program: dict[Path, bytes] = {}
     if closure.get("transitive_local_python_imports") is True and not reasons:
         # Observed source text remains content-bound; only execution roots
         # seed import traversal. A real import can still reach a text input.
-        text_paths = {root / value for value in closure.get("source_text_only_paths", [])}
         imported, import_reasons = _local_python_import_closure(
             paths - text_paths,
             root=root,
             module_index=module_index,
+            import_nodes=import_nodes,
+            captured_program=captured_program,
         )
         paths.update(imported)
+        program_paths.update(path for path in imported if path.suffix == ".py")
         reasons.extend(import_reasons)
 
+    review = closure.get("reviewed_input_contract")
+    if isinstance(review, Mapping) and not reasons:
+        try:
+            # Text-only source is still bound as data, and is never executed.
+            if reviewed_program_sha256(program_paths, root=root, captured=captured_program) != review.get("program_sha256"):
+                reasons.append("reviewed_program_changed_requires_input_review")
+        except (KeyError, OSError, ValueError, UnicodeError) as exc:
+            reasons.append(f"reviewed_program_unavailable:{type(exc).__name__}")
+
     startup_directories: list[str] = []
-    if closure.get("startup_configuration_tree") == "config_full_tree_v1":
-        startup_paths, startup_directories, startup_reasons = _startup_configuration_paths(root)
+    membership = {}
+    if startup is not None:
+        startup_paths, startup_directories, startup_reasons = _startup_configuration_paths(root, startup)
         paths.update(startup_paths)
         reasons.extend(startup_reasons)
+        if startup == _REVIEWED_STARTUP:
+            membership = {
+                "startup_configuration_tree": startup,
+                "membership_sha256": _input_membership(startup_paths, expanded, root),
+                "contract_path_expansions": closure["contract_path_expansions"],
+                "reviewed_input_contract": {"schema": review["schema"]},
+            }
+            if "recursive_python_text_roots" in closure:
+                membership["recursive_python_text_roots"] = list(closure["recursive_python_text_roots"])
 
     allowed_layers = {str(value) for value in closure.get("allowed_source_layers", [])}
     observed_layers: set[str] = set()
@@ -930,11 +1500,16 @@ def _resolve_reviewed_step_dependency_identity(
             reasons,
             root=root,
             contract_sha256=contract_sha256,
+            fallback_fingerprint=fallback_fingerprint,
         )
 
-    rows = _file_rows(paths, root=root)
-    semantic_identity = canonical_sha256(
-        {
+    try:
+        rows = _file_rows(paths, root=root, program=captured_program)
+    except (OSError, ValueError) as exc:
+        return _global_fallback(step_id, disposition, [f"closure_input_unavailable:{type(exc).__name__}"],
+                                root=root, contract_sha256=contract_sha256,
+                                fallback_fingerprint=fallback_fingerprint)
+    semantic_payload = {
             "step_id": step_id,
             "disposition": disposition,
             "dependency_contract_sha256": contract_sha256,
@@ -943,13 +1518,14 @@ def _resolve_reviewed_step_dependency_identity(
             "layers": sorted(observed_layers),
             "files": rows,
             "startup_configuration_directories": startup_directories,
+            **membership,
         }
-    )
+    semantic_identity = canonical_sha256(semantic_payload)
     result = {
         "step_id": step_id,
         "disposition": disposition,
         "reuse_eligible": True,
-        "current_input_recheck_required": closure.get("startup_configuration_tree") == "config_full_tree_v1",
+        "current_input_recheck_required": startup is not None,
         "identity_mode": "semantic_closure_content_identity",
         "source_dependency_sha256": semantic_identity,
         "semantic_dependency_contract_sha256": contract_sha256,
@@ -959,12 +1535,25 @@ def _resolve_reviewed_step_dependency_identity(
             "file_count": len(rows),
             "source_text_only_paths": list(closure.get("source_text_only_paths", [])),
             "startup_configuration_directories": startup_directories,
+            **membership,
         },
         "reasons": ["reviewed_semantic_closure_complete"],
     }
     plan = _completed_dependency_input_plan(step_id, closure, payload, root, contract_sha256)
     if plan is not None:
         result["completed_dependency_input_plan"] = plan
+    if completed_policy is not None:
+        # Raw source/config rows are identical in both identities. In particular,
+        # a full config-tree read still binds the raw dependency contract bytes.
+        result["completed_policy_identity"] = {
+            "schema": payload[_COMPLETED_POLICY_KEY]["schema"], "step_id": step_id,
+            **completed_policy,
+            "source_sha256": canonical_sha256({
+                **semantic_payload,
+                "dependency_contract_sha256": completed_policy["policy_sha256"],
+                "identity_schema": payload[_COMPLETED_POLICY_KEY]["schema"],
+            }),
+        }
     return result
 
 
@@ -974,11 +1563,18 @@ def build_release_validation_dependency_context(
     contract: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Compile all reviewed semantic closures once for one proof invocation."""
+    @cache
+    def fallback_fingerprint() -> str:
+        # A local refusal forces execution. Every refused step can bind the
+        # same whole-source observation during this one context compilation.
+        return str(source_state_identity(root).get("fingerprint") or "")
+
     payload = dict(contract or load_release_validation_dependency_contract())
     contract_sha256 = canonical_sha256(payload)
     errors = validate_dependency_contract(payload, root=root)
     dispositions = disposition_by_step(payload)
     engine_rows: list[dict[str, Any]] = []
+    captured_engine: dict[str, bytes] = {}
     if not errors:
         resolved_engine_paths: set[Path] = set()
         for value in payload.get("semantic_reuse_engine_paths", []):
@@ -989,7 +1585,22 @@ def build_release_validation_dependency_context(
             else:
                 resolved_engine_paths.add(path)
         if not errors:
-            engine_rows = _file_rows(resolved_engine_paths, root=root)
+            engine_rows = _file_rows(resolved_engine_paths, root=root, captured=captured_engine)
+    if not errors and _COMPLETED_POLICY_KEY in payload:
+        from jsonschema import Draft202012Validator
+        from jsonschema.exceptions import SchemaError, ValidationError
+
+        try:
+            captured_policy = json.loads(captured_engine[_DEPENDENCY_CONTRACT_RELATIVE])
+            if canonical_sha256(captured_policy) != contract_sha256:
+                errors.append("reviewed_completed_policy_capture_mismatch")
+            schema = json.loads(captured_engine["config/schemas/release_validation_dependency_contract.schema.json"])
+            Draft202012Validator.check_schema(schema)
+            Draft202012Validator(schema).validate(payload)
+        except (SchemaError, ValidationError):
+            errors.append("reviewed_completed_policy_schema_invalid")
+        except (KeyError, ValueError, UnicodeError):
+            errors.append("reviewed_completed_policy_capture_unavailable")
     engine_sha256 = (
         canonical_sha256(
             {
@@ -1000,9 +1611,17 @@ def build_release_validation_dependency_context(
         if engine_rows and not errors
         else ""
     )
+    # Structural policy/engine failures remain global. Input availability or a
+    # stale program review is local to the affected step; keep the complete
+    # diagnostic summary without poisoning other independently reviewed scopes.
+    contract_errors = list(errors)
+    structurally_complete = not errors and bool(engine_sha256)
     reviewed_identities: dict[str, dict[str, Any]] = {}
     if not errors:
         module_index = _module_index(root)
+        # Cache parsing only. Re-read bytes and resolve package ownership for
+        # every closure. No filesystem observation escapes this invocation.
+        import_nodes: dict[str, tuple[ast.AST, ...]] = {}
         for step_id, disposition in sorted(dispositions.items()):
             if disposition != "semantic_closure_reviewed":
                 continue
@@ -1013,7 +1632,21 @@ def build_release_validation_dependency_context(
                 disposition=disposition,
                 contract_sha256=contract_sha256,
                 module_index=module_index,
+                fallback_fingerprint=fallback_fingerprint,
+                import_nodes=import_nodes,
+                completed_policy=(
+                    _reviewed_completed_policy_material(step_id, payload, engine_rows)
+                    if _COMPLETED_POLICY_KEY in payload else None
+                ),
             )
+            if "completed_policy_identity" in identity:
+                completed = identity["completed_policy_identity"]
+                completed.update(
+                    full_contract_sha256=contract_sha256,
+                    full_engine_sha256=engine_sha256,
+                    full_source_sha256=identity["source_dependency_sha256"],
+                )
+                completed["binding_sha256"] = canonical_sha256(completed)
             reviewed_identities[step_id] = identity
             if identity.get("reuse_eligible") is not True:
                 errors.extend(
@@ -1023,8 +1656,10 @@ def build_release_validation_dependency_context(
     valid_engine_sha = len(engine_sha256) == 64 and all(
         character in "0123456789abcdef" for character in engine_sha256
     )
-    return {
+    result = {
         "complete": not errors and valid_engine_sha,
+        "structurally_complete": structurally_complete and valid_engine_sha,
+        "contract_errors": sorted(set(contract_errors)),
         "source_root": str(root.resolve()),
         "semantic_dependency_contract_sha256": contract_sha256,
         "semantic_reuse_engine_sha256": engine_sha256,
@@ -1032,6 +1667,17 @@ def build_release_validation_dependency_context(
         "reviewed_step_identities": reviewed_identities,
         "errors": sorted(set(errors)),
     }
+    if dependency_policy_is_current(result):
+        bindings = {
+            step_id: recipe["native_observation_binding"]["prerequisite_step_id"]
+            for step_id, recipe in payload.get("source_recipes", {}).items()
+            if isinstance(recipe, Mapping) and "native_observation_binding" in recipe
+        }
+        if bindings:
+            result["native_observation_bindings"] = bindings
+    if _COMPLETED_POLICY_KEY in payload:
+        result[_COMPLETED_POLICY_KEY] = payload[_COMPLETED_POLICY_KEY]
+    return result
 
 
 def resolve_step_dependency_identity(
@@ -1044,7 +1690,7 @@ def resolve_step_dependency_identity(
     context = build_release_validation_dependency_context(root=root, contract=payload)
     contract_sha256 = str(context.get("semantic_dependency_contract_sha256") or "")
     disposition = disposition_by_step(payload).get(str(step_id), "undeclared")
-    errors = list(context.get("errors") or [])
+    errors = list(context.get("contract_errors", context.get("errors")) or [])
     if errors:
         return _global_fallback(
             str(step_id),
@@ -1080,15 +1726,18 @@ def observe_release_source_recipe(
 ) -> dict[str, Any]:
     """Observe a disabled recipe without granting native receipt reuse."""
     from tools.core.release_validation_source_recipe import (
-        observe_family_source_recipe, observe_source_recipe, source_recipe_context_reasons,
+        is_family_source_recipe, observe_family_source_recipe, observe_source_recipe, source_recipe_context_reasons,
     )
     selected = load_release_validation_dependency_contract() if contract is None else contract
     errors = [*validate_dependency_contract(selected, root=root), *source_recipe_context_reasons()]
     recipes = selected.get("source_recipes", {})
     recipe = recipes.get(step_id) if isinstance(recipes, Mapping) else None
-    if recipe and recipe.get("kind") in ("test_family_input_recipe_v1", "test_family_input_recipe_v2"):
+    if is_family_source_recipe(recipe):
         return observe_family_source_recipe(step_id, root=root, contract=selected, errors=errors,
                                             python_resolver=resolve_local_python_import_closure)
     recipe = recipe if not errors else None
     closure = resolve_local_python_import_closure(recipe["executable_python_roots"], root=root) if recipe else None
-    return observe_source_recipe(step_id, root=root, recipe=recipe, python_closure=closure, errors=errors)
+    result = observe_source_recipe(step_id, root=root, recipe=recipe, python_closure=closure, errors=errors)
+    if recipe and "native_observation_binding" in recipe:
+        result["dependency_contract_sha256"] = canonical_sha256(selected)
+    return result

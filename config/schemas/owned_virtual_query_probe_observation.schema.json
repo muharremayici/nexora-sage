@@ -1,0 +1,201 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "status",
+    "policy_sha256",
+    "query_probe_binding_sha256",
+    "references",
+    "queries",
+    "counters",
+    "production_enabled",
+    "semantic_lineage",
+    "native_project_equivalent",
+    "cache_eligible"
+  ],
+  "properties": {
+    "version": {
+      "type": "string",
+      "const": "v1-private-virtual-query-observation"
+    },
+    "status": {
+      "type": "string",
+      "const": "PRIVATE_VIRTUAL_ABSENCE_NOT_ADMITTED"
+    },
+    "policy_sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "query_probe_binding_sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "references": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "source_path_sha256",
+          "source_raw_sha256",
+          "source_host_sha256",
+          "specifier_utf8_sha256",
+          "root_utf8_sha256",
+          "reference_kind",
+          "literal_span_utf16"
+        ],
+        "properties": {
+          "source_path_sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "source_raw_sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "source_host_sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "specifier_utf8_sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "root_utf8_sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "reference_kind": {
+            "type": "string",
+            "enum": [
+              "import",
+              "side_effect_import",
+              "export",
+              "import_equals",
+              "import_type"
+            ]
+          },
+          "literal_span_utf16": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "start",
+              "end"
+            ],
+            "properties": {
+              "start": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "end": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          }
+        }
+      }
+    },
+    "queries": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "operation",
+          "candidate_utf8_sha256",
+          "root_utf8_sha256",
+          "basis"
+        ],
+        "properties": {
+          "operation": {
+            "type": "string",
+            "enum": [
+              "fileExists",
+              "readFile",
+              "directoryExists",
+              "getDirectories"
+            ]
+          },
+          "candidate_utf8_sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "root_utf8_sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "basis": {
+            "type": "string",
+            "const": "declared_root_taint_region_absence"
+          }
+        }
+      }
+    },
+    "counters": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "eligible_sourcefile_calls",
+        "parse_invalid_sourcefiles",
+        "ast_nodes_visited",
+        "literal_references_seen",
+        "node_references_seen",
+        "retained_references",
+        "indexed_roots",
+        "classified_queries"
+      ],
+      "properties": {
+        "eligible_sourcefile_calls": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "parse_invalid_sourcefiles": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "ast_nodes_visited": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "literal_references_seen": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "node_references_seen": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "retained_references": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "indexed_roots": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "classified_queries": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "production_enabled": {
+      "type": "boolean",
+      "const": false
+    },
+    "semantic_lineage": {
+      "type": "boolean",
+      "const": false
+    },
+    "native_project_equivalent": {
+      "type": "boolean",
+      "const": false
+    },
+    "cache_eligible": {
+      "type": "boolean",
+      "const": false
+    }
+  }
+}

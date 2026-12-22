@@ -26,7 +26,10 @@
       "receipt_artifact_id": "native_run_log_receipt_analysis_snapshot_lineage",
       "lineage_dependencies": [],
       "source_binding": "native_declared_source_text_v1",
-      "claim_boundary": "Optional analysis-time correspondence for every caller-declared source input to one validated Atlas project and exact payload. No historical run/input attestation, config binding, complete compiler inputs, native diagnostic causality, import edges, runtime proof or gate authority. Missing/stale/mismatched source or wrong lexical target/project identity blocks lineage."
+      "claim_boundary": "Optional analysis-time correspondence for every caller-declared source input to one validated Atlas project and exact payload. No historical run/input attestation, config binding, complete compiler inputs, native diagnostic causality, import edges, runtime proof or gate authority. Missing/stale/mismatched source or wrong lexical target/project identity blocks lineage. Explicit v2 binds every declared input to its recorded indexed-text or declared-test-byte plane; no partial completeness or additional execution authority.",
+      "source_binding_profiles": {
+        "repository_project_inputs_v2": "native_declared_input_roles_v2"
+      }
     },
     "ts_diagnostics": {
       "producer": "tools.engines.react_frontier_intelligence",
@@ -275,6 +278,16 @@
         "virtual_file": "/__sage_owned_text__/entry.ts",
         "claim_boundary": "Explicit private synthetic single-file input only. No real input collection, default activation, staging/cache admission, persistent raw source, complete compiler context, semantic lineage/scoring or release authority. Source-derived parser output is invocation-local; traces and retained evidence must not store the raw request."
       },
+      "private_signature_declarations": {
+        "version": "v1-private-property-signatures",
+        "schema": "config/schemas/private_signature_declarations.schema.json",
+        "default_enabled": false,
+        "production_enabled": false,
+        "lineage_enabled": false,
+        "profile": "synthetic_owned_property_signature_inventory",
+        "max_queries": 8,
+        "max_declarations": 12
+      },
       "private_input_image_experiment": {
         "version": "v1-synthetic-memory-only",
         "schema": "config/schemas/typescript_input_image_experiment.schema.json",
@@ -320,10 +333,48 @@
       "receipt_artifact_id": "ts_diagnostics_analysis_snapshot_lineage",
       "lineage_dependencies": [],
       "source_binding": "typescript_checked_manifest_v1",
+      "syntax_source_byte_envelope": {
+        "version": "v1",
+        "scope": "checked_syntax_source_reads",
+        "activation": "explicit_internal_request_only",
+        "qualification": "explicit_syntax_source_reads_only",
+        "rule": "Optional internal syntax-source guard only. Exact held raw identities own finite read/probe allowances. No production default, host/output capacity, semantic admission, complete coverage or cache authority."
+      },
+      "collector_workload": {
+        "version": "v1",
+        "root_files_per_project": 260,
+        "diagnostics_per_project": {
+          "pipeline": 250,
+          "standalone": 300
+        },
+        "root_identity_version": "v1-parse-root-sequence",
+        "qualification": "counts_and_declared_deadline_only_not_coverage",
+        "rule": "Compatibility count defaults only. Limits apply per project; a declared supervisor timeout covers the invocation. Explicit positive finite selections retain their meaning. This is not a source/output-byte bound, a calibrated larger profile or source/semantic admission."
+      },
+      "syntax_auxiliary_declaration_binding": {
+        "version": "v1",
+        "scope": "checked_syntax_files_only",
+        "hash_basis": "sha256_utf8_source_text",
+        "syntax_bom": "preserved",
+        "atlas_digest_field": "raw_sha256",
+        "collector_digest_field": "sha256",
+        "suffix_authority": "atlas_auxiliary_inputs.declaration_contract_evidence.supported_suffixes",
+        "require_canonical_file_path": true,
+        "rule": "Exact positive same-project captured auxiliary declarations may bind checked syntax text only. Keep the complete manifest/root inventory gates and all semantic/host-text restrictions; no ordinary-source rescue, live read, omitted-root reconstruction or historical receipt rewrite."
+      },
       "syntax_root_identity_rule": "Compare the collector's recorded project root with the Atlas project's recorded absolute lexical path identity, without resolving either path against the live target filesystem during receipt creation. Reject missing, relative, traversal-bearing or aliased roots even if a later live resolution reaches the same directory. This binds the recorded root name and checked syntax text only; it does not establish physical link stability, config-content identity or semantic type safety.",
       "frontier_syntax_claim_rule": "A COMPLETE checked-syntax receipt permits only a separate checked-file syntax diagnostic finding. Do not label it a type-contract failure or raise the score, confidence or evidence kind of co-located React type, RSC, security or hydration heuristics. File co-location does not establish causal correlation. Semantic diagnostics remain unavailable while semantic lineage is BLOCKED; future cross-finding correlation requires risk-specific, span-level evidence.",
       "root_config_filename": "tsconfig.json",
-      "root_config_selection_rule": "Syntax and semantic collector modes select the same contract-owned simple JSON/JSONC filename at each validated project root. The collector must not silently fall back when this policy is unavailable. The semantic snapshot binder rejects another reported config path even when that path has an observed Atlas-bound read. Syntax source-text lineage does not bind config content. This binds SAGE's declared root-config selection, not the target's native config choice, parsed extends closure, compiler options, project references or native-project semantics.",
+      "configuration_owner_candidate": {
+        "version": "v1",
+        "scope": "candidate_metadata_only",
+        "lookup_order": [
+          "source_project_root",
+          "workspace_root"
+        ],
+        "membership_authority": false
+      },
+      "root_config_selection_rule": "Syntax and semantic modes preserve project-local root_config_filename selection for legacy inputs. A v1 config_owner_binding transported from the active Atlas may select the captured simple filename at the project or contained workspace root; parse config-relative paths at its owner directory while preserving the source project root. Compare actual raw/host-text reads to the captured owner input identity and the current invocation. Unavailable, changed or malformed owner context refuses rather than falling back. This does not establish native-profile equivalence, complete roots, loaded project references, extends-graph ownership or semantic scoring.",
       "atlas_auxiliary_inputs": {
         "file_suffixes": [
           ".json",
@@ -1117,6 +1168,7 @@
       "semantic_input_gaps": {
         "version": "v1-semantic-input-gaps",
         "schema": "config/schemas/typescript_semantic_input_gaps.schema.json",
+        "local_reference_display_limit": 8,
         "default_enabled": false,
         "production_enabled": false,
         "semantic_lineage": false,
@@ -4281,6 +4333,616 @@
         "claim_boundary": "Metadata consistency is not approval, provenance, a copy witness, reservation or runtime admission.",
         "schema_sha256": "a60a3a40110aa25d2dbbe7f32762718d61d6f80c233013506cbd838c7121fd21",
         "source_sha256": "30e9bc52e85605f0966269fe78e6bd236657d3a61447892ea2da2aac7f39c2f7"
+      },
+      "private_owned_declaration_packages": {
+        "version": "v2-private-frozen-declaration-packages",
+        "schema": "config/schemas/owned_declaration_packages.schema.json",
+        "default_enabled": false,
+        "production_enabled": false,
+        "semantic_lineage": false,
+        "pins": {
+          "immer": "10.1.1"
+        },
+        "inventory_sha256": "436e9b2da3ab895dc12414aca0493a384804ebcf126ce9e16e41205e092df162",
+        "max_files": 2,
+        "max_bytes": 15977,
+        "max_file_bytes": 13351,
+        "required_program_paths": [
+          "node_modules/immer/dist/immer.d.ts"
+        ],
+        "claim_boundary": "Exact private single-entry declaration packages only. No install, runtime, historical environment reconstruction, complete project, production, semantic or cache authority."
+      },
+      "private_declaration_input_image": {
+        "version": "v4-private-declaration-package-image",
+        "schema": "config/schemas/owned_declaration_image.schema.json",
+        "default_enabled": false,
+        "production_enabled": false,
+        "lineage_enabled": false,
+        "profile": "synthetic_project_with_frozen_declaration_packages",
+        "compiler_options": {
+          "target": "ES2020",
+          "module": "CommonJS",
+          "moduleResolution": "Node10",
+          "strict": true,
+          "noEmit": true,
+          "skipLibCheck": false,
+          "types": [],
+          "lib": [
+            "ES2020"
+          ],
+          "jsx": "Preserve"
+        },
+        "limits": {
+          "source_files": 128,
+          "auxiliary_files": 64,
+          "compiler_files": 256,
+          "source_bytes": 4194304,
+          "auxiliary_bytes": 2097152,
+          "compiler_bytes": 33554432,
+          "source_file_bytes": 1048576,
+          "auxiliary_file_bytes": 1048576,
+          "compiler_file_bytes": 4194304,
+          "directories": 512,
+          "directory_entries": 8192,
+          "directory_name_bytes": 524288,
+          "host_calls": 8192,
+          "metadata_bytes": 2097152,
+          "image_bytes": 41943040,
+          "capture_ms": 30000,
+          "replay_ms": 60000,
+          "rss_observation_bytes": 536870912
+        },
+        "claim_boundary": "Private declaration-package diagnostic image using the existing immutable compiler owner. No real-target, production, semantic, native-equivalence, runtime, cache or release authority.",
+        "package_policy_sha256": "dcdda1902fe114a19460779e16556a4510332a42c9d26f60069d2f4bb318b23d"
+      },
+      "private_query_config_image": {
+        "version": "v5-private-query-config-image",
+        "schema": "config/schemas/owned_query_config_image.schema.json",
+        "default_enabled": false,
+        "production_enabled": false,
+        "lineage_enabled": false,
+        "profile": "captured_project_explicit_query_roots",
+        "compiler_options": {
+          "target": "esnext",
+          "strict": true,
+          "jsx": "react-jsx",
+          "esModuleInterop": true,
+          "module": "esnext",
+          "moduleResolution": "bundler",
+          "skipLibCheck": true,
+          "allowImportingTsExtensions": true,
+          "noUncheckedIndexedAccess": true,
+          "exactOptionalPropertyTypes": true,
+          "verbatimModuleSyntax": true,
+          "noEmit": true,
+          "baseUrl": ".",
+          "paths": {
+            "zustand": [
+              "./src/index.ts"
+            ],
+            "zustand/*": [
+              "./src/*.ts"
+            ]
+          }
+        },
+        "limits": {
+          "source_files": 128,
+          "auxiliary_files": 64,
+          "compiler_files": 256,
+          "source_bytes": 4194304,
+          "auxiliary_bytes": 2097152,
+          "compiler_bytes": 33554432,
+          "source_file_bytes": 1048576,
+          "auxiliary_file_bytes": 1048576,
+          "compiler_file_bytes": 4194304,
+          "directories": 512,
+          "directory_entries": 8192,
+          "directory_name_bytes": 524288,
+          "host_calls": 8192,
+          "metadata_bytes": 2097152,
+          "image_bytes": 41943040,
+          "capture_ms": 30000,
+          "replay_ms": 60000,
+          "rss_observation_bytes": 536870912
+        },
+        "claim_boundary": "Private captured-query diagnostic only. Original JSONC options and explicit roots are separate facts. Unowned module references and diagnostics remain visible. No complete-project, native equivalence, signature activation, production, semantic, cache, runtime or release authority.",
+        "package_policy_sha256": "dcdda1902fe114a19460779e16556a4510332a42c9d26f60069d2f4bb318b23d",
+        "config_declaration": {
+          "include": [
+            "src/**/*",
+            "tests/**/*"
+          ],
+          "exclude": [
+            "node_modules",
+            "dist"
+          ]
+        },
+        "query_context_schema": "config/schemas/owned_query_context.schema.json",
+        "external_context_mode": "observe_unowned_references"
+      },
+      "private_owned_multifile_packages": {
+        "version": "v3-private-multifile-declaration-packages",
+        "schema": "config/schemas/owned_multifile_packages.schema.json",
+        "default_enabled": false,
+        "production_enabled": false,
+        "semantic_lineage": false,
+        "pins": {
+          "sample-main": "1.0.0",
+          "sample-value": "1.0.0"
+        },
+        "inventory_sha256": "c2e079df8d7a39ddb3de6828d90c51a8ef4ee91263c694c7cb7923bb56614a28",
+        "max_files": 8,
+        "max_bytes": 550,
+        "max_file_bytes": 146,
+        "required_program_paths": [
+          "node_modules/sample-main/index.d.ts",
+          "node_modules/sample-main/globals.d.cts",
+          "node_modules/sample-main/value.d.ts",
+          "node_modules/sample-value/index.d.ts"
+        ],
+        "claim_boundary": "Disabled authored synthetic multi-file namespace only. Held, read, required and unresolved members remain distinct; no real project, signature, runtime, production, semantic, cache or release admission.",
+        "max_requirements": 64,
+        "required_resolutions": [
+          {
+            "source": "tests/query.ts",
+            "module": "sample-main",
+            "target": "node_modules/sample-main/index.d.ts",
+            "mode": "import"
+          },
+          {
+            "source": "node_modules/sample-main/index.d.ts",
+            "module": "./globals.cjs",
+            "target": "node_modules/sample-main/globals.d.cts",
+            "mode": "import"
+          },
+          {
+            "source": "node_modules/sample-main/value.d.ts",
+            "module": "sample-value",
+            "target": "node_modules/sample-value/index.d.ts",
+            "mode": "import"
+          }
+        ]
+      },
+      "private_multifile_query_image": {
+        "version": "v6-private-multifile-query-image",
+        "schema": "config/schemas/owned_multifile_image.schema.json",
+        "default_enabled": false,
+        "production_enabled": false,
+        "lineage_enabled": false,
+        "profile": "captured_project_multifile_declarations",
+        "compiler_options": {
+          "target": "esnext",
+          "strict": true,
+          "jsx": "react-jsx",
+          "esModuleInterop": true,
+          "module": "esnext",
+          "moduleResolution": "bundler",
+          "skipLibCheck": true,
+          "allowImportingTsExtensions": true,
+          "noUncheckedIndexedAccess": true,
+          "exactOptionalPropertyTypes": true,
+          "verbatimModuleSyntax": true,
+          "noEmit": true,
+          "baseUrl": ".",
+          "paths": {
+            "zustand": [
+              "./src/index.ts"
+            ],
+            "zustand/*": [
+              "./src/*.ts"
+            ]
+          }
+        },
+        "limits": {
+          "source_files": 128,
+          "auxiliary_files": 64,
+          "compiler_files": 256,
+          "source_bytes": 4194304,
+          "auxiliary_bytes": 2097152,
+          "compiler_bytes": 33554432,
+          "source_file_bytes": 1048576,
+          "auxiliary_file_bytes": 1048576,
+          "compiler_file_bytes": 4194304,
+          "directories": 512,
+          "directory_entries": 8192,
+          "directory_name_bytes": 524288,
+          "host_calls": 8192,
+          "metadata_bytes": 2097152,
+          "image_bytes": 41943040,
+          "capture_ms": 30000,
+          "replay_ms": 60000,
+          "rss_observation_bytes": 536870912
+        },
+        "claim_boundary": "Disabled synthetic query over finite multi-file declarations with original project context and same-Program observations. No real-project, signature, native, production, semantic, cache or release authority.",
+        "package_policy_sha256": "f5d208df02d7be13804e7063de0a99eb3779612b1dc4bd19347a55953a732d6d",
+        "config_declaration": {
+          "include": [
+            "src/**/*",
+            "tests/**/*"
+          ],
+          "exclude": [
+            "node_modules",
+            "dist"
+          ]
+        },
+        "query_context_schema": "config/schemas/owned_multifile_context.schema.json",
+        "external_context_mode": "observe_unowned_references"
+      },
+      "private_supplied_multifile_packages": {
+        "version": "v4-private-supplied-multifile-packages",
+        "schema": "config/schemas/owned_supplied_multifile_packages.schema.json",
+        "default_enabled": false,
+        "production_enabled": false,
+        "semantic_lineage": false,
+        "pins": {
+          "sample-main": "1.0.0",
+          "sample-value": "1.0.0"
+        },
+        "inventory_sha256": "c2e079df8d7a39ddb3de6828d90c51a8ef4ee91263c694c7cb7923bb56614a28",
+        "max_files": 8,
+        "max_bytes": 550,
+        "max_file_bytes": 146,
+        "required_program_paths": [
+          "node_modules/sample-main/index.d.ts",
+          "node_modules/sample-main/globals.d.cts",
+          "node_modules/sample-main/value.d.ts",
+          "node_modules/sample-value/index.d.ts"
+        ],
+        "claim_boundary": "Disabled finite supplied declaration inputs only. Independent expected identities are correspondence, not authority or complete dependency closure; no production, semantic, cache, signature, runtime or release admission.",
+        "max_requirements": 64,
+        "required_resolutions": [
+          {
+            "source": "tests/query.ts",
+            "module": "sample-main",
+            "target": "node_modules/sample-main/index.d.ts",
+            "mode": "import"
+          },
+          {
+            "source": "node_modules/sample-main/index.d.ts",
+            "module": "./globals.cjs",
+            "target": "node_modules/sample-main/globals.d.cts",
+            "mode": "import"
+          },
+          {
+            "source": "node_modules/sample-main/value.d.ts",
+            "module": "sample-value",
+            "target": "node_modules/sample-value/index.d.ts",
+            "mode": "import"
+          }
+        ]
+      },
+      "private_supplied_multifile_image": {
+        "version": "v7-private-supplied-multifile-image",
+        "schema": "config/schemas/owned_supplied_multifile_image.schema.json",
+        "default_enabled": false,
+        "production_enabled": false,
+        "lineage_enabled": false,
+        "profile": "captured_project_supplied_multifile_declarations",
+        "compiler_options": {
+          "target": "esnext",
+          "strict": true,
+          "jsx": "react-jsx",
+          "esModuleInterop": true,
+          "module": "esnext",
+          "moduleResolution": "bundler",
+          "skipLibCheck": true,
+          "allowImportingTsExtensions": true,
+          "noUncheckedIndexedAccess": true,
+          "exactOptionalPropertyTypes": true,
+          "verbatimModuleSyntax": true,
+          "noEmit": true,
+          "baseUrl": ".",
+          "paths": {
+            "app": [
+              "./src/index.ts"
+            ],
+            "app/*": [
+              "./src/*.ts"
+            ]
+          }
+        },
+        "limits": {
+          "source_files": 128,
+          "auxiliary_files": 64,
+          "compiler_files": 256,
+          "source_bytes": 4194304,
+          "auxiliary_bytes": 2097152,
+          "compiler_bytes": 33554432,
+          "source_file_bytes": 1048576,
+          "auxiliary_file_bytes": 1048576,
+          "compiler_file_bytes": 4194304,
+          "directories": 512,
+          "directory_entries": 8192,
+          "directory_name_bytes": 524288,
+          "host_calls": 8192,
+          "metadata_bytes": 2097152,
+          "image_bytes": 41943040,
+          "capture_ms": 30000,
+          "replay_ms": 60000,
+          "rss_observation_bytes": 536870912
+        },
+        "claim_boundary": "Disabled supplied-input query image with separate expected schema/policy/context identities. No native-project, complete dependency, signature, production, semantic, cache or release authority.",
+        "package_policy_sha256": "bc095fd6de9a567bd5391e1ff711ea678200fd8939c7c77cc79de567ae7433fd",
+        "config_declaration": {
+          "include": [
+            "src/**/*",
+            "tests/**/*"
+          ],
+          "exclude": [
+            "node_modules",
+            "dist"
+          ]
+        },
+        "query_context_schema": "config/schemas/owned_multifile_context.schema.json",
+        "external_context_mode": "observe_unowned_references",
+        "admission_binding_schema": "config/schemas/owned_supplied_multifile_binding.schema.json"
+      },
+      "private_virtual_node_query_probes": {
+        "version": "v1-private-declared-node-query-probes",
+        "schema": "config/schemas/owned_virtual_query_probe_policy.schema.json",
+        "request_schema": "config/schemas/owned_virtual_query_probe_request.schema.json",
+        "expected_schema": "config/schemas/owned_virtual_query_probe_expected.schema.json",
+        "observation_schema": "config/schemas/owned_virtual_query_probe_observation.schema.json",
+        "default_enabled": false,
+        "production_enabled": false,
+        "semantic_lineage": false,
+        "scheme": "node",
+        "source_scope": "admitted_package_declaration_sourcefile",
+        "reference_kinds": [
+          "import",
+          "side_effect_import",
+          "export",
+          "import_equals",
+          "import_type"
+        ],
+        "anchor_semantics": "declared_root_taint_region",
+        "operations": [
+          "fileExists",
+          "readFile",
+          "directoryExists",
+          "getDirectories"
+        ],
+        "namespace": "closed_virtual_slash",
+        "result_semantics": "owned_virtual_absence_only",
+        "budget_owner": "existing_image_limits"
+      },
+      "private_provider_symbol_observation": {
+        "version": "v1-private-provider-symbol-policy",
+        "schema": "config/schemas/owned_provider_symbol_policy.schema.json",
+        "request_schema": "config/schemas/owned_provider_symbol_request.schema.json",
+        "expected_schema": "config/schemas/owned_provider_symbol_expected.schema.json",
+        "observation_schema": "config/schemas/owned_provider_symbol_observation.schema.json",
+        "default_enabled": false,
+        "production_enabled": false,
+        "semantic_lineage": false,
+        "source_scope": "supplied_v7_package_declaration_sourcefile",
+        "selection": "no_file_resolution",
+        "reference_kinds": [
+          "import",
+          "side_effect_import",
+          "export"
+        ],
+        "phase": "after_diagnostics_before_receipts",
+        "query_api": "same_program_checker_getSymbolAtLocation",
+        "alias_handling": "observe_without_following",
+        "provenance": "owned_current_program_declarations",
+        "budget_owner": "existing_image_limits",
+        "claim_boundary": "Private module-symbol/owned declaration correspondence only; no provider completeness, type/matcher truth, origin or native/public/cache admission."
+      },
+      "private_provider_context_brief": {
+        "version": "v1-private-provider-context-brief-policy",
+        "schemas": {
+          "policy": "config/schemas/owned_provider_context_brief_policy.schema.json",
+          "request": "config/schemas/owned_provider_context_brief_request.schema.json",
+          "carrier": "config/schemas/owned_provider_context_brief_carrier.schema.json",
+          "expected": "config/schemas/owned_provider_context_brief_expected.schema.json",
+          "observation": "config/schemas/owned_provider_context_brief_observation.schema.json"
+        },
+        "default_enabled": false,
+        "production_enabled": false,
+        "semantic_lineage": false,
+        "native_project_equivalent": false,
+        "cache_eligible": false,
+        "budget_owner": "existing_image_limits.metadata_bytes",
+        "input_scope": "serialized_supplied_provider_metadata_only",
+        "lexical_grammar": "conservative_npm_root_and_node_scheme_v1",
+        "observation_version": "v1-private-provider-context-brief",
+        "claim_boundary": "Supplied private metadata correspondence only. No missing-dependency, type/matcher, origin, native-project, production, semantic, cache or publication authority.",
+        "unknowns": [
+          "Exact type or diagnostic effect and cause of unavailable symbols are unknown.",
+          "Complete native-project dependencies and physical/global installations are not established.",
+          "Supplied metadata correspondence does not authenticate origin."
+        ]
+      },
+      "private_provider_context_file_view": {
+        "version": "v1-private-provider-context-file-policy",
+        "schemas": {
+          "request": "config/schemas/owned_provider_context_file_request.schema.json",
+          "observation": "config/schemas/owned_provider_context_file_observation.schema.json"
+        },
+        "default_enabled": false,
+        "production_enabled": false,
+        "semantic_lineage": false,
+        "native_project_equivalent": false,
+        "cache_eligible": false,
+        "budget_owner": "existing_image_limits.metadata_bytes",
+        "input_scope": "verified_parent_observation_and_source_inventory",
+        "request_version": "v1-private-provider-context-file-request",
+        "expected_version": "v1-private-provider-context-file-expected",
+        "observation_version": "v1-private-provider-context-file-observation",
+        "options_version": "v1-private-provider-context-file-options",
+        "scope": "selected_no_file_resolution_provider_occurrences",
+        "source_text_role": "compiler_host_text_sha256",
+        "statuses": {
+          "observed": "PRIVATE_FILE_CONTEXT_NOT_ADMITTED",
+          "empty": "PRIVATE_FILE_CONTEXT_EMPTY_WITHIN_SELECTION",
+          "unavailable": "PRIVATE_FILE_SOURCE_MEMBERSHIP_UNAVAILABLE"
+        },
+        "schema_roots": {
+          "provider_observation": "owned_provider_context_brief_observation.schema.json"
+        }
+      },
+      "private_provider_context_admission_relation": {
+        "version": "v1-private-provider-admission-policy",
+        "schemas": {
+          "input": "config/schemas/provider_context_admission_input.schema.json",
+          "expected": "config/schemas/provider_context_admission_expected.schema.json",
+          "result": "config/schemas/provider_context_admission_result.schema.json"
+        },
+        "schema_roots": {
+          "file_observation": "owned_provider_context_file_observation.schema.json",
+          "provider_observation": "owned_provider_context_brief_observation.schema.json"
+        },
+        "default_enabled": false,
+        "production_enabled": false,
+        "semantic_lineage": false,
+        "native_project_equivalent": false,
+        "cache_eligible": false,
+        "publication_authority": false,
+        "budget_owner": "existing_image_limits.metadata_bytes",
+        "scope": "supplied_metadata_correspondence_only",
+        "input_version": "v1-private-provider-admission-input",
+        "expected_version": "v1-private-provider-admission-expected",
+        "result_version": "v1-private-provider-admission-result",
+        "source_correspondence_version": "v1-owned-held-source-role-correspondence",
+        "source_roles": {
+          "ordinary_source": "atlas_source_text",
+          "declaration_header": "declaration_parser_input"
+        },
+        "eligible_source_algorithm": "sha256",
+        "statuses": {
+          "matched": "PRIVATE_CONTEXT_RELATION_MATCHED_NOT_ADMITTED",
+          "unavailable": "PRIVATE_CONTEXT_RELATION_UNAVAILABLE"
+        },
+        "reason_codes": {
+          "current_basis_unavailable": "current_basis_unavailable",
+          "producer_basis_unavailable": "producer_basis_unavailable",
+          "scope_mismatch": "scope_mismatch",
+          "atlas_identity_mismatch": "atlas_identity_mismatch",
+          "owner_anchor_unavailable": "owner_anchor_unavailable",
+          "owner_anchor_mismatch": "owner_anchor_mismatch",
+          "native_membership_unavailable": "native_membership_unavailable",
+          "native_binding_mismatch": "native_binding_mismatch",
+          "source_metadata_mismatch": "source_metadata_mismatch",
+          "source_policy_mismatch": "source_policy_mismatch",
+          "source_identity_unavailable": "source_identity_unavailable",
+          "source_identity_mismatch": "source_identity_mismatch",
+          "source_correspondence_unavailable": "source_correspondence_unavailable",
+          "host_correspondence_mismatch": "host_correspondence_mismatch"
+        }
+      },
+      "syntax_diagnostic_output_budget": {
+        "version": "v1",
+        "scope": "checked_syntax_diagnostic_output",
+        "activation": "explicit_internal_request_only",
+        "qualification": "native_artifact_only_not_process_memory",
+        "rule": "Complete bounded Unicode messages and staged escaped UTF-8 native JSON only. Independent parent byte/hash/context check. Failure counts are unavailable, never zero. No default capacities, generic transport, heap, semantic, cache or coverage admission."
+      },
+      "workspace_package_sources": {
+        "input_version": "v1-declared-workspace-package-inputs",
+        "candidate_version": "v2-declared-workspace-package-source",
+        "dependency_sections": [
+          "dependencies",
+          "devDependencies"
+        ],
+        "workspace_protocols": [
+          "workspace:*",
+          "workspace:^",
+          "workspace:~"
+        ],
+        "source_suffixes": [
+          ".cjs",
+          ".cts",
+          ".js",
+          ".jsx",
+          ".mjs",
+          ".mts",
+          ".ts",
+          ".tsx"
+        ],
+        "non_source_suffixes": [
+          ".d.cts",
+          ".d.mts",
+          ".d.ts",
+          ".d.tsx"
+        ],
+        "max_workspace_patterns": 64,
+        "max_members": 256,
+        "max_manifest_bytes": 1048576,
+        "max_captured_manifest_bytes": 4194304,
+        "max_catalog_metadata_bytes": 65536,
+        "max_candidate_records": 256,
+        "max_record_bytes": 4096,
+        "max_reference_bytes": 512,
+        "excluded_source_directories": [
+          "dist",
+          "build",
+          "node_modules"
+        ]
+      },
+      "workspace_package_source_importers": {
+        "version": "v1-declared-workspace-package-importers",
+        "source_policy": "workspace_package_sources",
+        "record_limit_source": "max_candidate_records",
+        "metadata_budget_source": "max_catalog_metadata_bytes",
+        "joint_context_catalogue_budget": true
+      },
+      "workspace_package_source_scope_admission": {
+        "version": "v1-workspace-selected-source-admission",
+        "input_version": "v2-declared-workspace-package-inputs-selected-scope",
+        "claim": "positive_source_associations_only",
+        "acquisition": "full_owned_source_walk"
+      },
+      "workspace_package_source_metadata_projection": {
+        "version": "v1-workspace-package-metadata-projection",
+        "input_version": "v3-declared-workspace-package-inputs",
+        "roster": "qualified_declared_containers",
+        "dependency_mode": "explicit_workspace_intents_only",
+        "source_scopes": [
+          "unfiltered_legacy",
+          "qualified_selected"
+        ],
+        "joint_scope_descriptor_budget": true
+      },
+      "workspace_package_source_metadata_projection_v2": {
+        "version": "v2-workspace-package-metadata-projection",
+        "input_version": "v4-declared-workspace-package-inputs",
+        "roster": "manifest_backed_wildcard_membership",
+        "dependency_mode": "explicit_workspace_intents_only",
+        "source_scopes": [
+          "unfiltered_legacy",
+          "qualified_selected"
+        ],
+        "joint_scope_descriptor_budget": true,
+        "literal_missing": "refuse",
+        "parent_fallback": "prevent_at_both_ends",
+        "failure_budget_source": "max_record_bytes"
+      },
+      "workspace_package_source_metadata_projection_v3": {
+        "version": "v3-workspace-package-metadata-projection",
+        "input_version": "v5-declared-workspace-package-inputs",
+        "roster": "manifest_backed_wildcard_membership",
+        "dependency_mode": "explicit_workspace_intents_only",
+        "source_scopes": [
+          "unfiltered_legacy",
+          "qualified_selected"
+        ],
+        "joint_scope_descriptor_budget": true,
+        "literal_missing": "refuse",
+        "parent_fallback": "prevent_at_both_ends",
+        "failure_budget_source": "max_record_bytes",
+        "record_format": "named_shared_v1",
+        "absence_format": "derived_manifest_absence_v1"
+      },
+      "workspace_package_query_sources": {
+        "version": "query_scoped_source_selection_v1",
+        "caller_selector": "source_caller",
+        "input_version": "v5-declared-workspace-package-inputs",
+        "input_bytes_limit": "atlas_staging_file_aggregate_limit_bytes",
+        "metadata_bytes_limit": "max_catalog_metadata_bytes",
+        "record_bytes_limit": "max_record_bytes",
+        "reference_bytes_limit": "max_reference_bytes",
+        "work_limit": "remaining_focus_scan_limit"
       }
     },
     "analysis_scope_authority": {
@@ -4318,6 +4980,12 @@
       "producer": "tools.engines.circular_dependency_finder",
       "receipt_artifact_id": "circular_deps_analysis_snapshot_lineage",
       "lineage_dependencies": []
+    },
+    "react_ecosystem_analysis": {
+      "producer": "tools.engines.react_ecosystem_analyzer",
+      "receipt_artifact_id": "react_ecosystem_analysis_snapshot_lineage",
+      "lineage_dependencies": [],
+      "claim_boundary": "Forwarded control attributes in the indexed source only. A binding does not establish runtime behavior, package identity or edit authority."
     },
     "test_impact_report": {
       "producer": "tools.engines.test_impact_matcher",

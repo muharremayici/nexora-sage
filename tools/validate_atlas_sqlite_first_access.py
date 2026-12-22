@@ -20,6 +20,7 @@ from tools.core.sqlite_first_access_policy import (
     sqlite_first_central_apis,
     sqlite_first_hot_consumers,
     sqlite_first_source_marker,
+    sqlite_first_atlas_change_selector,
 )
 
 
@@ -104,16 +105,9 @@ def _path_reference_lines(path: Path, text: str) -> list[dict[str, Any]]:
 
 def affected_by_change(relative: str) -> bool:
     """Select the Atlas guard for local development diagnostics."""
-    if relative in {"config/sqlite_first_access_policy.json", "tools/core/sqlite_first_access_policy.py",
-                    "tools/validate_atlas_sqlite_first_access.py"} or relative in HOT_ATLAS_CONSUMERS:
-        return True
-    part = Path(relative)
-    if part.anchor or ".." in part.parts or part.parts[:1] != ("tools",) or part.suffix != ".py":
-        return False
-    path = ROOT / part
-    if not path.is_file() or not path.resolve().is_relative_to(ROOT.resolve()):
-        return False
-    return bool(_path_reference_lines(path, path.read_text(encoding="utf-8", errors="replace")))
+    return sqlite_first_atlas_change_selector(
+        root=ROOT, artifact_file=ARTIFACT_FILE, hot_consumers=HOT_ATLAS_CONSUMERS
+    )(relative)
 
 
 def preparation_observation(root: Path) -> dict[str, Any]:

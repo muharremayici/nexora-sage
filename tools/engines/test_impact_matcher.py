@@ -12,6 +12,7 @@ if _ROOT not in sys.path:
 
 from tools.core.config import RAW_DIR, save_json_atomic, save_text_atomic
 from tools.core.atlas_io import load_atlas_data
+from tools.core.declared_test_imports import import_observations
 from tools.core.runtime_project_scope import project_runtime_atlas
 from tools.core.analysis_snapshot_lineage import write_current_atlas_lineage
 from tools.core.json_io import load_json_file
@@ -154,11 +155,22 @@ def find_impacted_tests(
     *,
     atlas: dict[str, Any] | None = None,
     circular_deps: dict[str, Any] | None = None,
+    live_root=None,
+    import_excerpts=None,
+    jest_suite: str = "",
+    jest_case_title: str = "",
+    vitest_suite: str = "",
+    vitest_case_title: str = "",
+    type_symbol: str = "",
+    case_query: str = "",
 ) -> Dict[str, Any]:
     """
     Main algorithmic entry point for matching a changed file to test candidates.
     Uses dual vectors: Static Dependency Tracing and Semantic Convention Mapping.
     """
+    from tools.core.declared_test_imports import prepare_case_query
+    prepare_case_query(case_query, jest_suite=jest_suite, jest_case_title=jest_case_title,
+                       vitest_suite=vitest_suite, vitest_case_title=vitest_case_title)
     atlas = atlas if isinstance(atlas, dict) else project_runtime_atlas(load_atlas_data())[0]
     if not atlas:
         return {"target": target_path_or_node, "impacted_tests": [], "error": "Atlas not loaded."}
@@ -245,10 +257,32 @@ def find_impacted_tests(
                             "run_command": _test_command_for_context(rel_context, rel_path)
                         }
                         
+    observed, declared_coverage = import_observations(atlas.get(project_key, {}), target_rel,
+                                                     live_root=live_root, import_excerpts=import_excerpts,
+                                                     jest_suite=jest_suite, jest_case_title=jest_case_title,
+                                                     vitest_suite=vitest_suite, vitest_case_title=vitest_case_title,
+                                                     type_symbol=type_symbol,
+                                                     **({"case_query": case_query} if case_query else {}))
+    by_path = {item.get("repo_relative_path"): item for item in impacted_tests_dict.values()}
+    for path, locations in observed.items():
+        row = by_path.get(path)
+        if row is None:
+            row = {"file": path, "project": project_key, "repo_relative_path": path,
+                   "run_command": generate_test_command(path)}
+            impacted_tests_dict[("declared_test_import", path)] = row
+        direct = any("via_reexport" not in location for location in locations)
+        if direct:
+            row.update(type="Direct Static Import", static_relation="direct_import",
+                       confidence=confidence_value("direct_static_import"))
+        elif row.get("static_relation") != "direct_import":
+            row.update(type="Transitive Static Dependency", static_relation="transitive_dependency",
+                       confidence=confidence_value("transitive_static_dependency"))
+        row["declared_import_locations"] = locations
+
     # Sort matched tests by confidence (descending) and path name
     sorted_tests = sorted(
         impacted_tests_dict.values(),
-        key=lambda item: (-item["confidence"], item["file"], item["atlas_node"])
+        key=lambda item: (-item["confidence"], item["file"], item.get("atlas_node", ""))
     )
     for item in sorted_tests:
         item["candidate_evidence"] = static_candidate_evidence(item)
@@ -265,6 +299,7 @@ def find_impacted_tests(
         "target_file": target_context.get("repo_relative_path"),
         "target_file_context": target_context,
         "dependency_navigation": dependency_navigation,
+        "declared_test_import_coverage": declared_coverage,
         "impacted_tests": sorted_tests
     }
 

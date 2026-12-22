@@ -1581,6 +1581,26 @@ def _supporting_context_grounding_report() -> dict[str, Any]:
     return {"checked": checked, "issues": issues}
 
 
+def _operator_packet_exposes_engine_signal_contract(operator_packet: dict[str, Any]) -> bool:
+    """Shared semantic guard for live validation and isolated controls."""
+    return (
+        operator_packet.get("mission_control", {}).get("engine_signal_contract") == "PASS"
+        and operator_packet.get("engine_signal_contract", {}).get("mcp_tool") == "get_engine_signal_contracts"
+    )
+
+
+def _surgical_packet_marks_contextos_as_focus_not_verdict(surgical_packet: dict[str, Any], contextos_contract: dict[str, Any]) -> bool:
+    """Shared semantic guard for live validation and isolated controls."""
+    return (
+        "mcp_tool" not in surgical_packet.get("engine_signal_contract", {})
+        and surgical_packet.get("engine_signal_contract", {}).get("followup", {}).get("availability") == "unavailable"
+        and surgical_packet.get("engine_signal_contract", {}).get("followup", {}).get("reason") == "maintainer_only"
+        and "does not authorize" in str(surgical_packet.get("engine_signal_contract", {}).get("followup", {}).get("claim_boundary", "")).lower()
+        and "not release proof" in str(surgical_packet.get("engine_signal_contract", {}).get("agent_rule", "")).lower()
+        and contextos_contract.get("emits") == "context_packet"
+        and contextos_contract.get("quality_gate_effect") == "none"
+    )
+
 def validate_agent_semantic_contract_smoke() -> dict[str, Any]:
     telemetry: list[dict[str, Any]] = []
     engine_contract_validation = _timed_step(
@@ -1664,19 +1684,12 @@ def validate_agent_semantic_contract_smoke() -> dict[str, Any]:
     checks = [
         _check(
             "operator_packet_exposes_engine_signal_contract",
-            operator_packet.get("mission_control", {}).get("engine_signal_contract") == "PASS"
-            and operator_packet.get("engine_signal_contract", {}).get("mcp_tool") == "get_engine_signal_contracts",
+            _operator_packet_exposes_engine_signal_contract(operator_packet),
             operator_packet.get("engine_signal_contract", {}).get("summary"),
         ),
         _check(
             "surgical_packet_marks_contextos_as_focus_not_verdict",
-            "mcp_tool" not in surgical_packet.get("engine_signal_contract", {})
-            and surgical_packet.get("engine_signal_contract", {}).get("followup", {}).get("availability") == "unavailable"
-            and surgical_packet.get("engine_signal_contract", {}).get("followup", {}).get("reason") == "maintainer_only"
-            and "does not authorize" in str(surgical_packet.get("engine_signal_contract", {}).get("followup", {}).get("claim_boundary", "")).lower()
-            and "not release proof" in str(surgical_packet.get("engine_signal_contract", {}).get("agent_rule", "")).lower()
-            and contextos_contract.get("emits") == "context_packet"
-            and contextos_contract.get("quality_gate_effect") == "none",
+            _surgical_packet_marks_contextos_as_focus_not_verdict(surgical_packet, contextos_contract),
             {
                 "packet_rule": surgical_packet.get("engine_signal_contract", {}).get("agent_rule"),
                 "contract": contextos_contract,

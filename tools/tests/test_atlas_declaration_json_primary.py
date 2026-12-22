@@ -206,4 +206,4 @@ def test_json_reader_uses_existing_native_long_path_owner(tmp_path, monkeypatch)
     native = atlas_io.native_filesystem_path
     monkeypatch.setattr(atlas_io, "native_filesystem_path", lambda path: calls.append(path) or native(path))
     assert atlas_io.load_atlas_declaration_metadata(store._raw_dir, "MAIN").primary_verified
-    assert calls == [store._raw_dir / "atlas.json"]
+    assert calls == [store.db_manager.db_path, store._raw_dir / "atlas.json"]

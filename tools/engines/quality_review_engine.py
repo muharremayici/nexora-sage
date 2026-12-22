@@ -48,6 +48,7 @@ def _load_oracle_reports() -> dict:
     warn_count = 0
     fail_count = 0
     not_applicable_count = 0
+    incomplete_count = 0
     critical_total = 0
     deep_tsc_total = 0
     high_severity_total = 0
@@ -68,12 +69,15 @@ def _load_oracle_reports() -> dict:
             fail_count += 1
         elif status == "NOT_APPLICABLE":
             not_applicable_count += 1
+        else:
+            incomplete_count += 1
 
         critical_total += critical
         deep_tsc_total += deep_tsc
         high_severity_total += high_severity
         by_project[project] = {
             "status": status,
+            "native_validation": item.get("native_validation"),
             "critical_blockers": critical,
             "deep_tsc_errors": deep_tsc,
             "high_severity": high_severity,
@@ -85,6 +89,7 @@ def _load_oracle_reports() -> dict:
         "warn": warn_count,
         "fail": fail_count,
         "not_applicable": not_applicable_count,
+        "incomplete": incomplete_count,
         "critical_blockers": critical_total,
         "deep_tsc_errors": deep_tsc_total,
         "high_severity_total": high_severity_total,
@@ -139,10 +144,13 @@ def _build_ladder(signals: dict, ladder_thresholds: dict) -> tuple[int, dict]:
         and signals["react_ratio"] >= float(ladder_thresholds.get("l2_react_ratio_min", 0.95))
         and signals["state_flow_ratio"] >= float(ladder_thresholds.get("l2_state_flow_ratio_min", 0.9))
         and signals["oracle_critical"] == 0
+        and signals["oracle_fail"] == 0
+        and signals.get("oracle_incomplete", 0) == 0
     )
     l3 = bool(
         l2
         and signals["oracle_fail"] == 0
+        and signals.get("oracle_incomplete", 0) == 0
         and signals["dead_high_ratio"] <= float(ladder_thresholds.get("l3_dead_high_ratio_max", 0.08))
         and signals["cycle_count"] <= int(ladder_thresholds.get("l3_cycle_count_max", 80))
     )
@@ -275,6 +283,8 @@ def run_quality_review():
     oracle = _load_oracle_reports()
     expected_projects = sorted(project for project in resolve_runtime_projects(ROOT) if project != "MAIN")
     for project in expected_projects:
+        if project not in oracle["by_project"]:
+            oracle["incomplete"] += 1
         oracle["by_project"].setdefault(
             project,
             {
@@ -323,6 +333,7 @@ def run_quality_review():
         "oracle_critical": oracle["critical_blockers"],
         "oracle_fail": oracle["fail"],
         "oracle_warn": oracle["warn"],
+        "oracle_incomplete": oracle["incomplete"],
         "oracle_coverage_ratio": oracle["coverage_ratio"],
         "oracle_availability_ratio": oracle["availability_ratio"],
         "oracle_not_applicable": oracle.get("not_applicable", 0),
@@ -358,6 +369,13 @@ def run_quality_review():
                 "evidence": {"critical_blockers": oracle["critical_blockers"]},
             }
         )
+    if oracle["incomplete"]:
+        findings.append({
+            "id": "oracle_native_validation_incomplete", "severity": "warning",
+            "category": "evidence_completeness",
+            "message": "Oracle native validation is incomplete; zero findings do not establish compiler success.",
+            "evidence": {"incomplete_reports": oracle["incomplete"]},
+        })
     if health_score < int(advisory_thresholds.get("health_score_warning_min", 75)):
         findings.append(
             {

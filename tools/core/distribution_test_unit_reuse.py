@@ -133,10 +133,12 @@ def _publish(root, path, payload):
         _io(temporary).unlink(missing_ok=True)
 
 
-def _entry(path):
+def _entry(path, *, maximum_bytes=65536):
+    if type(maximum_bytes) is not int or not 1 <= maximum_bytes <= 32 * 1024 * 1024:
+        raise ValueError("unit_reuse_metadata_limit_invalid")
     with _io(path).open("rb") as stream:
-        content = stream.read(65537)
-    if len(content) > 65536:
+        content = stream.read(maximum_bytes + 1)
+    if len(content) > maximum_bytes:
         raise ValueError("unit_reuse_receipt_size_limit")
     return json.loads(content.decode("utf-8"), object_pairs_hook=_unique), hashlib.sha256(content).hexdigest()
 

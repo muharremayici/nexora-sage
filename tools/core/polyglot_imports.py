@@ -107,6 +107,39 @@ def extract_direct_import_binding_evidence(parser_entries: list[dict] | None) ->
     }
 
 
+IMPORT_BINDING_ADMISSION_VERSION = "v1-unique-top-level-import-declaration"
+QUALIFIED_IMPORT_CALLS_CURRENT = "recorded_qualified_calls:" + IMPORT_BINDING_ADMISSION_VERSION
+QUALIFIED_IMPORT_CALLS_PARTIAL = "partial_recorded_qualified_calls:" + IMPORT_BINDING_ADMISSION_VERSION
+
+
+def import_binding_admission_current(evidence) -> bool:
+    """Check the producer revision, not source freshness or semantic correctness."""
+    return (isinstance(evidence, dict)
+            and evidence.get("binding_admission_version") == IMPORT_BINDING_ADMISSION_VERSION)
+
+
+def import_binding_admission_reusable(evidence) -> bool:
+    """Retain empty legacy syntax without promoting it into current evidence."""
+    if not isinstance(evidence, dict):
+        return False
+    property_calls = evidence.get("property_event_evidence")
+    if property_calls is not None and (
+            not isinstance(property_calls, dict)
+            or not import_binding_admission_current(property_calls) and (
+                "binding_admission_version" in property_calls
+                or property_calls.get("calls") != [] or property_calls.get("omitted", 0) != 0)):
+        return False
+    if import_binding_admission_current(evidence):
+        return True
+    local_calls = evidence.get("local_arrow_import_call_evidence")
+    if isinstance(local_calls, dict) and local_calls.get("records"):
+        return False
+    return ("binding_admission_version" not in evidence
+            and evidence.get("status") in {"observed", "unavailable", "not_applicable"}
+            and evidence.get("calls") == [] and evidence.get("omitted", 0) == 0
+            and (property_calls is None or property_calls.get("calls") == []))
+
+
 def extract_module_root_import_call_evidence(parser_entries: list[dict] | None) -> dict:
     """Preserve parser-bound module-root syntax without promoting it to an edge."""
     meta = next(

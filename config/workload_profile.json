@@ -27,6 +27,15 @@
     "per_symbol_seconds": 0.005,
     "per_dependency_edge_seconds": 0.002
   },
+  "candidate_provenance": {
+    "max_entries": 150000,
+    "entries_per_second": 1000,
+    "files_per_second": 40,
+    "mib_per_second": 8,
+    "base_seconds": 120,
+    "reserve_seconds": 30,
+    "progress_records": 12
+  },
   "dead_code_budget": {
     "base_seconds": 45.0,
     "file_soft_cap": 1000,

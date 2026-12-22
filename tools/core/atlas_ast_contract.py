@@ -1,6 +1,6 @@
 """Pure shared Atlas AST identity and finite-record validation. No producer imports."""
 
-AST_CONTRACT_VERSION = "v18.66-unicode-derived-search"
+AST_CONTRACT_VERSION = "v18.70-graphql-syntax-markers"
 
 
 EFFECT_SAFE_PARSE_VERSION = "v1-effect-safeparse-data-spread-callback"

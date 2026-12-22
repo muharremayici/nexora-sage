@@ -119,7 +119,7 @@ ARTIFACT_OWNERSHIP: dict[str, dict[str, list[str]]] = {
         "writes": ["merge_plan_summary", "generated_merge_scripts"],
     },
     "Oracle Validation Gate": {
-        "reads": ["workload_profile", "atlas", "analysis_scope_authority"],
+        "reads": ["workload_profile", "atlas", "atlas_commit", "analysis_scope_authority"],
         "writes": ["oracle_validation_reports", "validation_oracle_scope"],
     },
     "Blast Radius Engine": {"reads": ["atlas", "circular_deps"], "writes": ["blast_radius"]},
@@ -565,21 +565,87 @@ def execution_contract_for_step(step: dict[str, Any], reads: list[str], writes: 
     }
 
 
-def dependency_closure_for_step(catalog: list[dict[str, Any]], step_name: str) -> list[str]:
+def dependency_closure_for_step(catalog: list[dict[str, Any]], step_name: str, *, strict: bool = False) -> list[str]:
     by_name = {str(step.get("name") or ""): step for step in catalog}
+    if strict:
+        names = [str(step.get("name") or "") for step in catalog]
+        slugs = [normalize_step_slug(name) for name in names]
+        if not all(names) or not all(slugs) or len(set(names)) != len(names) or len(set(slugs)) != len(slugs):
+            raise ValueError("external_scope_duplicate_or_empty_step")
     seen: set[str] = set()
+    visiting: set[str] = set()
     ordered: list[str] = []
 
     def visit(name: str) -> None:
+        if strict and (name in visiting or name not in by_name):
+            raise ValueError("external_scope_cycle_or_missing_dependency")
         if name in seen or name not in by_name:
             return
+        visiting.add(name)
         seen.add(name)
         for dep in by_name[name].get("depends_on", []) or []:
             visit(str(dep))
+        visiting.remove(name)
         ordered.append(name)
 
     visit(str(step_name or ""))
     return ordered
+
+
+def external_explicit_scope_plan(catalog, resolved_step_name, request, policy, *, system_scope):
+    """Derive logical obligations before execution/freshness pruning."""
+    from tools.core.external_execution_scope import VERSION, scope_digest, validate_plan, validate_request
+
+    validate_request(request)
+    contract = policy.get("external_explicit_scope", {})
+    if contract.get("version") != VERSION or contract.get("audit_artifact") != "audit_report":
+        raise ValueError("external_scope_policy_unavailable")
+    closure = dependency_closure_for_step(catalog, resolved_step_name, strict=True)
+    by_name = {step["name"]: step for step in catalog}
+    rows = []
+    outputs = set()
+    for name in closure:
+        owner = ARTIFACT_OWNERSHIP.get(name)
+        if (not isinstance(owner, dict) or not isinstance(owner.get("writes"), list)
+                or not all(isinstance(item, str) and item for item in owner["writes"])):
+            raise ValueError("external_scope_artifact_owner_missing")
+        outputs.update(owner["writes"])
+        rows.append({"name": name, "depends_on": by_name[name].get("depends_on", []),
+                     "ownership": owner})
+    audit_required = contract["audit_artifact"] in outputs
+    if audit_required and request["audit_skipped"]:
+        raise ValueError("external_scope_required_audit_cannot_be_skipped")
+    relevant_policy = {key: policy.get(key) for key in
+                       ("external_explicit_scope", "step_system_scope_policy", "project_scope_policy")}
+    plan = {"version": VERSION, "request_sha256": scope_digest(request),
+            "target_sha256": request["target_sha256"], "policy_sha256": scope_digest(relevant_policy),
+            "closure_sha256": scope_digest({"system_scope": system_scope, "rows": rows}),
+            "closure_count": len(closure), "outputs_sha256": scope_digest(sorted(outputs)),
+            "audit_required": audit_required, "preflight_required": request["preflight_required"],
+            "step_slug": normalize_step_slug(resolved_step_name)}
+    plan["plan_sha256"] = scope_digest(plan)
+    return validate_plan(plan)
+
+
+def external_scope_contract_errors(policy, trace_contract):
+    """Static ownership/privacy contract; behavioral controls remain separate."""
+    from tools.core.external_execution_scope import VERSION, REQUEST_ENV, MAX_REQUEST_BYTES, PLAN_FIELDS
+    expected = {
+        "version": VERSION, "request_env": REQUEST_ENV, "maximum_request_bytes": MAX_REQUEST_BYTES,
+        "route": "external_explicit_step_only", "audit_artifact": "audit_report",
+        "scope_owner": "tools.core.pipeline_registry.external_explicit_scope_plan",
+        "receipt_owner": "tools.core.pipeline_run_receipts.pipeline_run_status",
+        "finalizer_owner": "tools.core.external_target_generation.finalize_external_target_generation",
+        "missing_plan": "fail_closed_no_legacy_fallback", "legacy_default_require_audit": True,
+        "trace_stages": ["PREPARED", "CONFIRMED"], "publication_authority": False,
+    }
+    contract = policy.get("external_explicit_scope", {})
+    errors = [key for key, value in expected.items() if contract.get(key) != value]
+    allowed = trace_contract.get("event", {}).get("detail_allowed_keys", {}).get("pipeline_invocation", [])
+    scope_keys = {"external_scope_" + k for k in PLAN_FIELDS} | {"external_scope_stage"}
+    if {k for k in allowed if k.startswith("external_scope_")} != scope_keys:
+        errors.append("flat_scope_trace_fields")
+    return errors
 
 
 def claim_owned_execution_plan(

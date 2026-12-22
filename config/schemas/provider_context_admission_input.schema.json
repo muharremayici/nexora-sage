@@ -1,0 +1,498 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "current_basis",
+    "producer_basis",
+    "file_observation"
+  ],
+  "properties": {
+    "version": {
+      "type": "string",
+      "const": "v1-private-provider-admission-input"
+    },
+    "current_basis": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "target_context_sha256",
+        "project_key",
+        "project_root_sha256",
+        "source_plane",
+        "source_key",
+        "atlas_primary_source",
+        "atlas_primary_sha256",
+        "stored_metadata_sha256",
+        "source_policy_sha256",
+        "stored_source_identity"
+      ],
+      "properties": {
+        "version": {
+          "type": "string",
+          "const": "v1-private-provider-current-basis"
+        },
+        "target_context_sha256": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "project_key": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1
+        },
+        "project_root_sha256": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "source_plane": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "ordinary_source",
+            "declaration_header",
+            null
+          ]
+        },
+        "source_key": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1
+        },
+        "atlas_primary_source": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "sqlite_primary",
+            "json_primary",
+            null
+          ]
+        },
+        "atlas_primary_sha256": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "stored_metadata_sha256": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "source_policy_sha256": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "stored_source_identity": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "algorithm",
+            "role",
+            "digest"
+          ],
+          "properties": {
+            "algorithm": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "minLength": 1
+            },
+            "role": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "enum": [
+                "atlas_source_text",
+                "declaration_parser_input",
+                null
+              ]
+            },
+            "digest": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "minLength": 1
+            }
+          }
+        }
+      }
+    },
+    "producer_basis": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "target_context_sha256",
+        "project_key",
+        "project_root_sha256",
+        "source_plane",
+        "source_key",
+        "atlas_primary_source",
+        "atlas_primary_sha256",
+        "atlas_commit",
+        "native",
+        "correspondence"
+      ],
+      "properties": {
+        "version": {
+          "type": "string",
+          "const": "v1-private-provider-producer-basis"
+        },
+        "target_context_sha256": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "project_key": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1
+        },
+        "project_root_sha256": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "source_plane": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "ordinary_source",
+            "declaration_header",
+            null
+          ]
+        },
+        "source_key": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1
+        },
+        "atlas_primary_source": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "sqlite_primary",
+            "json_primary",
+            null
+          ]
+        },
+        "atlas_primary_sha256": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "atlas_commit": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "snapshot_id",
+            "canonical_payload_sha256",
+            "binding_sha256"
+          ],
+          "properties": {
+            "snapshot_id": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "minLength": 1
+            },
+            "canonical_payload_sha256": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "binding_sha256": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^[a-f0-9]{64}$"
+            }
+          }
+        },
+        "native": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "expected_frame_sha256",
+            "parent_view_sha256",
+            "full_observation_sha256",
+            "source_inventory_sha256",
+            "source_path_sha256",
+            "host_text_sha256"
+          ],
+          "properties": {
+            "expected_frame_sha256": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "parent_view_sha256": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "full_observation_sha256": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "source_inventory_sha256": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "source_path_sha256": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "host_text_sha256": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^[a-f0-9]{64}$"
+            }
+          }
+        },
+        "correspondence": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "version",
+            "capture_receipt_sha256",
+            "receipt_sha256",
+            "stored_metadata_sha256",
+            "source_policy_sha256",
+            "stored_source_identity",
+            "host_text_sha256"
+          ],
+          "properties": {
+            "version": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "enum": [
+                "v1-owned-held-source-role-correspondence",
+                null
+              ]
+            },
+            "capture_receipt_sha256": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "receipt_sha256": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "stored_metadata_sha256": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "source_policy_sha256": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "stored_source_identity": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "algorithm",
+                "role",
+                "digest"
+              ],
+              "properties": {
+                "algorithm": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "minLength": 1
+                },
+                "role": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "enum": [
+                    "atlas_source_text",
+                    "declaration_parser_input",
+                    null
+                  ]
+                },
+                "digest": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "minLength": 1
+                }
+              }
+            },
+            "host_text_sha256": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^[a-f0-9]{64}$"
+            }
+          }
+        }
+      }
+    },
+    "file_observation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "status",
+        "binding",
+        "scope",
+        "source_observed",
+        "source_label",
+        "counts",
+        "groups",
+        "unknowns",
+        "claim_boundary",
+        "actual_accepted",
+        "origin_authenticated",
+        "production_enabled",
+        "semantic_lineage",
+        "native_project_equivalent",
+        "cache_eligible",
+        "publication_authority",
+        "source_grounded_for_inspection",
+        "one_shot_edit_ready",
+        "mutation_proposed"
+      ],
+      "properties": {
+        "version": {
+          "$ref": "owned_provider_context_file_observation.schema.json#/properties/version"
+        },
+        "status": {
+          "$ref": "owned_provider_context_file_observation.schema.json#/properties/status"
+        },
+        "binding": {
+          "$ref": "owned_provider_context_file_observation.schema.json#/properties/binding"
+        },
+        "scope": {
+          "$ref": "owned_provider_context_file_observation.schema.json#/properties/scope"
+        },
+        "source_observed": {
+          "$ref": "owned_provider_context_file_observation.schema.json#/properties/source_observed"
+        },
+        "source_label": {
+          "$ref": "owned_provider_context_file_observation.schema.json#/properties/source_label"
+        },
+        "counts": {
+          "$ref": "owned_provider_context_file_observation.schema.json#/properties/counts"
+        },
+        "groups": {
+          "$ref": "owned_provider_context_file_observation.schema.json#/properties/groups"
+        },
+        "unknowns": {
+          "$ref": "owned_provider_context_file_observation.schema.json#/properties/unknowns"
+        },
+        "claim_boundary": {
+          "$ref": "owned_provider_context_file_observation.schema.json#/properties/claim_boundary"
+        },
+        "actual_accepted": {
+          "$ref": "owned_provider_context_file_observation.schema.json#/properties/actual_accepted"
+        },
+        "origin_authenticated": {
+          "$ref": "owned_provider_context_file_observation.schema.json#/properties/origin_authenticated"
+        },
+        "production_enabled": {
+          "$ref": "owned_provider_context_file_observation.schema.json#/properties/production_enabled"
+        },
+        "semantic_lineage": {
+          "$ref": "owned_provider_context_file_observation.schema.json#/properties/semantic_lineage"
+        },
+        "native_project_equivalent": {
+          "$ref": "owned_provider_context_file_observation.schema.json#/properties/native_project_equivalent"
+        },
+        "cache_eligible": {
+          "$ref": "owned_provider_context_file_observation.schema.json#/properties/cache_eligible"
+        },
+        "publication_authority": {
+          "$ref": "owned_provider_context_file_observation.schema.json#/properties/publication_authority"
+        },
+        "source_grounded_for_inspection": {
+          "$ref": "owned_provider_context_file_observation.schema.json#/properties/source_grounded_for_inspection"
+        },
+        "one_shot_edit_ready": {
+          "$ref": "owned_provider_context_file_observation.schema.json#/properties/one_shot_edit_ready"
+        },
+        "mutation_proposed": {
+          "$ref": "owned_provider_context_file_observation.schema.json#/properties/mutation_proposed"
+        }
+      }
+    }
+  }
+}

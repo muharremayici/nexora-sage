@@ -31,6 +31,13 @@ def _policy_list(raw: Any) -> list[str]:
     return [str(item) for item in raw if str(item).strip()] if isinstance(raw, list) else []
 
 
+def _covered_module_prefixes(scan_roots: list[str], prefixes: list[str]) -> bool:
+    """Every module lookup must be inside a declared recursive source scan."""
+    packages = tuple(".".join(Path(root).parts) + "." for root in scan_roots
+                     if all(part.isidentifier() for part in Path(root).parts))
+    return all(prefix.startswith(packages) for prefix in prefixes)
+
+
 def _module_to_path(module: str, module_prefixes: list[str]) -> Path | None:
     if not any(module.startswith(prefix) for prefix in module_prefixes):
         return None
@@ -390,6 +397,8 @@ def validate_layer_import_boundaries() -> dict[str, Any]:
         scope_errors.append("validation_scope.scan_roots_missing")
     if not python_module_prefixes:
         scope_errors.append("validation_scope.python_module_prefixes_missing")
+    elif not _covered_module_prefixes(scan_roots, python_module_prefixes):
+        scope_errors.append("validation_scope.module_prefix_outside_declared_roots")
     scan_paths: list[Path] = []
     for root in scan_roots:
         root_path = CODE_MAPS_DIR / root

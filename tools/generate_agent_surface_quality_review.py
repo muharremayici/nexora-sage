@@ -492,7 +492,9 @@ def _review_named_sample(sample: dict[str, Any], *, target_root: str = "") -> di
         )
         review["passed"] = all(review["checks"].values())
     if name == "test_impact":
-        has_impacted_test_item = "impacted_test_count: 0" not in body and "file:" in body and "run:" in body
+        has_impacted_test_item = ("impacted_test_count: 0" not in body and "file:" in body
+                                  and "command_example:" in body and "command_origin:" in body
+                                  and "file_argument_support:" in body)
         has_empty_result_fallback = "impacted_test_count: 0" in body and "commands:\n    []" not in body
         review["checks"]["test_impact_has_directive_and_empty_list_guard"] = (
             "directive:" in body
@@ -503,7 +505,7 @@ def _review_named_sample(sample: dict[str, Any], *, target_root: str = "") -> di
         )
         review["checks"]["test_impact_agent_eye_can_run_or_inspect_tests"] = (
             "validation:" in body
-            and "commands:" in body
+            and ("  unverified_candidate_examples:" in body or "  commands:" in body)
             and "command_contract_summary:" in body
             and "projection:" in body
             and "command_count:" in body
@@ -513,7 +515,7 @@ def _review_named_sample(sample: dict[str, Any], *, target_root: str = "") -> di
             and "source_snippets_shown:" in body
             and "test_source_snippets_attached:" in body
             and "test_source_snippets_omitted:" in body
-            and "Do not grep the whole test tree before using listed source_snippets and run commands." in body
+            and "Do not infer file selection from a command example." in body
         )
         if "impacted_test_count: 0" in body:
             review["checks"]["test_impact_empty_list_has_validation_fallback"] = (
@@ -530,13 +532,15 @@ def _review_named_sample(sample: dict[str, Any], *, target_root: str = "") -> di
     if name == "test_impact_filled":
         review["checks"]["test_impact_filled_has_openable_test_path"] = (
             'file: "src/shared/utils/text.test.ts"' in body
-            and 'run: "pnpm test src/shared/utils/text.test.ts"' in body
+            and 'command_example: "pnpm test src/shared/utils/text.test.ts"' in body
+            and 'command_origin: "generic_language_template"' in body
+            and 'file_argument_support: "not_established"' in body
             and 'pnpm test shared/utils/text.test.ts' not in body
             and 'target_file: "src/shared/utils/text.ts"' in body
             and 'target_ref: "MAIN::src/shared/utils/text.ts"' in body
         )
         review["checks"]["test_impact_filled_has_operational_next_action"] = (
-            "run_listed_tests_before_finalizing" in body
+            "verify_runner_and_file_arguments_before_running_listed_tests" in body
             and "open_files_with:" in body
             and "analysis_root + target_file or impacted_tests.file" in body
         )

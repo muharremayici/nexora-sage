@@ -1,0 +1,56 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Native review companion capture policy",
+  "description": "Finite opt-in representation capture, not primary or source authority.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "scope",
+    "representation",
+    "primary_requirement",
+    "budget_source",
+    "authority",
+    "retry",
+    "database_writes",
+    "source_admission"
+  ],
+  "properties": {
+    "version": {
+      "type": "string",
+      "const": "v1"
+    },
+    "scope": {
+      "type": "string",
+      "const": "validated_external_generation_unredirected"
+    },
+    "representation": {
+      "type": "string",
+      "const": "registered_json_companions"
+    },
+    "primary_requirement": {
+      "type": "string",
+      "const": "absent_in_read_snapshot"
+    },
+    "budget_source": {
+      "type": "string",
+      "const": "explicit_caller_byte_limits"
+    },
+    "authority": {
+      "type": "string",
+      "const": "capture_identity_only"
+    },
+    "retry": {
+      "type": "boolean",
+      "const": false
+    },
+    "database_writes": {
+      "type": "boolean",
+      "const": false
+    },
+    "source_admission": {
+      "type": "string",
+      "const": "separate_held_atlas_required"
+    }
+  }
+}

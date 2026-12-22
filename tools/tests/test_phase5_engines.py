@@ -506,3 +506,209 @@ def test_local_telemetry_records_and_maps_trace_shape():
     assert analysis["coverage_gap_label"] == "local_session_coverage_gap"
     assert "trace_origin_summary" in analysis
     assert analysis["total_captured_traces"] >= 1
+
+
+
+def _parser_report_rows(status="observed", depth="ast_normalized"):
+    return [
+        {"type": "Function", "name": "ordinary", "start": 1, "end": 1, "features": []},
+        {"type": "Meta", "name": "__file_meta__", "start": 0, "end": 0,
+         "parserStatus": status, "parserKind": "typescript_compiler_api",
+         "semanticDepth": depth, "parserDiagnosticCount": 0},
+    ]
+
+
+def _assert_unknown_parser_report(result, count):
+    assert result["status"] == "unknown"
+    assert result["returned_symbol_records"] == count
+    for field in ("reported_parser_status", "reported_parser_kind",
+                  "reported_semantic_depth", "reported_diagnostic_count"):
+        assert result[field] is None
+
+
+def test_parser_report_observed_meta_is_not_full_rule_coverage():
+    rows = _parser_report_rows()
+    rows.insert(0, {"type": "Function", "name": "__file_meta__"})
+    result = mcp_governance._parser_observation(rows)
+    assert result == {
+        "status": "reported", "reported_parser_status": "observed",
+        "reported_parser_kind": "typescript_compiler_api",
+        "reported_semantic_depth": "ast_normalized",
+        "reported_diagnostic_count": 0, "returned_symbol_records": 2,
+    }
+    assert "safe_to_apply" not in result and "complete_rule_coverage" not in result
+
+
+def test_parser_report_valid_empty_native_file_is_reported():
+    result = mcp_governance._parser_observation(_parser_report_rows()[1:])
+    assert result["status"] == "reported"
+    assert result["reported_parser_status"] == "observed"
+    assert result["returned_symbol_records"] == 0
+
+
+def test_parser_report_retains_degraded_native_state():
+    rows = _parser_report_rows("degraded", "partial_ast")
+    rows[1]["parserDiagnosticCount"] = 3
+    result = mcp_governance._parser_observation(rows)
+    assert result["status"] == "reported"
+    assert result["reported_parser_status"] == "degraded"
+    assert result["reported_semantic_depth"] == "partial_ast"
+    assert result["reported_diagnostic_count"] == 3
+
+
+def test_parser_report_retains_unavailable_native_state():
+    result = mcp_governance._parser_observation(
+        _parser_report_rows("unavailable", "unavailable")[1:])
+    assert result["status"] == "reported"
+    assert result["reported_parser_status"] == "unavailable"
+    assert result["reported_semantic_depth"] == "unavailable"
+
+
+def test_parser_report_empty_list_is_unknown_not_observed():
+    _assert_unknown_parser_report(mcp_governance._parser_observation([]), 0)
+
+
+def test_parser_report_legacy_symbol_list_does_not_infer_success():
+    _assert_unknown_parser_report(
+        mcp_governance._parser_observation(_parser_report_rows()[:1]), 1)
+
+
+def test_parser_report_duplicate_meta_is_ambiguous():
+    rows = _parser_report_rows()
+    rows.append(dict(rows[1]))
+    _assert_unknown_parser_report(mcp_governance._parser_observation(rows), 1)
+
+
+def test_parser_report_invalid_container_never_means_empty():
+    class CustomList(list):
+        pass
+    for value in (None, {}, (), "[]", CustomList(_parser_report_rows())):
+        _assert_unknown_parser_report(mcp_governance._parser_observation(value), None)
+
+
+def test_parser_report_malformed_collection_never_reports_partial_count():
+    class CustomRow(dict):
+        def get(self, *args):
+            raise AssertionError("Custom row must not be accessed")
+    for value in (None, "row", [], CustomRow()):
+        rows = [_parser_report_rows()[0], value, _parser_report_rows()[1]]
+        _assert_unknown_parser_report(mcp_governance._parser_observation(rows), None)
+
+
+def test_parser_report_missing_or_malformed_native_scalars_stay_unknown():
+    for field in ("parserStatus", "parserKind", "semanticDepth"):
+        for bad in (None, "", " ", [], False):
+            rows = _parser_report_rows()
+            rows[1][field] = bad
+            _assert_unknown_parser_report(mcp_governance._parser_observation(rows), 1)
+    rows = _parser_report_rows()
+    rows[1]["type"] = "Function"
+    _assert_unknown_parser_report(mcp_governance._parser_observation(rows), 2)
+
+
+def test_parser_report_diagnostic_counter_is_exact_nonnegative_integer():
+    for bad in (None, True, False, -1, 0.0, "0"):
+        rows = _parser_report_rows()
+        rows[1]["parserDiagnosticCount"] = bad
+        _assert_unknown_parser_report(mcp_governance._parser_observation(rows), 1)
+
+
+def test_parser_report_is_pure_and_does_not_copy_unselected_payload(monkeypatch):
+    import builtins
+    import copy
+    import json
+    import subprocess
+    rows = _parser_report_rows()
+    before = copy.deepcopy(rows)
+    class Unvisited:
+        def __repr__(self):
+            raise AssertionError("Unselected payload traversed")
+    sentinel = Unvisited()
+    rows[0]["unselected"] = sentinel
+    def forbidden(*args, **kwargs):
+        raise AssertionError("Pure projection crossed IO/parser/policy boundary")
+    monkeypatch.setattr(builtins, "open", forbidden)
+    monkeypatch.setattr(Path, "open", forbidden)
+    monkeypatch.setattr(subprocess, "run", forbidden)
+    monkeypatch.setattr(mcp_governance, "run_ast_sequencer", forbidden)
+    monkeypatch.setattr(mcp_governance, "load_effective_architecture_policy_context", forbidden)
+    result = mcp_governance._parser_observation(rows)
+    assert result["status"] == "reported" and json.loads(json.dumps(result)) == result
+    assert rows[0]["unselected"] is sentinel
+    assert {k: v for k, v in rows[0].items() if k != "unselected"} == before[0]
+    assert rows[1] == before[1]
+
+
+def _mock_parser_report_governance(monkeypatch, tmp_path, proposed, baseline):
+    target = tmp_path / "src" / "entry.ts"
+    target.parent.mkdir()
+    target.write_text("export const oldValue = 1;\n", encoding="utf-8")
+    sequenced, projected = [], []
+    original_project = mcp_governance._parser_observation
+    def sequence(path, _ext):
+        rows = baseline if path.name.startswith("temp_mcp_existing_") else proposed
+        sequenced.append(rows)
+        return rows
+    def project(rows):
+        projected.append(rows)
+        return original_project(rows)
+    def forbidden(*args, **kwargs):
+        raise AssertionError("Mocked producer must not start a native parser")
+    monkeypatch.setattr(mcp_governance, "RAW_DIR", tmp_path / "engine_raw")
+    monkeypatch.setattr(mcp_governance, "resolve_runtime_projects", lambda root: {"MAIN": root})
+    monkeypatch.setattr(mcp_governance, "load_effective_architecture_policy_context", lambda _raw: ({}, None))
+    monkeypatch.setattr(mcp_governance, "run_ast_sequencer", sequence)
+    monkeypatch.setattr(mcp_governance, "run_observed_subprocess", forbidden)
+    monkeypatch.setattr(mcp_governance, "_parser_observation", project)
+    result = validate_proposed_patch("src/entry.ts", "export const newValue = 2;\n",
+                                     workspace_root=tmp_path)
+    return result, sequenced, projected
+
+
+def test_parser_report_engine_uses_same_held_lanes_without_extra_sequence(monkeypatch, tmp_path):
+    import json
+    proposed, baseline = _parser_report_rows(), _parser_report_rows("degraded", "partial_ast")
+    result, sequenced, projected = _mock_parser_report_governance(
+        monkeypatch, tmp_path, proposed, baseline)
+    assert len(sequenced) == len(projected) == 2
+    assert sequenced[0] is proposed and sequenced[1] is baseline
+    assert projected[0] is proposed
+    assert all(left is right for left, right in zip(projected[1], baseline))
+    scope = result["parser_observation_scope"]
+    assert scope["proposed"]["reported_parser_status"] == "observed"
+    assert scope["existing"]["reported_parser_status"] == "degraded"
+    assert scope["identity_binding"] == "same_invocation_returned_metadata_only"
+    assert result["metrics"]["symbols_analyzed"] == len(proposed)
+    assert json.loads(json.dumps(result))["parser_observation_scope"] == scope
+
+
+def test_parser_report_unknown_baseline_is_not_verified_clean(monkeypatch, tmp_path):
+    result, sequenced, _ = _mock_parser_report_governance(
+        monkeypatch, tmp_path, _parser_report_rows(), [])
+    assert len(sequenced) == 2
+    _assert_unknown_parser_report(result["parser_observation_scope"]["existing"], 0)
+    assert result["parser_observation_scope"]["complete_rule_coverage"] is False
+    assert result["parser_observation_scope"]["complete_input_coverage"] is False
+
+
+def test_parser_report_pre_ast_refusal_does_not_invent_full_evaluation(monkeypatch, tmp_path):
+    def forbidden(*args, **kwargs):
+        raise AssertionError("Precheck refusal must not sequence")
+    monkeypatch.setattr(mcp_governance, "run_ast_sequencer", forbidden)
+    result = validate_proposed_patch("../outside.ts", "export const value = 1;",
+                                     workspace_root=tmp_path)
+    assert result["status"] == "FAIL"
+    assert "parser_observation_scope" not in result
+
+
+def test_parser_report_legacy_rows_preserve_previous_findings_and_no_new_gate(monkeypatch, tmp_path):
+    legacy = _parser_report_rows()[:1]
+    result, _, _ = _mock_parser_report_governance(monkeypatch, tmp_path, legacy, legacy)
+    assert result["status"] == "PASS" and result["violations"] == []
+    assert result["introduced_violation_count"] == result["resolved_violation_count"] == 0
+    scope = result["parser_observation_scope"]
+    _assert_unknown_parser_report(scope["proposed"], 1)
+    _assert_unknown_parser_report(scope["existing"], 1)
+    for field in ("complete_input_coverage", "complete_rule_coverage", "native_enforcement_verified"):
+        assert scope[field] is False
+    assert "safe_to_apply" not in scope and "full_rule_pass" not in scope

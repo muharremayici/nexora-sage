@@ -1,9 +1,14 @@
 const fs = require("fs");
 const path = require("path");
-const { diagnosticPayload: formatDiagnosticPayload } = require("../core/typescript_diagnostic_payload.cjs");
+const { loadConfigOwners, prepareConfigOwner } = require("../core/typescript_config_owner.cjs");
+const { diagnosticPayload: formatDiagnosticPayload, programDiagnosticLocations } = require("../core/typescript_diagnostic_payload.cjs");
 let ts;
 let fileSystemObservation;
+let outputOwner;
+const {loadOutputOwner} = require("../core/typescript_diagnostic_output.cjs");
 const crypto = require("crypto");
+const {resolveCollectorWorkload, syntaxScopeObservation} = require("../core/typescript_collector_workload.cjs");
+const {loadSyntaxSourceEnvelope} = require("../core/typescript_syntax_source_reader.cjs");
 
 function checkedSource(fileName, text, projectRoot) {
   return {
@@ -351,8 +356,13 @@ function observeHost(host, stage, recorder, accessFor, workspaceRoot, accessStat
   return host;
 }
 
-function boundedParseHost(workspaceRoot, recorder, projectRoot, accessState) {
-  return observeHost({ ...ts.sys, getCurrentDirectory: () => projectRoot }, "config", recorder,
+function boundedParseHost(workspaceRoot, recorder, projectRoot, accessState, owned = null) {
+  const host = { ...ts.sys, getCurrentDirectory: () => projectRoot };
+  if (owned) {
+    host.readFile = (file, encoding) => path.resolve(file) === path.resolve(owned.file)
+      ? owned.text : ts.sys.readFile(file, encoding);
+  }
+  return observeHost(host, "config", recorder,
     boundedPathAccess([{ root: workspaceRoot, scope: "workspace" }]), workspaceRoot, accessState);
 }
 
@@ -390,12 +400,93 @@ function parseArgs(argv) {
 }
 
 function diagnosticPayload(diag, projectRoot) {
-  return formatDiagnosticPayload(ts, diag, projectRoot);
+  return formatDiagnosticPayload(ts, diag, projectRoot, outputOwner?.message);
 }
 
-function collectForProject(project, projectRoot, workspaceRoot, rootConfigFile, maxDiagnostics, maxFiles, semantic, contextLimit, directoryPolicy) {
-  const tsconfig = path.join(projectRoot, rootConfigFile);
-  if (!isResolvedPathWithin(projectRoot, tsconfig) || !ts.sys.fileExists(tsconfig)) {
+// Ask the installed compiler for the directory form's config name. This
+// operation names a target without reading it or loading its project.
+function localReferenceTarget(literal, reference, projectRoot) {
+  if (typeof literal !== "string" || literal.length > 240 || typeof reference?.path !== "string") return null;
+  const relative = literal.startsWith("./") ? literal.slice(2) : literal;
+  const name = relative.endsWith("/") ? relative.slice(0, -1) : relative;
+  if (!name.split("/").every(
+    part => /^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$/.test(part) && !part.endsWith("."),
+  )) return null;
+  const declaredPath = path.resolve(projectRoot, name);
+  if (declaredPath !== path.resolve(reference.path)) return null;
+  if (relative === name && name.endsWith(".json")) return { file: name };
+  if (typeof ts.resolveProjectReferencePath !== "function") return null;
+  const resolved = ts.resolveProjectReferencePath(reference);
+  const file = normalizePath(path.relative(projectRoot, resolved));
+  if (path.resolve(path.dirname(resolved)) !== declaredPath || path.basename(resolved) !== "tsconfig.json"
+      || file.length > 240) return null;
+  return { directory: name, file };
+}
+
+function localProjectReferenceMetadata(config, parsed, projectRoot, rootConfigFile, referencesHash, displayLimit, inputLimit) {
+  const refs = config.references;
+  if (!Array.isArray(refs) || refs.length < 1 || refs.length > inputLimit
+      || refs.length !== parsed.projectReferences?.length) return {};
+  const targets = [];
+  const seen = new Set(rootConfigFile ? [rootConfigFile.toLowerCase()] : []);
+  for (let i = 0; i < refs.length; i++) {
+    const target = localReferenceTarget(refs[i]?.path, parsed.projectReferences[i], projectRoot);
+    if (!target || seen.has(target.file.toLowerCase())) return {};
+    seen.add(target.file.toLowerCase());
+    if (i < displayLimit) targets.push(target);
+  }
+  if (refs.length > 1) {
+    const identity = refs.length === 2 ? [referencesHash, targets] : [referencesHash, refs.length, targets];
+    return { local_project_reference_targets: targets,
+      local_project_reference_targets_sha256: contextHash(identity) };
+  }
+  const [target] = targets;
+  return target.directory ? { local_directory_project_reference: target }
+    : { explicit_local_project_reference: target.file };
+}
+
+// The converted config alone cannot distinguish duplicate declarations. Inspect
+// the same JSONC syntax tree used for conversion, without reading the file again.
+function readLocalReferenceConfig(file, readFile, inputLimit) {
+  const source = ts.readJsonConfigFile(file, readFile);
+  if (source.parseDiagnostics.length) return { error: source.parseDiagnostics[0] };
+  const root = source.statements[0]?.expression;
+  if (!root || !ts.isObjectLiteralExpression(root)) {
+    return ts.parseConfigFileTextToJson(file, source.text);
+  }
+  const errors = [];
+  const config = ts.convertToObject(source, errors);
+  const result = { config, error: errors[0] };
+  if (errors.length || source.statements.length !== 1) return result;
+  let referenceList;
+  for (const prop of root.properties) {
+    if (!ts.isPropertyAssignment(prop) || !ts.isStringLiteral(prop.name)) return result;
+    if (prop.name.text.toLowerCase() !== "references") continue;
+    if (prop.name.text !== "references" || referenceList || !ts.isArrayLiteralExpression(prop.initializer)) return result;
+    referenceList = prop.initializer;
+  }
+  if (referenceList) {
+    if (referenceList.elements.length > inputLimit) return result;
+    for (const entry of referenceList.elements) {
+      if (!ts.isObjectLiteralExpression(entry)) return result;
+      const paths = entry.properties.filter(prop => prop.name?.text?.toLowerCase() === "path");
+      if (paths.length !== 1 || !ts.isPropertyAssignment(paths[0]) || paths[0].name.text !== "path"
+          || !ts.isStringLiteral(paths[0].initializer)) return result;
+    }
+    result.hasReferenceList = true;
+  }
+  if (!referenceList || !referenceList.elements.length) {
+    result.emptyReferences = { declaration: referenceList ? "explicit_empty_array" : "property_absent",
+      root_text_sha256: crypto.createHash("sha256").update(source.text, "utf8").digest("hex") };
+  }
+  return result;
+}
+
+function collectForProject(project, projectRoot, workspaceRoot, rootConfigFile, maxDiagnostics, maxFiles, semantic, contextLimit, directoryPolicy, localReferenceLimit, runId, owned = null, workloadPolicy = null, sourceEnvelope = null) {
+  const tsconfig = owned ? owned.file : path.join(projectRoot, rootConfigFile);
+  const configBase = owned ? owned.base : projectRoot;
+  const displayConfig = owned ? owned.proof.config_file : normalizePath(path.relative(projectRoot, tsconfig));
+  if (!isResolvedPathWithin(owned ? workspaceRoot : projectRoot, tsconfig) || !ts.sys.fileExists(tsconfig)) {
     return {
       project,
       project_root: normalizePath(projectRoot),
@@ -408,40 +499,59 @@ function collectForProject(project, projectRoot, workspaceRoot, rootConfigFile, 
 
   const recorder = semantic ? semanticContextRecorder(contextLimit, directoryPolicy) : null;
   const parseAccess = { complete: true };
-  const parseHost = boundedParseHost(workspaceRoot, recorder, projectRoot, parseAccess);
-  const configFile = ts.readConfigFile(tsconfig, parseHost.readFile);
+  const parseHost = boundedParseHost(workspaceRoot, recorder, projectRoot, parseAccess, owned);
+  const configFile = localReferenceLimit ? readLocalReferenceConfig(tsconfig, parseHost.readFile, contextLimit)
+    : ts.readConfigFile(tsconfig, parseHost.readFile);
   if (configFile.error) {
     const diag = diagnosticPayload(configFile.error, projectRoot);
     return {
       project,
       project_root: normalizePath(projectRoot),
       status: "CONFIG_ERROR",
-      tsconfig: normalizePath(path.relative(projectRoot, tsconfig)),
+      tsconfig: displayConfig,
       diagnostics: [diag],
       summary: { total: 1, by_code: { [diag.code]: 1 }, by_category: { [diag.category]: 1 } },
     };
   }
 
   const parsed = ts.parseJsonConfigFileContent(
-    configFile.config, parseHost, projectRoot, undefined, tsconfig,
+    configFile.config, parseHost, configBase, undefined, tsconfig,
   );
   const requestedOptions = parsed.options;
   parsed.options = boundedCompilerOptions(parsed.options);
   const containedRootNames = parsed.fileNames.filter((fileName) => isResolvedPathWithin(workspaceRoot, fileName));
-  const rootNames = maxFiles > 0 ? containedRootNames.slice(0, maxFiles) : containedRootNames;
+  const projectRootNames = owned ? containedRootNames.filter((file) => isResolvedPathWithin(projectRoot, file)) : containedRootNames;
+  const rootNames = projectRootNames.slice(0, maxFiles);
+  const ownerEvidence = owned ? {
+    collector_run_id: runId, config_owner_binding: owned.proof,
+    config_parse_base: normalizePath(configBase),
+    config_root_membership: {
+      configured_roots: parsed.fileNames.length, source_project_roots: projectRootNames.length,
+      outside_source_project_roots: parsed.fileNames.length - projectRootNames.length,
+      selected_roots: rootNames.length, selected_roots_truncated: rootNames.length < projectRootNames.length,
+    },
+  } : {};
   if (!semantic) {
     const diagnostics = [];
-    const checkedFiles = [];
+    const checkedFiles = [], checkedRoots = [], guardedRows = [];
+    let visitedRoots = 0, boundaryDropped = 0, diagnosticStopped = false;
+    const sourceReader = sourceEnvelope?.prepare(project, projectRoot, rootNames,
+      file => isResolvedPathWithin(workspaceRoot, file));
     for (const fileName of rootNames) {
-      if (!isResolvedPathWithin(workspaceRoot, fileName)) continue;
-      // Hash the exact text parsed, using the same UTF-8 decoding as Atlas.
-      const content = fs.readFileSync(fileName, "utf8");
+      visitedRoots += 1;
+      if (!isResolvedPathWithin(workspaceRoot, fileName)) { boundaryDropped += 1; continue; }
+      // Preserve Node text identity; the requested guard separately hashes raw bytes.
+      const content = sourceReader ? sourceReader.read(fileName) : fs.readFileSync(fileName, "utf8");
       const sourceFile = ts.createSourceFile(fileName, content, parsed.options.target || ts.ScriptTarget.Latest, true);
       checkedFiles.push(checkedSource(fileName, content, projectRoot));
+      checkedRoots.push(fileName);
       diagnostics.push(...sourceFile.parseDiagnostics);
-      if (diagnostics.length >= maxDiagnostics) break;
+      if (outputOwner) for (const diag of sourceFile.parseDiagnostics.slice(0, Math.max(0,maxDiagnostics-guardedRows.length))) guardedRows.push(diagnosticPayload(diag, projectRoot));
+      if (diagnostics.length >= maxDiagnostics) {
+        diagnosticStopped = visitedRoots < rootNames.length; break;
+      }
     }
-    const rows = diagnostics.slice(0, maxDiagnostics).map((diag) => diagnosticPayload(diag, projectRoot));
+    const rows = outputOwner ? guardedRows : diagnostics.slice(0, maxDiagnostics).map((diag) => diagnosticPayload(diag, projectRoot));
     const byCode = {};
     const byCategory = {};
     for (const row of rows) {
@@ -452,7 +562,11 @@ function collectForProject(project, projectRoot, workspaceRoot, rootConfigFile, 
       project,
       project_root: normalizePath(projectRoot),
       status: "OK_SYNTAX_ONLY",
+      ...ownerEvidence,
       mode: "syntax",
+      scope_observation: syntaxScopeObservation({projectRoot, parsed, projectRootNames, rootNames,
+        checkedRoots, parseComplete: parseAccess.complete, boundaryDropped, diagnosticStopped,
+        diagnosticCount: diagnostics.length, emittedCount: rows.length, policy: workloadPolicy}),
       checked_source_manifest: {
         version: "v1",
         hash_basis: "sha256_utf8_source_text",
@@ -461,7 +575,7 @@ function collectForProject(project, projectRoot, workspaceRoot, rootConfigFile, 
           && parsed.errors.length === 0,
         files: checkedFiles,
       },
-      tsconfig: normalizePath(path.relative(projectRoot, tsconfig)),
+      tsconfig: displayConfig,
       diagnostics_truncated: diagnostics.length > rows.length,
       diagnostics: rows,
       summary: {
@@ -524,7 +638,7 @@ function collectForProject(project, projectRoot, workspaceRoot, rootConfigFile, 
     !emittedSources.has(file.fileName) && !selectedRoots.has(file.fileName));
   const orderedManifestFiles = [...prioritized, ...rootsWithoutDiagnostics,
     ...projectDependencies, ...projectDeclarations, ...workspaceExternals, ...outsideWorkspace];
-  const manifestFiles = maxFiles > 0 ? orderedManifestFiles.slice(0, maxFiles) : orderedManifestFiles;
+  const manifestFiles = orderedManifestFiles.slice(0, maxFiles);
   const manifestProjectSources = manifestFiles.filter((file) => projectProgramNames.has(file.fileName));
   const manifestProjectDeclarations = manifestFiles.filter((file) =>
     projectDeclarationNames.has(file.fileName));
@@ -544,8 +658,11 @@ function collectForProject(project, projectRoot, workspaceRoot, rootConfigFile, 
   if (parsed.projectReferences?.length) blockers.push("project_references_not_loaded");
   if (!parseAccess.complete) blockers.push("config_host_access_incomplete");
   if (rootNames.length !== parsed.fileNames.length) blockers.push("root_inventory_incomplete");
+  const referencesHash = contextHash(parsed.projectReferences || []);
+  const completeConfig = parsed.errors.length === 0 && parseAccess.complete;
   const context = recorder.finish({
     workspace_root: normalizePath(workspaceRoot), project_root: normalizePath(projectRoot),
+    ...ownerEvidence,
     current_directory: normalizePath(compilerHost.getCurrentDirectory()),
     process_current_directory: normalizePath(ts.sys.getCurrentDirectory()),
     use_case_sensitive_file_names: ts.sys.useCaseSensitiveFileNames,
@@ -558,14 +675,24 @@ function collectForProject(project, projectRoot, workspaceRoot, rootConfigFile, 
     selected_roots_sha256: contextHash(rootNames),
     configured_roots: parsed.fileNames.length,
     selected_roots: rootNames.length,
+    ...(!localReferenceLimit || (completeConfig && configFile.hasReferenceList)
+      ? localProjectReferenceMetadata(configFile.config, parsed, configBase, localReferenceLimit ? rootConfigFile : null, referencesHash,
+        localReferenceLimit ?? 2, localReferenceLimit ? contextLimit : 2) : {}),
+    ...(configFile.emptyReferences && completeConfig
+      && (parsed.projectReferences === undefined || parsed.projectReferences.length === 0)
+      ? { local_empty_project_references: configFile.emptyReferences } : {}),
     project_references: (parsed.projectReferences || []).length,
-    project_references_sha256: contextHash(parsed.projectReferences || []),
+    project_references_sha256: referencesHash,
     binding_blockers: blockers,
   });
+  const checkedFiles = manifestFiles.map((file) => checkedSource(file.fileName, file.text, projectRoot));
+  const locations = programDiagnosticLocations(diagnostics, rows, manifestFiles, checkedFiles, runId, project);
   return {
     project,
     project_root: normalizePath(projectRoot),
     status: "OK",
+    ...ownerEvidence,
+    ...(locations && {program_diagnostic_locations: locations}),
     mode: "semantic",
     semantic_context: context,
     checked_source_manifest: {
@@ -573,7 +700,7 @@ function collectForProject(project, projectRoot, workspaceRoot, rootConfigFile, 
       hash_basis: "sha256_utf8_source_text",
       scope: "semantic_context_not_snapshot_bound",
       complete: false,
-      files: manifestFiles.map((file) => checkedSource(file.fileName, file.text, projectRoot)),
+      files: checkedFiles,
       selected_root_files: rootNames.map((fileName) => normalizePath(path.relative(projectRoot, fileName))),
       program_project_source_files: manifestProjectSources.map((file) =>
         normalizePath(path.relative(projectRoot, file.fileName))),
@@ -592,7 +719,7 @@ function collectForProject(project, projectRoot, workspaceRoot, rootConfigFile, 
       source_files_total: sourceFiles.length,
       omitted_files: sourceFiles.length - manifestFiles.length,
     },
-    tsconfig: normalizePath(path.relative(projectRoot, tsconfig)),
+    tsconfig: displayConfig,
     diagnostics_truncated: diagnostics.length > rows.length,
     diagnostics: rows,
     summary: {
@@ -614,15 +741,18 @@ function main() {
   const codeMapsDir = path.resolve(__dirname, "..", "..");
   const configPath = path.resolve(args.config || path.join(codeMapsDir, "config", "codemaps.config.json"));
   const outputPath = path.resolve(args.out || path.join(codeMapsDir, "output", ".raw", "ts_diagnostics.json"));
-  const maxDiagnostics = Number(args.maxDiagnostics || 300);
-  const maxFiles = Number(args.maxFiles || 260);
+  const runId = String(args.requestId || "");
+  const diagnosticsPolicy = readJson(path.join(codeMapsDir, "config", "analysis_snapshot_lineage_contract.json"), null)
+    ?.artifacts?.ts_diagnostics;
+  const workload = resolveCollectorWorkload(args, diagnosticsPolicy?.collector_workload, contextHash);
+  const {maxFiles, maxDiagnostics} = workload;
   const semantic = String(args.semantic || "false").toLowerCase() === "true";
+  outputOwner = loadOutputOwner(args, runId, diagnosticsPolicy?.syntax_diagnostic_output_budget, contextHash, semantic, outputPath);
+  const sourceEnvelope = loadSyntaxSourceEnvelope(args, runId, diagnosticsPolicy?.syntax_source_byte_envelope, contextHash, semantic);
   // Both modes parse globs. The scoped enumeration guard is needed even when
   // semantic observations are disabled.
   fileSystemObservation = observeFileSystemFailures();
   ts = require("typescript");
-  const diagnosticsPolicy = readJson(path.join(codeMapsDir, "config", "analysis_snapshot_lineage_contract.json"), null)
-    ?.artifacts?.ts_diagnostics;
   const rootConfigFile = diagnosticsPolicy?.root_config_filename;
   if (typeof rootConfigFile !== "string" || !rootConfigFile
       || rootConfigFile !== path.basename(rootConfigFile)
@@ -632,6 +762,12 @@ function main() {
     throw new Error("Invalid or unavailable TypeScript root configuration filename");
   }
   const contextPolicy = diagnosticsPolicy?.semantic_context;
+  const localReport = semantic && args.observeReferenceDeclaration === "true";
+  const localReferenceLimit = localReport ? diagnosticsPolicy?.semantic_input_gaps?.local_reference_display_limit : null;
+  if (localReport && (!Number.isSafeInteger(localReferenceLimit) || localReferenceLimit < 2
+      || localReferenceLimit > contextPolicy?.max_observations)) {
+    throw new Error("Invalid or unavailable local project reference display limit");
+  }
   const directoryPolicy = diagnosticsPolicy?.atlas_resolution_inputs;
   const contextLimit = semantic ? Math.min(Number(args.maxContextEntries || contextPolicy?.max_observations),
     Number(contextPolicy?.max_observations)) : 0;
@@ -645,6 +781,7 @@ function main() {
   const workspaceRoot = path.resolve(codeMapsDir, config.workspace_root || "..");
   const variations = config.variations || {};
   const projects = {};
+  const configOwners = loadConfigOwners(args.configOwners, runId, diagnosticsPolicy);
   const requestedProjects = String(args.projects || "")
     .split(",")
     .map((value) => value.trim().toUpperCase())
@@ -669,6 +806,14 @@ function main() {
       continue;
     }
     try {
+      let owned;
+      try {
+        owned = prepareConfigOwner(configOwners, project, projectRoot, workspaceRoot, rootConfigFile, diagnosticsPolicy, runId, contextHash);
+      } catch (error) {
+        projects[project] = { project, project_root: normalizePath(projectRoot), status: "CONFIG_OWNER_UNAVAILABLE",
+          error: String(error.code || error.message), diagnostics: [], summary: { total: 0, by_code: {}, by_category: {} } };
+        continue;
+      }
       projects[project] = collectForProject(
         project,
         projectRoot,
@@ -679,8 +824,14 @@ function main() {
         semantic,
         contextLimit,
         directoryPolicy,
+        localReferenceLimit,
+        runId,
+        owned,
+        workload.policy,
+        sourceEnvelope,
       );
     } catch (error) {
+      if (outputOwner && error?.outputBudgetError) throw error;
       projects[project] = {
         project,
         project_root: normalizePath(projectRoot),
@@ -692,6 +843,9 @@ function main() {
     }
   }
 
+  if (sourceEnvelope) for (const [project, data] of Object.entries(projects)) {
+    data.source_byte_observation = sourceEnvelope.observation(project);
+  }
   const summary = {
     projects: Object.keys(projects).length,
     total_diagnostics: Object.values(projects).reduce((sum, item) => sum + Number(item.summary?.total || 0), 0),
@@ -706,8 +860,11 @@ function main() {
     meta: {
       kind: "ts_diagnostics",
       version: "v1",
-      collector_run_id: String(args.requestId || ""),
+      collector_run_id: runId,
       compiler_version: ts.version,
+      collector_workload: workload.metadata,
+      ...(sourceEnvelope && {syntax_source_byte_envelope: sourceEnvelope.meta}),
+      ...(outputOwner && {syntax_diagnostic_output_budget: outputOwner.request}),
       execution_scope: {
         requested_projects: requestedProjects.length > 0 ? requestedProjects : Object.keys(variations),
         analyzed_projects: Object.keys(projects),
@@ -723,6 +880,7 @@ function main() {
     summary,
     projects,
   };
+  if (outputOwner) { process.stdout.write(JSON.stringify(outputOwner.write(payload)) + "\n"); return; }
   fs.mkdirSync(path.dirname(outputPath), { recursive: true });
   fs.writeFileSync(outputPath, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
   process.stdout.write(JSON.stringify({ ok: true, summary }) + "\n");
@@ -730,6 +888,10 @@ function main() {
 
 try {
   main();
+} catch (error) {
+  if (!outputOwner) throw error;
+  process.stdout.write(JSON.stringify(outputOwner.failure(error)) + "\n");
+  process.exitCode = 1;
 } finally {
   if (fileSystemObservation) fileSystemObservation.restore();
 }

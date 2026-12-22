@@ -10,17 +10,22 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from tools.core.config import RAW_DIR, REPORTS_DIR, save_json_atomic, save_text_atomic
+from tools.core.config import RAW_DIR, REPORTS_DIR
+from tools.core.release_preflight_outputs import (
+    save_validation_result as save_json_atomic, save_validation_report as save_text_atomic,
+)
 from tools.core.json_io import load_json_file, load_json_object_strict
 from tools.core.pipeline_registry import (
     STEP_DIAGNOSTIC_COMMANDS,
     catalog_args_from_execution_policy,
     claim_owned_execution_plan,
     dependency_closure_for_step,
+    external_scope_contract_errors,
     normalize_step_slug,
     step_registry_from_catalog,
 )
 from tools.core.release_proof_steps import (
+    dependency_failure_mode,
     load_release_proof_scope_contract,
     load_release_proof_steps,
     load_release_proof_steps_contract,
@@ -197,6 +202,64 @@ def _claim_owned_profile_validation(policy: dict[str, Any]) -> dict[str, Any]:
         }
 
 
+def _layer_chain_producer_violations(
+    by_id: dict[str, dict[str, Any]], matrix: dict[str, Any]
+) -> list[dict[str, Any]]:
+    consumer = "pipeline_layer_chain_integrity"
+    reader = by_id[consumer]
+    validation = matrix.get("validation", {})
+    if not isinstance(validation, dict):
+        return [{"consumer": consumer, "reason": "invalid_layer_chain_contract"}]
+    artifacts = validation.get("pipeline_chain_required_artifacts")
+    producers = validation.get("pipeline_chain_required_producers")
+    for names in (artifacts, producers):
+        if (
+            not isinstance(names, list)
+            or not names
+            or any(not isinstance(name, str) or not name.strip() for name in names)
+            or len(names) != len(set(names))
+        ):
+            return [{"consumer": consumer, "reason": "invalid_layer_chain_contract"}]
+
+    required = {RAW_DIR / (name.removesuffix(".json") + ".json") for name in artifacts}
+    if len(required) != len(artifacts):
+        return [{"consumer": consumer, "reason": "invalid_layer_chain_contract"}]
+    matched: dict[Path, list[str]] = {artifact: [] for artifact in required}
+    for producer, step in by_id.items():
+        artifact = step.get("raw_artifact")
+        if artifact in matched:
+            matched[artifact].append(producer)
+
+    violations: list[dict[str, Any]] = []
+    actual_producers = set()
+    for artifact, owners in sorted(matched.items()):
+        if len(owners) != 1:
+            violations.append({
+                "consumer": consumer,
+                "artifact": artifact.name,
+                "producers": sorted(owners),
+                "reason": "layer_chain_artifact_producer_not_unique",
+            })
+            continue
+        producer = owners[0]
+        actual_producers.add(producer)
+        if producer not in reader["depends_on"] or dependency_failure_mode(reader, producer) != "blocking":
+            violations.append({
+                "consumer": consumer,
+                "artifact": artifact.name,
+                "producer": producer,
+                "reason": "layer_chain_artifact_requires_blocking_dependency",
+            })
+    if actual_producers != set(producers):
+        violations.append({
+            "consumer": consumer,
+            "missing_producers": sorted(actual_producers - set(producers)),
+            "unexpected_producers": sorted(set(producers) - actual_producers),
+            "reason": "layer_chain_producer_inventory_mismatch",
+        })
+    return violations
+
+
 def _release_proof_dag_validation() -> dict[str, Any]:
     contract = load_release_proof_steps_contract()
     steps = load_release_proof_steps()
@@ -273,6 +336,9 @@ def _release_proof_dag_validation() -> dict[str, Any]:
                         "reason": "missing_dependency_path",
                     }
                 )
+    if "pipeline_layer_chain_integrity" in by_id:
+        matrix = load_json_file(ROOT / "config" / "layer_release_matrix_contract.json", {})
+        producer_consumer_violations.extend(_layer_chain_producer_violations(by_id, matrix))
     return {
         "steps": len(steps),
         "ordered_steps": len(ordered),
@@ -297,6 +363,25 @@ def _release_proof_timeout_profile_validation(policy: dict[str, Any]) -> dict[st
             continue
         referenced_profiles.add(profile_id)
         profile = profiles.get(profile_id)
+        if isinstance(profile, dict) and profile.get("strategy") == "canonical_family_workload_v1":
+            from tools.core.operational_limits import plan_canonical_family_execution_budget
+
+            try:
+                plan_canonical_family_execution_budget(["shape"], unit_costs={},
+                                                       fixed_costs={}, policy=profile)
+                if (profile_id != "canonical_family_workload"
+                        or step.get("timeout_seconds", 0) <= 0
+                        or profile["maximum_seconds"] < step["timeout_seconds"]
+                        or profile.get("authority") != "planning_only_no_test_reuse_or_publication"
+                        or any(type(profile.get(key)) is not int or profile[key] <= 0
+                               for key in ("maximum_input_bytes", "maximum_evidence_files",
+                                           "maximum_evidence_bytes"))):
+                    raise ValueError("invalid_family_workload_budget_policy")
+            except (KeyError, TypeError, ValueError):
+                invalid_profiles.append({"step": str(step.get("id") or ""),
+                                         "timeout_profile": profile_id,
+                                         "invalid_family_workload_policy": True})
+            continue
         paths = profile.get("nested_operational_limit_paths") if isinstance(profile, dict) else None
         invalid_paths: list[str] = []
         if isinstance(paths, list):
@@ -1800,7 +1885,17 @@ def validate_pipeline_execution_contract() -> dict[str, Any]:
                     }
                 )
 
+    from tools.core.atlas_store_transfer import carry_forward_policy
+    try:
+        carry_policy = carry_forward_policy()
+        carry_contract_errors = [] if carry_policy == policy.get("external_target_atlas_carry_forward") else ["policy_owner_mismatch"]
+    except (ValueError, TypeError) as exc:
+        carry_contract_errors = [str(exc)]
     checks = [
+        _check("external_explicit_scope_contract", not external_scope_contract_errors(
+            policy, load_json_object_strict(ROOT / "config" / "governance_trace_contract.json")),
+            {"owner": "pipeline_registry.external_explicit_scope_plan", "route": "external_explicit_step_only"}),
+        _check("external_target_atlas_carry_forward_contract", not carry_contract_errors, carry_contract_errors),
         _check("pipeline_step_registry_has_steps", bool(steps), {"steps": len(steps)}),
         _check("all_steps_have_execution_contract", not missing_contract, missing_contract),
         _check("all_steps_have_invocation_contract", not missing_invocation_contract, missing_invocation_contract),

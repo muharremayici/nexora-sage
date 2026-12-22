@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import stat
 
-from tools.core.atlas_typescript_inputs import capture_auxiliary_inputs, auxiliary_context_identity
+from tools.core.atlas_typescript_inputs import capture_auxiliary_inputs, auxiliary_context_identity, _pin_owned_auxiliary_origin
 from tools.core.artifact_validator import ensure_against_schema
 from tools.core.json_io import load_json_object_strict
 from tools.core.owned_text_bridge import canonical
@@ -23,6 +23,7 @@ class OwnedDeclarationInput:
     inventory_json: str = field(repr=False)
     context_sha256: str
     policy_sha256: str
+    _capture_origin: object = field(default=None, init=False, repr=False, compare=False)
 
     def wire_source(self):
         import base64
@@ -63,5 +64,6 @@ def capture_owned_declaration(path: Path, *, root: Path) -> OwnedDeclarationInpu
         raise
     except (OSError, ValueError, UnicodeError, KeyError):
         raise OwnedDeclarationError("declaration_capture_unavailable") from None
-    return OwnedDeclarationInput(retained[0], canonical(inventory), identity,
+    captured = OwnedDeclarationInput(retained[0], canonical(inventory), identity,
         hashlib.sha256(canonical(settings).encode("utf-8")).hexdigest())
+    return _pin_owned_auxiliary_origin(captured, profile="private_owned_declaration_handoff")

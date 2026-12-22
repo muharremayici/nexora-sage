@@ -1,8 +1,16 @@
 'use strict';
-// Private compiler-host service; caller-owned synthetic fixture only, no engine activation.
+// Private compiler-host service; explicitly owned inputs only, no engine activation.
 const crypto = require('node:crypto');
 const posix = require('node:path').posix;
 const { performance } = require('node:perf_hooks');
+const { signaturePolicy, signatureRequest, declarationNavigation } = require('./ts_signature_declarations.cjs');
+const { queryOptionsPolicy, queryExternalReference, admitQueryConfig, observeQueryConfig } = require('./owned_query_config.cjs');
+const {multifilePolicy,multifileKind,validateMultifilePackages,multifileContext,observeMultifile}=require('./owned_multifile_declarations.cjs');
+const {suppliedPolicies,createCapturedProviderImage,createCapturedCompilerProviderImage,prepareCapturedProviderCoordinator}=require('./supplied_multifile_admission.cjs');
+const {admitProbeInput,createProbeIndex}=require('./owned_virtual_query_probes.cjs');
+const {admitProviderInput,createProviderObserver,freezeData}=require('./owned_provider_symbols.cjs');
+const suppliedAdmissions=new WeakMap();
+const SOURCE_ROLE_VIEW_VERSION = 'v1-private-held-provider-source-role-view';
 const ROOT = '/__sage_ts_image__';
 const PROJECT = ROOT + '/project';
 const COMPILER = ROOT + '/compiler';
@@ -53,21 +61,28 @@ function _finishOwnedText(phase) {
 
 function policyFor(input) {
     const dom=input?.version==='v3-private-react-dom-image';
-    const packaged = dom || input?.version === 'v2-private-react-package-image';
+    const supplied=input?.version==='v7-private-supplied-multifile-image';
+    const multi=supplied||input?.version==='v6-private-multifile-query-image';
+    const query=multi||input?.version==='v5-private-query-config-image';
+    const declarations=query||input?.version==='v4-private-declaration-package-image';
+    const packaged = declarations || dom || input?.version === 'v2-private-react-package-image';
     if (!exact(input, ['version', 'schema', 'default_enabled', 'production_enabled', 'lineage_enabled',
-        'profile', 'compiler_options', 'limits', 'claim_boundary', ...(packaged ? ['package_policy_sha256'] : []),...(dom?['dom_library']:[])])
-        || input.version !== (dom?'v3-private-react-dom-image':packaged ? 'v2-private-react-package-image' : 'v1-synthetic-memory-only')
-        || input.profile !== (dom?'synthetic_project_with_frozen_react_dom':packaged ? 'synthetic_project_with_frozen_react_packages' : 'synthetic_single_project_explicit_files')
+        'profile', 'compiler_options', 'limits', 'claim_boundary', ...(packaged ? ['package_policy_sha256'] : []),...(dom?['dom_library']:[]),
+        ...(query?['config_declaration','query_context_schema','external_context_mode']:[]),...(supplied?['admission_binding_schema']:[])])
+        || input.version !== (supplied?'v7-private-supplied-multifile-image':multi?'v6-private-multifile-query-image':query?'v5-private-query-config-image':declarations?'v4-private-declaration-package-image':dom?'v3-private-react-dom-image':packaged ? 'v2-private-react-package-image' : 'v1-synthetic-memory-only')
+        || input.profile !== (supplied?'captured_project_supplied_multifile_declarations':multi?'captured_project_multifile_declarations':query?'captured_project_explicit_query_roots':declarations?'synthetic_project_with_frozen_declaration_packages':dom?'synthetic_project_with_frozen_react_dom':packaged ? 'synthetic_project_with_frozen_react_packages' : 'synthetic_single_project_explicit_files')
         || input.default_enabled !== false || input.production_enabled !== false || input.lineage_enabled !== false
-        || input.schema !== (dom?'config/schemas/owned_react_dom_image.schema.json':packaged ? 'config/schemas/owned_react_image.schema.json' : 'config/schemas/typescript_input_image_experiment.schema.json')
+        || input.schema !== (supplied?'config/schemas/owned_supplied_multifile_image.schema.json':multi?'config/schemas/owned_multifile_image.schema.json':query?'config/schemas/owned_query_config_image.schema.json':declarations?'config/schemas/owned_declaration_image.schema.json':dom?'config/schemas/owned_react_dom_image.schema.json':packaged ? 'config/schemas/owned_react_image.schema.json' : 'config/schemas/typescript_input_image_experiment.schema.json')
         || packaged && !sha(input.package_policy_sha256)
         || typeof input.claim_boundary !== 'string' || !input.claim_boundary) refuse('policy_invalid');
     const limits = ['source_files', 'auxiliary_files', 'compiler_files', 'source_bytes', 'auxiliary_bytes',
         'compiler_bytes', 'source_file_bytes', 'auxiliary_file_bytes', 'compiler_file_bytes', 'directories',
         'directory_entries', 'directory_name_bytes', 'host_calls', 'metadata_bytes', 'image_bytes',
         'capture_ms', 'replay_ms', 'rss_observation_bytes'];
-    if (!exact(input.limits, limits) || limits.some(k => !Number.isSafeInteger(input.limits[k]) || input.limits[k] <= 0)
-        || !exact(input.compiler_options, ['target', 'module', 'moduleResolution', 'strict', 'noEmit',
+    if (!exact(input.limits, limits) || limits.some(k => !Number.isSafeInteger(input.limits[k]) || input.limits[k] <= 0))
+        refuse('policy_invalid');
+    if(query)queryOptionsPolicy(input,refuse,multi?'config/schemas/owned_multifile_context.schema.json':'config/schemas/owned_query_context.schema.json');
+    else if (!exact(input.compiler_options, ['target', 'module', 'moduleResolution', 'strict', 'noEmit',
             'skipLibCheck', 'types', 'lib', 'jsx']) || input.compiler_options.noEmit !== true
         || input.compiler_options.strict !== true || input.compiler_options.skipLibCheck !== false
         || !Array.isArray(input.compiler_options.types) || input.compiler_options.types.length
@@ -138,15 +153,37 @@ function admitCompilerPackageMetadata(ts, input, owner) {
 }
 
 function admitTypingPackages(wire, policy) {
+    if(policy?.version==='v4-private-supplied-multifile-packages')refuse('supplied_admission_required');
+    return admitTypingPackageBytes(wire,policy);
+}
+
+function admitSuppliedTypingPackages(wire,policy,image,context,schemas,expected){
+    const checkedImage=policyFor(image);
+    const held=suppliedPolicies(policy,checkedImage,context,schemas,expected,{refuse,hashObject,bytes});
+    const admitted=admitTypingPackageBytes(wire,policy);
+    suppliedAdmissions.set(admitted,held);
+    return admitted;
+}
+
+function admitTypingPackageBytes(wire, policy) {
+    const supplied=policy?.version==='v4-private-supplied-multifile-packages';
+    const multi=supplied||policy?.version==='v3-private-multifile-declaration-packages';
+    const declarations=multi||policy?.version==='v2-private-frozen-declaration-packages';
     if (!exact(policy,['version','schema','default_enabled','production_enabled','semantic_lineage','pins',
-        'inventory_sha256','max_files','max_bytes','max_file_bytes','required_program_paths','claim_boundary'])
-        || policy.version !== 'v1-private-frozen-react-packages' || policy.schema !== 'config/schemas/owned_react_packages.schema.json'
+        'inventory_sha256','max_files','max_bytes','max_file_bytes','required_program_paths','claim_boundary',
+        ...(multi?['max_requirements','required_resolutions']:[])])
+        || policy.version !== (supplied?'v4-private-supplied-multifile-packages':multi?'v3-private-multifile-declaration-packages':declarations?'v2-private-frozen-declaration-packages':'v1-private-frozen-react-packages')
+        || policy.schema !== (supplied?'config/schemas/owned_supplied_multifile_packages.schema.json':multi?'config/schemas/owned_multifile_packages.schema.json':declarations?'config/schemas/owned_declaration_packages.schema.json':'config/schemas/owned_react_packages.schema.json')
         || policy.default_enabled !== false || policy.production_enabled !== false || policy.semantic_lineage !== false
         || !sha(policy.inventory_sha256) || !policy.pins || Array.isArray(policy.pins)
         || ['max_files','max_bytes','max_file_bytes'].some(k=>!Number.isSafeInteger(policy[k])||policy[k]<1)
         || !Array.isArray(policy.required_program_paths) || !policy.required_program_paths.length
         || !exact(wire,['pins','files']) || canonical(wire.pins)!==canonical(policy.pins)
         || !Array.isArray(wire.files) || wire.files.length!==policy.max_files) refuse('typing_package_policy_or_roster');
+    if(declarations&&(!Object.keys(policy.pins).length||Object.entries(policy.pins).some(([name,version])=>
+        name.length>214||!/^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/.test(name)
+        ||!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(version))))refuse('declaration_package_pin_refused');
+    if(multi)multifilePolicy(policy,refuse);
     const manifest=[], entries=[], seen=new Set();let total=0;
     for(const item of wire.files){
         if(!exact(item,['path','kind','bytes','raw_sha256','host_text_sha256','role','executable_mode_bits','package','virtual_path','utf8Base64'])
@@ -161,7 +198,7 @@ function admitTypingPackages(wire, policy) {
         let host;try{host=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(raw).replace(/^\ufeff/,'');}catch{refuse('typing_package_encoding');}
         if(raw.length!==item.bytes||raw.toString('base64')!==utf8Base64||digest(raw)!==item.raw_sha256||digest(host)!==item.host_text_sha256)
             refuse('typing_package_content_changed');
-        const kind=item.path.endsWith('.d.ts')?'declaration':item.path==='package.json'?'package_manifest':/^(LICENSE|NOTICE|COPYING)/i.test(posix.basename(item.path))?'license_notice':'other';
+        const kind=multi?multifileKind(item.path,refuse):item.path.endsWith('.d.ts')?'declaration':item.path==='package.json'?'package_manifest':/^(LICENSE|NOTICE|COPYING)/i.test(posix.basename(item.path))?'license_notice':'other';
         if(item.role!==kind||(total+=raw.length)>policy.max_bytes)refuse('typing_package_role_or_budget');
         manifest.push(row);seen.add(item.virtual_path.toLowerCase());
         entries.push(Object.freeze({path:item.virtual_path,role:'auxiliary',raw:Buffer.from(raw),
@@ -172,15 +209,103 @@ function admitTypingPackages(wire, policy) {
     return Object.freeze({policy:JSON.parse(canonical(policy)),manifest:JSON.parse(canonical(manifest)),entries:Object.freeze(entries),raw_bytes:total});
 }
 
+function validateDeclarationPackages(ts, files, policy) {
+    const required=[];
+    for(const [name,version] of Object.entries(policy.pins)){
+        const root=PROJECT+'/node_modules/'+name+'/',manifest=files.get(root+'package.json');
+        const members=[...files.values()].filter(row=>row.package===name);
+        if(!manifest||members.length!==2||members.some(row=>!['declaration','package_manifest'].includes(row.kind)))
+            refuse('declaration_package_members_refused');
+        let text,value;
+        try{text=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(manifest.raw).replace(/^\ufeff/,'');value=JSON.parse(text);}
+        catch{refuse('declaration_package_manifest_refused');}
+        const tree=ts.parseJsonText(manifest.path,text),pending=[tree];
+        if(tree.parseDiagnostics.length)refuse('declaration_package_manifest_refused');
+        while(pending.length){
+            const node=pending.pop();
+            if(ts.isObjectLiteralExpression(node)){
+                const names=new Set();
+                for(const property of node.properties){
+                    if(!ts.isPropertyAssignment(property)||!ts.isStringLiteral(property.name)||names.has(property.name.text))
+                        refuse('declaration_package_manifest_refused');
+                    names.add(property.name.text);
+                }
+            }
+            ts.forEachChild(node,child=>{pending.push(child);});
+        }
+        if(!value||Array.isArray(value)||value.name!==name||value.version!==version)
+            refuse('declaration_package_identity_refused');
+        const target=value.types??value.typings,relative=typeof target==='string'?target.replace(/^\.\//,''):'';
+        const exported=value.exports?.['.']?.types;
+        if(!relative||relative!==posix.normalize(relative)||relative.startsWith('/')||/[\\:*]/.test(relative)
+            ||relative.split('/').some(part=>part==='.'||part==='..')||!relative.endsWith('.d.ts')
+            ||value.types&&value.typings&&value.types!==value.typings
+            ||exported!==undefined&&exported!==target)refuse('declaration_package_types_refused');
+        const declaration=files.get(root+relative);
+        if(!declaration||declaration.kind!=='declaration')refuse('declaration_package_types_refused');
+        const content=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(declaration.raw).replace(/^\ufeff/,'');
+        const pre=ts.preProcessFile(content,true,true);
+        if(pre.importedFiles.length||pre.typeReferenceDirectives.length||pre.referencedFiles.length||pre.libReferenceDirectives.length)
+            refuse('declaration_package_dependency_refused');
+        required.push('node_modules/'+name+'/'+relative);
+    }
+    if(canonical(required.sort())!==canonical(policy.required_program_paths.slice().sort()))
+        refuse('declaration_package_required_paths_refused');
+}
+
 function recordManifest(records) {
     return [...records.values()].map(({ path, role, raw_sha256, parser_sha256, host_sha256, size_bytes }) =>
         ({ path, role, raw_sha256, parser_sha256, host_sha256, size_bytes })).sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
 }
 
-function buildExperiment(ts, inputs, binding, policyInput, metadataInput = null, typingInput = null, preparedInput = null) {
+function buildExperiment(ts, inputs, binding, policyInput, metadataInput = null, typingInput = null, preparedInput = null, navigationPolicyInput = null, queryProbeInput = null, providerSymbolInput = null, sourceRoleViewInput = null) {
     const started = performance.now();
     const policy = policyFor(policyInput), limit = policy.limits;
-    const packaged=['v2-private-react-package-image','v3-private-react-dom-image'].includes(policy.version);
+    if (sourceRoleViewInput !== null && sourceRoleViewInput !== SOURCE_ROLE_VIEW_VERSION) refuse('source_role_view_option_refused');
+    if(queryProbeInput!==null&&navigationPolicyInput!==null)refuse('virtual_probe_profile_refused');
+    if(providerSymbolInput!==null&&(navigationPolicyInput!==null||metadataInput!==null||preparedInput!==null))refuse('provider_profile_refused');
+    const navigationPolicy = navigationPolicyInput === null ? null : signaturePolicy(navigationPolicyInput, refuse);
+    if (navigationPolicy && (policy.version !== 'v1-synthetic-memory-only' || preparedInput !== null))
+        refuse('signature_profile_refused');
+    const suppliedMode=policy.version==='v7-private-supplied-multifile-image';
+    const supplied=suppliedMode?suppliedAdmissions.get(typingInput):null;
+    if(suppliedMode&&(!supplied||hashObject(policy)!==supplied.image_policy_sha256
+        ||!inputs||typeof inputs!=='object'||!inputs.query_context
+        ||typeof inputs.query_context!=='object'||Array.isArray(inputs.query_context)
+        ||hashObject(inputs.query_context)!==supplied.query_context_sha256
+        ||hashObject(typingInput?.policy)!==supplied.package_policy_sha256
+        ||binding?.supplied_admission_sha256!==supplied.binding_sha256))
+        refuse('supplied_image_binding_refused');
+    let probe=null;
+    if(queryProbeInput!==null){
+        if(!suppliedMode||preparedInput!==null||metadataInput!==null||navigationPolicyInput!==null)
+            refuse('virtual_probe_profile_refused');
+        probe=admitProbeInput(queryProbeInput,{supplied_admission_sha256:supplied.binding_sha256,
+            query_context_sha256:supplied.query_context_sha256,image_policy_sha256:supplied.image_policy_sha256,
+            metadata_bytes:limit.metadata_bytes},{refuse,hashObject,bytes,
+                checkBudget:()=>{if(performance.now()-started>limit.capture_ms)refuse('capture_timeout');}});
+        if(binding?.query_probe_binding_sha256!==probe.binding_sha256)refuse('virtual_probe_binding_refused');
+    }
+    let provider=null, providerExpectedBasis=null, providerPinBytes=0;
+    if(providerSymbolInput!==null){
+        if(!suppliedMode)refuse('provider_profile_refused');
+        provider=admitProviderInput(providerSymbolInput,{base_runtime_binding_sha256:hashObject(binding),
+            supplied_admission_sha256:supplied.binding_sha256,query_context_sha256:supplied.query_context_sha256,
+            image_policy_sha256:supplied.image_policy_sha256,query_probe_binding_sha256:probe?.binding_sha256??null,
+            compiler_version:ts.version,compiler_source_sha256:binding.compiler_source_sha256,metadata_bytes:limit.metadata_bytes},
+            {refuse,hashObject,bytes,checkBudget:()=>{if(performance.now()-started>limit.capture_ms)refuse('capture_timeout');}});
+    }
+    if(provider && sourceRoleViewInput !== null){
+        const pin=canonical({provider_expected:providerSymbolInput.expected,expected_schema:providerSymbolInput.schemas.expected,observation_schema:providerSymbolInput.schemas.observation});
+        providerPinBytes=3*Buffer.byteLength(pin,'utf8');
+        if(provider.metadata_bytes+providerPinBytes>limit.metadata_bytes)refuse('provider_expectation_pin_budget');
+        providerExpectedBasis=freezeData(JSON.parse(pin));
+    }
+    const multiMode=suppliedMode||policy.version==='v6-private-multifile-query-image';
+    const queryMode=multiMode||policy.version==='v5-private-query-config-image';
+    if(queryMode&&metadataInput!==null)refuse('query_metadata_profile_refused');
+    const declarationPackaged=queryMode||policy.version==='v4-private-declaration-package-image';
+    const packaged=declarationPackaged||['v2-private-react-package-image','v3-private-react-dom-image'].includes(policy.version);
     if(packaged!==!!typingInput||packaged&&(hashObject(typingInput.policy)!==policy.package_policy_sha256
         ||hashObject({pins:typingInput.policy.pins,inventory:typingInput.manifest})!==typingInput.policy.inventory_sha256))refuse('typing_package_context_refused');
     const packageFiles=new Map();
@@ -193,6 +318,13 @@ function buildExperiment(ts, inputs, binding, policyInput, metadataInput = null,
             ||digest(entry.raw)!==entry.raw_sha256)refuse('typing_package_snapshot_changed');
         packageFiles.set(entry.path,entry);
     }
+    const declarationPolicy=declarationPackaged?JSON.parse(canonical(typingInput.policy)):null;
+    if(declarationPackaged){
+        if(declarationPolicy.version!==(suppliedMode?'v4-private-supplied-multifile-packages':multiMode?'v3-private-multifile-declaration-packages':'v2-private-frozen-declaration-packages'))refuse('declaration_package_profile_refused');
+        if(multiMode)validateMultifilePackages(ts,packageFiles,declarationPolicy,{project:PROJECT,refuse,
+            checkBudget:()=>{if(performance.now()-started>limit.capture_ms)refuse('capture_timeout');}});
+        else validateDeclarationPackages(ts,packageFiles,declarationPolicy);
+    }
     const metadata = metadataInput === null ? null : admitCompilerPackageMetadata(ts, metadataInput, {
         compiler_version:binding?.compiler_version,compiler_source_sha256:binding?.compiler_source_sha256,
         source_handoff_sha256:binding?.source_handoff_sha256});
@@ -201,18 +333,24 @@ function buildExperiment(ts, inputs, binding, policyInput, metadataInput = null,
         || binding.policy_sha256 !== hashObject(policy)) refuse('toolchain_or_policy_binding');
     if (!exact(binding, ['atlas_snapshot_id', 'atlas_sha256', 'producer_run_id', 'policy_sha256',
         'compiler_version', 'compiler_source_sha256', 'source_sha256', ...(metadata ? ['compiler_metadata_sha256',
-            'compiler_metadata_policy_sha256','source_handoff_sha256'] : [])]) || !sha(binding.atlas_snapshot_id) || !sha(binding.atlas_sha256)
+            'compiler_metadata_policy_sha256','source_handoff_sha256'] : []),
+            ...(queryMode?['query_context_sha256']:[]),...(suppliedMode?['supplied_admission_sha256']:[]),...(probe?['query_probe_binding_sha256']:[])]) || !sha(binding.atlas_snapshot_id) || !sha(binding.atlas_sha256)
         || !sha(binding.compiler_source_sha256)
         || typeof binding.producer_run_id !== 'string' || !binding.producer_run_id
         || !binding.source_sha256 || typeof binding.source_sha256 !== 'object') refuse('binding_invalid');
     if (metadata && (binding.compiler_metadata_sha256 !== metadata.expected.raw_sha256
         || binding.compiler_metadata_policy_sha256 !== metadata.expected.policy_sha256)) refuse('compiler_metadata_binding_refused');
-    if (!exact(inputs, ['entries', 'namespace_complete']) || inputs.namespace_complete !== true
+    if (!exact(inputs, ['entries', 'namespace_complete',...(queryMode?['query_context']:[])]) || inputs.namespace_complete !== true
         || !Array.isArray(inputs.entries)) refuse('namespace_incomplete');
+    if(queryMode&&(!inputs.query_context||typeof inputs.query_context!=='object'||Array.isArray(inputs.query_context)
+        ||!sha(binding.query_context_sha256)||hashObject(inputs.query_context)!==binding.query_context_sha256))
+        refuse('query_context_binding_refused');
+    const queryContext=queryMode?JSON.parse(canonical(inputs.query_context)):null;
     const records = new Map(), directories = new Map(), folded = new Map();
     const totals = { source_files: 0, auxiliary_files: 0, compiler_files: 0,
         source_bytes: 0, auxiliary_bytes: 0, compiler_bytes: 0 };
-    let metadataBytes = 0, contentBytes = 0, directoryEntries = 0, nameBytes = 0, disposed = false;
+    let metadataBytes = (queryMode?bytes(queryContext):0)+(probe?probe.metadata_bytes:0)+(provider?provider.metadata_bytes:0)+providerPinBytes, contentBytes = 0, directoryEntries = 0, nameBytes = 0, disposed = false;
+    if(metadataBytes>limit.metadata_bytes)refuse('query_context_metadata_budget');
     const preparedMode = preparedInput !== null;
     let ingressCheck = preparedInput?.checkTime, preparedRows = null, completed = false;
     try {
@@ -314,14 +452,18 @@ function buildExperiment(ts, inputs, binding, policyInput, metadataInput = null,
     const configPath = PROJECT + '/tsconfig.json';
     const configEntry = records.get(configPath);
     if (!configEntry || configEntry.role !== 'auxiliary') refuse('config_missing');
-    const parsedJson = ts.parseConfigFileTextToJson(configPath, configEntry.hostText);
-    const config = parsedJson.config;
-    if (parsedJson.error || !exact(config, ['files', 'compilerOptions']) || !Array.isArray(config.files) || !config.files.length
+    const multiContext=multiMode?multifileContext(ts,records,queryContext,{project:PROJECT,refuse,hashObject,checkBudget:checkTime}):null;
+    const queryConfig=queryMode?admitQueryConfig(ts,records,policy,multiContext?multiContext.legacy:queryContext,
+        {project:PROJECT,refuse,hashObject,checkBudget:checkTime}):null;
+    if(multiContext)Object.assign(queryConfig,{projectManifestRef:multiContext.projectManifestRef,contextSha256:multiContext.contextSha256});
+    const parsedJson=queryMode?null:ts.parseConfigFileTextToJson(configPath, configEntry.hostText);
+    const config=queryMode?queryConfig.config:parsedJson.config;
+    if (!queryMode&&(parsedJson.error || !exact(config, ['files', 'compilerOptions']) || !Array.isArray(config.files) || !config.files.length
         || canonical(config.compilerOptions) !== canonical(policy.compiler_options)
         || config.files.some(name => typeof name !== 'string' || name.startsWith('/') || /[\\:]/.test(name)
             || name.split('/').some(part => part === '..' || part === '.'))
-        || new Set(config.files).size !== config.files.length) refuse('config_profile_refused');
-    for (const path of config.files.map(name => strictPath(PROJECT + '/' + name))) {
+        || new Set(config.files).size !== config.files.length)) refuse('config_profile_refused');
+    for (const path of queryMode?queryConfig.rootNames:config.files.map(name => strictPath(PROJECT + '/' + name))) {
         const row = records.get(path);
         if (!row || !(row.role === 'source' || row.role === 'auxiliary' && path.endsWith('.d.ts'))) refuse('root_input_missing');
     }
@@ -334,7 +476,9 @@ function buildExperiment(ts, inputs, binding, policyInput, metadataInput = null,
             && posix.resolve(posix.dirname(row.path), name).startsWith(PROJECT + '/');
         if (!packaged && (pre.typeReferenceDirectives.length || pre.importedFiles.some(ref => !local(ref.fileName))
             || pre.referencedFiles.some(ref => !local(ref.fileName)))) refuse('external_context_refused');
-        if(packaged&&(pre.typeReferenceDirectives.length||pre.importedFiles.some(ref=>!local(ref.fileName)&&ref.fileName!=='react'&&!Object.hasOwn(typingInput.policy.pins,ref.fileName))
+        if(queryMode&&(pre.typeReferenceDirectives.length||pre.importedFiles.some(ref=>!local(ref.fileName)&&!queryExternalReference(ref.fileName))
+            ||pre.referencedFiles.some(ref=>!local(ref.fileName))))refuse('query_reference_refused');
+        if(packaged&&!queryMode&&(pre.typeReferenceDirectives.length||pre.importedFiles.some(ref=>!local(ref.fileName)&&ref.fileName!=='react'&&!Object.hasOwn(typingInput.policy.pins,ref.fileName))
             ||pre.referencedFiles.some(ref=>!local(ref.fileName))))refuse('typing_package_external_reference');
     }
     const manifest = preparedManifest || recordManifest(records);
@@ -343,25 +487,69 @@ function buildExperiment(ts, inputs, binding, policyInput, metadataInput = null,
     metadataBytes += bytes(binding) + bytes(policy);
     if (metadataBytes > limit.metadata_bytes || contentBytes + metadataBytes > limit.image_bytes) refuse('image_byte_budget');
     const imageIdentity = hashObject({ manifest, directoryManifest, policy_sha256: hashObject(policy),
-        compiler_version: ts.version, compiler_source_sha256: binding.compiler_source_sha256 });
+        compiler_version: ts.version, compiler_source_sha256: binding.compiler_source_sha256,
+        ...(queryMode?{query_context_sha256:hashObject(queryContext)}:{}),
+        ...(suppliedMode?{supplied_admission_sha256:supplied.binding_sha256}:{}),
+        ...(probe?{query_probe_binding_sha256:probe.binding_sha256}:{}),
+        ...(provider?{provider_symbol_binding_sha256:provider.binding_sha256}:{}),
+        ...(navigationPolicy ? { signature_policy_sha256: hashObject(navigationPolicy) } : {}) });
     const frozenBinding = canonical(binding), envelopeIdentity = hashObject({ imageIdentity, binding });
     const captureMs = performance.now() - started;
     checkTime();
-    function replay(expectedBinding) {
+    let providerReplayStarted=false, providerExpectationAttempt=null;
+    function replay(expectedBinding, navigationRequest = undefined) {
         if (disposed) refuse('image_disposed');
+        providerReplayStarted=true;
         if (canonical(expectedBinding) !== frozenBinding) refuse('expected_binding_mismatch');
-        const begin = performance.now(), calls = [];
+        const requested = navigationRequest === undefined ? null : signatureRequest(navigationRequest, navigationPolicy, refuse);
+        if (requested && requested.policy_sha256 !== hashObject(navigationPolicy)) refuse('signature_policy_mismatch');
+        const begin = performance.now(), calls = [], packageReads = new Map();
         let callBytes = metadataBytes, maxObservedRss = process.memoryUsage().rss;
-        function observe(operation, path = '') {
+        function checkReplayBudget() {
             if (performance.now() - begin > limit.replay_ms) refuse('replay_timeout');
             maxObservedRss = Math.max(maxObservedRss, process.memoryUsage().rss);
             if (maxObservedRss > limit.rss_observation_bytes) refuse('rss_observation_budget');
+        }
+        function observe(operation, path = '') {
+            checkReplayBudget();
             const call = { operation, path_sha256: digest(path) };
             callBytes += bytes(call); calls.push(call);
             if (calls.length > limit.host_calls || callBytes > limit.metadata_bytes) refuse('host_observation_budget');
         }
+        function chargeProbe(value){
+            checkReplayBudget();callBytes+=bytes(value);
+            if(callBytes>limit.metadata_bytes)refuse('host_observation_budget');
+        }
+        const probeIndex=probe?createProbeIndex(ts,probe,{project:PROJECT,refuse,digest,hashObject,
+            checkBudget:checkReplayBudget,charge:chargeProbe,
+            hasOwnedPath:path=>records.has(path)||directories.has(path)}):null;
+        function refuseQueryPath(operation, candidate) {
+            const string = typeof candidate === 'string';
+            const observation = {
+                version: 'v1-private-query-path-refusal', status: 'PRIVATE_QUERY_PATH_REFUSAL_NOT_ADMITTED',
+                operation, candidate_type: typeof candidate,
+                candidate_utf8_bytes: string ? Buffer.byteLength(candidate, 'utf8') : null,
+                candidate_sha256: string ? digest(candidate) : null,
+                has_backslash: string && candidate.includes('\\'), has_colon: string && candidate.includes(':'),
+                has_control_characters: string && /[\x00-\x1f]/.test(candidate),
+                host_calls_before_refusal: calls.length, metadata_bytes_before_refusal: callBytes,
+                image_sha256: imageIdentity, envelope_sha256: envelopeIdentity,
+                production_enabled: false, semantic_lineage: false, native_project_equivalent: false, cache_eligible: false
+            };
+            const error = new ImageRefusal('query_path_refused'), charge = bytes(observation);
+            // Preserve the original rejection even when no metadata allowance remains.
+            // Candidate hashes grant no path/read authority.
+            if (charge <= limit.metadata_bytes - callBytes) {
+                callBytes += charge;
+                Object.defineProperty(error, 'query_path_observation',
+                    { value: Object.freeze(observation), enumerable: true });
+            }
+            throw error;
+        }
         function query(operation, candidate) {
-            if (typeof candidate !== 'string' || /[\\:\x00-\x1f]/.test(candidate)) refuse('query_path_refused');
+            if (typeof candidate !== 'string' || /[\\:\x00-\x1f]/.test(candidate)) {
+                if(!probeIndex?.classify(operation,candidate))refuseQueryPath(operation,candidate);
+            }
             const path = posix.resolve(PROJECT, candidate);
             // The fixture owns the complete VIRTUAL '/' namespace, whose only
             // child is ROOT. Ancestor/library probes observe virtual absence,
@@ -371,6 +559,7 @@ function buildExperiment(ts, inputs, binding, policyInput, metadataInput = null,
         const readFile = name => {
             const path=query('readFile',name),entry=packageFiles.get(path);
             if(entry&&!['declaration','package_manifest'].includes(entry.kind))refuse('typing_package_unadmitted_read');
+            if(declarationPackaged&&entry||multiMode&&path===PROJECT+'/package.json')packageReads.set(path,(packageReads.get(path)||0)+1);
             return records.get(path)?.hostText;
         };
         const host = {
@@ -383,7 +572,10 @@ function buildExperiment(ts, inputs, binding, policyInput, metadataInput = null,
             getSourceFile: (name, languageVersionOrOptions) => {
                 observe('getSourceFile', name);
                 const text = readFile(name);
-                return text === undefined ? undefined : ts.createSourceFile(name, text, languageVersionOrOptions, true);
+                if(text===undefined)return undefined;
+                const file=ts.createSourceFile(name,text,languageVersionOrOptions,true);
+                probeIndex?.register(file,records.get(name),packageFiles.get(name));
+                return file;
             },
             getDefaultLibFileName: options => { observe('getDefaultLibFileName');
                 const path = compilerRoot + '/' + ts.getDefaultLibFileName(options);
@@ -395,28 +587,203 @@ function buildExperiment(ts, inputs, binding, policyInput, metadataInput = null,
             useCaseSensitiveFileNames: () => { observe('useCaseSensitiveFileNames'); return true; },
             getNewLine: () => { observe('getNewLine'); return '\n'; },
         };
-        const parsed = ts.parseJsonConfigFileContent(JSON.parse(canonical(config)), host, PROJECT, undefined, configPath);
+        let providerObserver=null;
+        try {
+        const parsed=queryMode?{fileNames:queryConfig.rootNames.slice(),options:JSON.parse(canonical(queryConfig.options)),errors:[]}:
+            ts.parseJsonConfigFileContent(JSON.parse(canonical(config)), host, PROJECT, undefined, configPath);
         if (parsed.errors.length) refuse('config_parse_failure');
         const program = ts.createProgram({ rootNames: parsed.fileNames, options: parsed.options, host });
         const diagnostics = ts.getPreEmitDiagnostics(program);
+        if(declarationPackaged&&!multiMode&&(declarationPolicy.required_program_paths.some(path=>!program.getSourceFile(PROJECT+'/'+path))
+            ||[...packageFiles.keys()].some(path=>!packageReads.get(path))))refuse('declaration_package_required_read_missing');
+        const navigation = requested ? declarationNavigation(ts, program, records, PROJECT, requested,
+            navigationPolicy, diagnostics, checkReplayBudget) : null;
         observe('replay_complete');
         const rows = diagnostics.map(diag => ({ code: diag.code, category: diag.category,
             file_sha256: diag.file ? digest(diag.file.fileName) : null,
             start: Number.isInteger(diag.start) ? diag.start : null }));
-        if (bytes(rows) + callBytes > limit.metadata_bytes) refuse('result_metadata_budget');
-        return { status: 'DIAGNOSTIC_EXPERIMENT_NOT_ADMITTED', image_sha256: imageIdentity,
+        const sourceFiles = program.getSourceFiles().map(file => ({ path_sha256: digest(file.fileName), text_sha256: digest(file.text) }));
+        if(provider)providerObserver=createProviderObserver(ts,program,records,packageFiles,provider,
+            {refuse,digest,hashObject,checkBudget:checkReplayBudget,charge:chargeProbe});
+        const multiObserved=multiMode?observeMultifile(ts,program,records,packageFiles,declarationPolicy,packageReads,queryConfig,
+            {project:PROJECT,refuse,hashObject,digest,checkBudget:checkReplayBudget,providerObserver}):null;
+        const rawQueryObservation=queryMode?observeQueryConfig(ts,program,records,queryConfig,policy,multiObserved?multiObserved.resolvedNames:Object.keys(declarationPolicy.pins),
+            {project:PROJECT,refuse,hashObject,digest,checkBudget:checkReplayBudget}):null;
+        const queryObservation=multiMode?{...rawQueryObservation,version:'v2-private-multifile-query-observation',
+            project_manifest_ref:queryConfig.projectManifestRef}:rawQueryObservation;
+        const packageObservation=multiObserved?multiObserved.observation:declarationPackaged?{
+            version:'v1-private-declaration-package-reads',status:'PRIVATE_PACKAGE_READS_NOT_ADMITTED',
+            package_policy_sha256:hashObject(declarationPolicy),inventory_sha256:declarationPolicy.inventory_sha256,
+            files:[...packageFiles].map(([path,entry])=>({path_sha256:digest(path),raw_sha256:entry.raw_sha256,
+                host_sha256:entry.host_sha256,role:entry.kind,read_count:packageReads.get(path)||0,
+                reported_source_file:!!program.getSourceFile(path)})),
+            production_enabled:false,semantic_lineage:false,native_project_equivalent:false,cache_eligible:false}:null;
+        const providerObservation=providerObserver?providerObserver.finish():null;
+        const packageReceipt=packageObservation?hashObject({image_sha256:imageIdentity,envelope_sha256:envelopeIdentity,
+            diagnostics:rows,source_files:sourceFiles,host_calls:calls,package_observation:packageObservation}):null;
+        const queryReceipt=queryObservation?hashObject({image_sha256:imageIdentity,envelope_sha256:envelopeIdentity,
+            diagnostics:rows,source_files:sourceFiles,host_calls:calls,package_read_receipt_sha256:packageReceipt,
+            query_config_observation:queryObservation}):null;
+        const probeObservation=probeIndex?probeIndex.snapshot():null;
+        const probeReceipt=probeObservation?hashObject({image_sha256:imageIdentity,envelope_sha256:envelopeIdentity,
+            diagnostics:rows,source_files:sourceFiles,host_calls:calls,package_read_receipt_sha256:packageReceipt,
+            query_config_receipt_sha256:queryReceipt,virtual_query_probe_observation:probeObservation}):null;
+        const providerReceipt=providerObservation?hashObject({image_sha256:imageIdentity,envelope_sha256:envelopeIdentity,
+            diagnostics:rows,source_files:sourceFiles,host_calls:calls,package_read_receipt_sha256:packageReceipt,
+            query_config_receipt_sha256:queryReceipt,virtual_query_probe_receipt_sha256:probeReceipt,
+            provider_symbol_observation:providerObservation}):null;
+        const programReceipt = navigation ? hashObject({ image_sha256: imageIdentity, envelope_sha256: envelopeIdentity,
+            diagnostics: rows, source_files: sourceFiles, host_calls: calls, request: requested,
+            signature_records: navigation }) : null;
+        const signatureDeclarations = navigation ? {
+            version: navigationPolicy.version, profile: navigationPolicy.profile,
+            context_ref: { atlas_snapshot_id: binding.atlas_snapshot_id, invocation_id: binding.producer_run_id,
+                image_sha256: imageIdentity, envelope_sha256: envelopeIdentity, program_receipt_sha256: programReceipt,
+                policy_sha256: hashObject(navigationPolicy) },
+            records: navigation, production_enabled: false, semantic_lineage: false,
+            native_project_equivalent: false, loaded_code_attested: false } : null;
+        const extraResultBytes=bytes(rows) + (signatureDeclarations ? bytes(signatureDeclarations) + bytes(sourceFiles) : 0)
+            + (packageObservation ? bytes(packageObservation) + bytes(sourceFiles) : 0)
+            + (queryObservation ? bytes(queryObservation) : 0)
+            + (probeObservation?bytes({virtual_query_probe_observation:probeObservation,
+                virtual_query_probe_receipt_sha256:probeReceipt}):0)
+            +(providerObservation?bytes({provider_symbol_observation:providerObservation,provider_symbol_receipt_sha256:providerReceipt}):0);
+        if(extraResultBytes+callBytes>limit.metadata_bytes) refuse('result_metadata_budget');
+        checkReplayBudget();
+        const result={ status: 'DIAGNOSTIC_EXPERIMENT_NOT_ADMITTED', image_sha256: imageIdentity,
             envelope_sha256: envelopeIdentity, diagnostics: rows, host_calls: calls,
-            source_files: program.getSourceFiles().map(file => ({ path_sha256: digest(file.fileName), text_sha256: digest(file.text) })),
+            source_files: sourceFiles,
+            ...(packageObservation?{package_observation:packageObservation,package_read_receipt_sha256:packageReceipt}:{}),
+            ...(queryObservation?{query_config_observation:queryObservation,query_config_receipt_sha256:queryReceipt}:{}),
+            ...(signatureDeclarations ? { signature_declarations: signatureDeclarations } : {}),
+            ...(probeObservation?{virtual_query_probe_observation:probeObservation,
+                virtual_query_probe_receipt_sha256:probeReceipt}:{}),
+            ...(providerObservation?{provider_symbol_observation:providerObservation,provider_symbol_receipt_sha256:providerReceipt}:{}),
             metrics: { capture_ms: captureMs, replay_ms: performance.now() - begin,
                 content_bytes: contentBytes, metadata_bytes: callBytes, max_observed_rss_bytes: maxObservedRss,
                 rss_basis: 'samples_not_peak_or_hard_limit' },
             native_project_equivalent: false, semantic_lineage: false, production_enabled: false,
             raw_image_persisted: false, loaded_code_attested: false, descendant_quiescence: 'not_established' };
+        if(!provider)return result;
+        // Selected observation has a detached output: later host access cannot mutate hashed arrays.
+        result.metrics.snapshot_metrics_basis='samples_before_detached_result_copy';
+        let charged=0,text;
+        for(;;){
+            checkReplayBudget();result.metrics.metadata_bytes=callBytes;text=canonical(result);
+            const size=Buffer.byteLength(text,'utf8');
+            if(size<=charged)break;
+            callBytes+=size-charged;charged=size;
+            if(extraResultBytes+callBytes>limit.metadata_bytes)refuse('provider_snapshot_budget');
+        }
+        const snapshot=freezeData(JSON.parse(text));checkReplayBudget();return snapshot;
+        } catch(error){
+            if(providerObserver){const observation=providerObserver.failureObservation(),size=bytes(observation);
+                if(size<=limit.metadata_bytes-callBytes){callBytes+=size;Object.defineProperty(error,'provider_symbol_failure_observation',
+                    {value:freezeData(observation),enumerable:false});}}
+            throw error;
+        } finally {providerObserver?.dispose();probeIndex?.dispose();}
+    }
+    // This optional view reads only already-held input metadata, never a Program.
+    let sourceRoleAttempt = null;
+    function observeSourceRole(sourcePathSha256, expectedJson, remainingMetadataBytes) {
+        if (disposed) refuse('image_disposed');
+        if (sourceRoleAttempt !== null) { sourceRoleAttempt.invalid = true; refuse('source_role_view_reentry'); }
+        const attempt = {invalid:false}; sourceRoleAttempt = attempt;
+        const alive = () => {
+            if (disposed) refuse('image_disposed');
+            if (sourceRoleAttempt !== attempt || attempt.invalid) refuse('source_role_view_reentry');
+        };
+        try {
+            if (arguments.length !== 3 || !sha(sourcePathSha256) || typeof expectedJson !== 'string'
+                || !Number.isSafeInteger(remainingMetadataBytes) || remainingMetadataBytes < 1
+                || remainingMetadataBytes > limit.metadata_bytes) refuse('source_role_view_input_refused');
+            const queryWireBytes = Buffer.byteLength(sourcePathSha256,'utf8') + Buffer.byteLength(expectedJson,'utf8') + bytes(remainingMetadataBytes);
+            const failureBytes = bytes({code:'source_role_view_expected_binding_mismatch'}), attemptBytes = bytes(attempt);
+            const fits = extra => Number.isSafeInteger(extra) && Number.isSafeInteger(contentBytes+metadataBytes+extra)
+                && extra <= remainingMetadataBytes && metadataBytes+extra <= limit.metadata_bytes
+                && contentBytes+metadataBytes+extra <= limit.image_bytes;
+            if (!fits(queryWireBytes+failureBytes+attemptBytes)) refuse('source_role_view_budget');
+            let expected;
+            try { expected = JSON.parse(expectedJson); } catch { alive(); refuse('source_role_view_expected_refused'); }
+            alive();
+            if (!exact(expected,['image_sha256','envelope_sha256']) || !sha(expected.image_sha256) || !sha(expected.envelope_sha256))
+                refuse('source_role_view_expected_refused');
+            if (expected.image_sha256 !== imageIdentity || expected.envelope_sha256 !== envelopeIdentity)
+                refuse('source_role_view_expected_binding_mismatch');
+            const parsedBytes = bytes(expected)+bytes(sourcePathSha256)+bytes(remainingMetadataBytes);
+            if (!fits(queryWireBytes+parsedBytes+failureBytes+attemptBytes)) refuse('source_role_view_budget');
+            let selected = null;
+            for (const [path,row] of records) {
+                const match = digest(path) === sourcePathSha256; alive();
+                if (match) {
+                    if (selected !== null) refuse('source_role_view_ambiguous');
+                    selected = {source_path_sha256:sourcePathSha256,input_role:row.role,raw_sha256:row.raw_sha256,
+                        parser_sha256:row.parser_sha256,host_sha256:row.host_sha256,size_bytes:row.size_bytes};
+                }
+            }
+            if (selected === null) refuse('source_role_view_not_found');
+            const selectedBytes = bytes(selected);
+            const result = {version:SOURCE_ROLE_VIEW_VERSION,status:'PRIVATE_HELD_IMAGE_SOURCE_ROLE_NOT_ADMITTED',scope:'held_image_input_only',
+                image_sha256:imageIdentity,envelope_sha256:envelopeIdentity,...selected,
+                program_source_file_membership:'not_evaluated',atlas_correspondence:'not_evaluated',
+                actual_accepted:false,origin_authenticated:false,production_enabled:false,semantic_lineage:false,native_project_equivalent:false,
+                cache_eligible:false,publication_authority:false,snapshot_bound:false,source_grounded_for_inspection:false,one_shot_edit_ready:false,mutation_proposed:false,
+                cost:{basis:'one_query_with_held_image_baseline_not_heap_or_aggregate_retention',owned_metadata_bytes:metadataBytes,owned_content_bytes:contentBytes,
+                    query_wire_bytes:queryWireBytes,parsed_query_bytes:parsedBytes,selection_metadata_bytes:selectedBytes,failure_metadata_bytes:failureBytes,
+                    attempt_metadata_bytes:attemptBytes,output_bytes:0,additional_metadata_bytes:0,logical_charge_bytes:0,logical_image_bytes:0,
+                    remaining_metadata_bytes:remainingMetadataBytes,metadata_limit_bytes:limit.metadata_bytes,image_limit_bytes:limit.image_bytes}};
+            const base = queryWireBytes+parsedBytes+selectedBytes+failureBytes+attemptBytes; let previous;
+            do { previous=result.cost.output_bytes; result.cost.output_bytes=bytes(result);
+                result.cost.additional_metadata_bytes=base+result.cost.output_bytes;
+                result.cost.logical_charge_bytes=metadataBytes+result.cost.additional_metadata_bytes;
+                result.cost.logical_image_bytes=contentBytes+result.cost.logical_charge_bytes;
+            } while (previous !== result.cost.output_bytes);
+            if (!fits(result.cost.additional_metadata_bytes)) refuse('source_role_view_budget');
+            alive(); const output = freezeData(result); alive(); return output;
+        } finally { if (sourceRoleAttempt === attempt) sourceRoleAttempt = null; }
+    }
+    // Only actual held-image facts can pin the existing receipt expected frame.
+    function prepareProviderReceiptExpected(remainingMetadataBytes) {
+        if(disposed)refuse('image_disposed');
+        if(providerReplayStarted)refuse('provider_expectation_after_replay');
+        if(providerExpectationAttempt!==null){providerExpectationAttempt.invalid=true;refuse('provider_expectation_reentry');}
+        const attempt={invalid:false};providerExpectationAttempt=attempt;
+        const alive=()=>{if(disposed)refuse('image_disposed');if(providerReplayStarted)refuse('provider_expectation_after_replay');if(attempt.invalid)refuse('provider_expectation_reentry');};
+        try{
+            if(arguments.length!==1||!providerExpectedBasis||!Number.isSafeInteger(remainingMetadataBytes)||remainingMetadataBytes<1||remainingMetadataBytes>limit.metadata_bytes)refuse('provider_expectation_input_refused');
+            const required=[];
+            for(const path of new Set([...queryContext.source_roots,...queryContext.ambient_roots,...declarationPolicy.required_program_paths])){
+                const full=strictPath(PROJECT+'/'+path),row=records.get(full);
+                if(!row||row.role==='compiler')refuse('provider_expectation_required_path_unavailable');
+                required.push(digest(full));alive();
+            }
+            required.sort();
+            if(!required.length||new Set(required).size!==required.length)refuse('provider_expectation_required_path_unavailable');
+            const expected={version:'v2-private-query-receipt-expected',metadata_bytes:limit.metadata_bytes,
+                image_sha256:imageIdentity,envelope_sha256:envelopeIdentity,query_probe_binding_sha256:probe?.binding_sha256??null,
+                required_path_sha256:required,...providerExpectedBasis};
+            const expectedBytes=bytes(expected),rosterBytes=bytes(required),failureBytes=bytes({code:'provider_expectation_required_path_unavailable'});
+            const base=bytes(remainingMetadataBytes)+2*rosterBytes+2*expectedBytes+failureBytes+bytes(attempt);
+            const out={version:'v1-private-prepared-provider-receipt-expectation',status:'PRIVATE_PROVIDER_EXPECTATION_PREPARED_NOT_EXECUTED',
+                expected,native_expected_frame_sha256:hashObject(expected),origin_authenticated:false,program_executed:false,
+                production_enabled:false,semantic_lineage:false,native_project_equivalent:false,cache_eligible:false,publication_authority:false,
+                cost:{basis:'one_pre_replay_query_with_held_image_baseline_not_heap_or_aggregate_retention',owned_metadata_bytes:metadataBytes,owned_content_bytes:contentBytes,
+                    provider_pin_reservation_bytes:providerPinBytes,query_bytes:bytes(remainingMetadataBytes),required_roster_bytes:rosterBytes,expected_frame_bytes:expectedBytes,
+                    failure_metadata_bytes:failureBytes,attempt_metadata_bytes:bytes(attempt),output_bytes:0,additional_metadata_bytes:0,logical_charge_bytes:0,logical_image_bytes:0,
+                    remaining_metadata_bytes:remainingMetadataBytes,metadata_limit_bytes:limit.metadata_bytes,image_limit_bytes:limit.image_bytes}};
+            let previous;do{previous=out.cost.output_bytes;out.cost.output_bytes=bytes(out);out.cost.additional_metadata_bytes=base+out.cost.output_bytes;
+                out.cost.logical_charge_bytes=metadataBytes+out.cost.additional_metadata_bytes;out.cost.logical_image_bytes=contentBytes+out.cost.logical_charge_bytes;
+            }while(previous!==out.cost.output_bytes);
+            if(out.cost.additional_metadata_bytes>remainingMetadataBytes||out.cost.logical_charge_bytes>limit.metadata_bytes||out.cost.logical_image_bytes>limit.image_bytes)refuse('provider_expectation_budget');
+            alive();const result=freezeData(out);alive();return result;
+        }finally{if(providerExpectationAttempt===attempt)providerExpectationAttempt=null;}
     }
     ingressCheck = null;
     const instance = Object.freeze({ replay, dispose() { disposed = true; records.clear(); directories.clear();if(preparedMode)folded.clear(); },
         summary: Object.freeze({ image_sha256: imageIdentity, envelope_sha256: envelopeIdentity,
-            content_bytes: contentBytes, metadata_bytes: metadataBytes, file_count: records.size }) });
+            content_bytes: contentBytes, metadata_bytes: metadataBytes, file_count: records.size }),
+        ...(sourceRoleViewInput === null ? {} : {observeSourceRole}),
+        ...(sourceRoleViewInput !== null && provider !== null ? {prepareProviderReceiptExpected} : {}) });
     completed = true;return instance;
     } finally {
         preparedInput = null;ingressCheck = null;preparedRows?.clear();
@@ -424,8 +791,8 @@ function buildExperiment(ts, inputs, binding, policyInput, metadataInput = null,
     }
 }
 
-function createExperiment(ts, inputs, binding, policyInput, metadataInput = null, typingInput = null) {
-    return buildExperiment(ts,inputs,binding,policyInput,metadataInput,typingInput);
+function createExperiment(ts, inputs, binding, policyInput, metadataInput = null, typingInput = null, navigationPolicyInput = null, queryProbeInput = null, providerSymbolInput = null, sourceRoleViewInput = null) {
+    return buildExperiment(ts,inputs,binding,policyInput,metadataInput,typingInput,null,navigationPolicyInput,queryProbeInput,providerSymbolInput,sourceRoleViewInput);
 }
 
 // Closed flat metadata definitions only; nested producer refs are validated by
@@ -503,5 +870,24 @@ function createPreparedCompilerExperiment(ts,inputs,binding,policyInput,owner,ad
     }
 }
 
-module.exports = { createExperiment, ImageRefusal, hashObject, admitCompilerPackageMetadata, compilerMetadataPolicyFor, admitTypingPackages,
+function createCapturedProviderExperiment(ts,compilerSourceSha,packet){
+    return createCapturedProviderImage(ts,compilerSourceSha,packet,capturedProviderService(packet));
+}
+function createCapturedProviderCompilerExperiment(ts,compilerSourceSha,envelope){
+    return createCapturedCompilerProviderImage(ts,compilerSourceSha,envelope,capturedProviderService(envelope.base_packet));
+}
+function capturedProviderService(packet){
+    const started=performance.now();
+    return {project:PROJECT,compiler:COMPILER,refuse,hashObject,bytes,digest,freezeData,
+        checkBudget:()=>{const p=Object.getOwnPropertyDescriptor(packet,'image_policy')?.value,l=p&&Object.getOwnPropertyDescriptor(p,'limits')?.value;
+            const ms=l&&Object.getOwnPropertyDescriptor(l,'capture_ms')?.value;if(!Number.isSafeInteger(ms)||ms<1||performance.now()-started>ms)refuse('capture_timeout');},
+        admit:admitSuppliedTypingPackages,
+        create:(api,inputs,binding,policy,admitted,provider)=>createExperiment(api,inputs,binding,policy,null,admitted,null,null,provider,SOURCE_ROLE_VIEW_VERSION)};
+}
+function preparePrivateProviderCoordinator(ts,compilerSourceSha,envelope,preflightJson,remainingMetadataBytes){
+    const p=envelope&&Object.getOwnPropertyDescriptor(envelope,'base_packet');
+    if(!p||!Object.hasOwn(p,'value')||!p.value||typeof p.value!=='object'||Array.isArray(p.value))refuse('coordinator_data_refused');
+    return prepareCapturedProviderCoordinator(ts,compilerSourceSha,envelope,preflightJson,remainingMetadataBytes,capturedProviderService(p.value));
+}
+module.exports = { createExperiment, createCapturedProviderExperiment, createCapturedProviderCompilerExperiment, preparePrivateProviderCoordinator, ImageRefusal, hashObject, admitCompilerPackageMetadata, compilerMetadataPolicyFor, admitTypingPackages, admitSuppliedTypingPackages,
     _copyDecodeOwnedText, _finishOwnedText, createPreparedCompilerExperiment };

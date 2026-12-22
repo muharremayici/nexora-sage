@@ -18,7 +18,6 @@ from tools.validate_exception_honesty import (
     _ast_fingerprint,
     _iter_exception_handlers,
     _semantic_handler_identity,
-    validate_exception_honesty,
 )
 
 
@@ -141,7 +140,7 @@ class ExceptionHonestyTests(unittest.TestCase):
             self.assertEqual(list(Path(directory).glob("cm_tmp_*.tmp")), [])
 
     def test_critical_generic_exceptions_are_observed_or_declared(self):
-        result = validate_exception_honesty()
+        result = exception_honesty.build_validation()
         self.assertEqual(result["summary"]["status"], "PASS")
         self.assertEqual(result["summary"]["blocking_unobserved_generic"], 0)
         self.assertEqual(result["summary"]["semantic_handler_policy_unmatched_or_ambiguous"], 0)

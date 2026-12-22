@@ -31,7 +31,7 @@ class JSONSelectionLimitError(ValueError):
 
 
 class _JSONStreamPathSelector:
-    """Validate a JSON stream while retaining only one exact object-member path.
+    """Validate a JSON stream while retaining selected exact object-member paths.
 
     Unselected strings are scanned in blocks, not collected. Duplicate keys on
     the selected lineage are ambiguous; the selected value uses the strict
@@ -48,6 +48,8 @@ class _JSONStreamPathSelector:
         self.capture = None
         self.capture_bytes = 0
         self.selected = None
+        self.selections = {}
+        self.retained_selected_bytes = 0
 
     def _peek(self):
         if self.offset == len(self.buffer):
@@ -60,7 +62,7 @@ class _JSONStreamPathSelector:
         self.offset += len(piece)
         if self.capture is not None:
             self.capture_bytes += len(piece.encode("utf-8"))
-            if self.capture_bytes > self.limit:
+            if self.retained_selected_bytes + self.capture_bytes > self.limit:
                 raise JSONSelectionLimitError("Selected JSON value exceeds the storage record budget.")
             self.capture.write(piece)
         return piece
@@ -124,11 +126,16 @@ class _JSONStreamPathSelector:
 
     def _value(self, path):
         self._space()
-        if path == ():
+        if path == () or type(path) is int:
             self.capture, self.capture_bytes = io.StringIO(), 0
             try:
                 self._value(None)
-                self.selected = self.capture.getvalue()
+                captured = self.capture.getvalue()
+                if type(path) is int:
+                    self.selections[path] = captured
+                    self.retained_selected_bytes += self.capture_bytes
+                else:
+                    self.selected = captured
             finally:
                 self.capture.close()
                 self.capture = None
@@ -140,17 +147,19 @@ class _JSONStreamPathSelector:
             if self._peek() == "}":
                 self._take(1)
                 return
-            matched = False
+            matched = set()
             while True:
                 self._space()
                 key = self._string(keep=bool(path))
                 self._space()
                 self._expect(":")
-                selected = bool(path) and key == path[0]
-                if selected and matched:
+                selected = bool(path) and (key in path if isinstance(path, dict) else key == path[0])
+                if selected and key in matched:
                     raise DuplicateJSONKeyError("Duplicate member on the selected JSON path.")
-                matched = matched or selected
-                self._value(path[1:] if selected else None)
+                if selected:
+                    matched.add(key)
+                child = (path[key] if isinstance(path, dict) else path[1:]) if selected else None
+                self._value(child)
                 self._space()
                 separator = self._exact(1)
                 if separator == "}":
@@ -211,6 +220,39 @@ def select_json_object_path(stream, path: tuple[str, ...], *, chunk_size: int, m
     return loads_json_strict(selector.selected) if selector.selected is not None else None
 
 
+def select_json_object_paths(stream, paths: tuple[tuple[str, ...], ...], *,
+                             chunk_size: int, max_value_bytes: int) -> tuple[dict, int]:
+    """Select a finite nonoverlapping roster with one parser and aggregate cap.
+
+    Returns found values keyed by exact paths and their raw selected UTF-8 byte
+    total. Missing paths are absent, distinct from a selected JSON null. The
+    byte cap bounds selection, not complete caller handoff or physical heap.
+    """
+    if (type(paths) is not tuple or not paths or any(type(p) is not tuple or not p
+            or any(type(key) is not str for key in p) for p in paths)):
+        raise ValueError('Exact non-empty JSON object-member paths are required.')
+    if type(chunk_size) is not int or chunk_size < 1 or type(max_value_bytes) is not int or max_value_bytes < 1:
+        raise ValueError('JSON selection budgets must be positive integers.')
+    if len(json.dumps(paths, ensure_ascii=False).encode('utf-8')) > max_value_bytes:
+        raise JSONSelectionLimitError('JSON selection roster exceeds the storage record budget.')
+    trie = {}
+    for index, path in enumerate(paths):
+        branch = trie
+        for offset, key in enumerate(path):
+            if key in branch and (type(branch[key]) is int or offset == len(path) - 1):
+                raise ValueError('Duplicate or overlapping JSON selection paths.')
+            if offset == len(path) - 1:
+                branch[key] = index
+            else:
+                branch = branch.setdefault(key, {})
+    selector = _JSONStreamPathSelector(stream, chunk_size, max_value_bytes)
+    selector._value(trie)
+    selector._space()
+    if selector._peek():
+        raise ValueError('Trailing data after the JSON document.')
+    return {paths[i]: loads_json_strict(value) for i, value in selector.selections.items()}, selector.retained_selected_bytes
+
+
 class _HashingBinaryReader(io.RawIOBase):
     """Hash only bytes delivered to the decoder; do not own the source handle."""
 
@@ -246,3 +288,16 @@ def select_json_object_path_with_sha256(stream, path: tuple[str, ...], *,
     with io.TextIOWrapper(io.BufferedReader(reader, buffer_size=chunk_size), encoding="utf-8-sig", newline="") as text:
         value = select_json_object_path(text, path, chunk_size=chunk_size, max_value_bytes=max_value_bytes)
     return value, digest.hexdigest()
+
+
+def select_json_object_paths_with_sha256(stream, paths: tuple[tuple[str, ...], ...], *,
+                                        chunk_size: int, max_value_bytes: int) -> tuple[dict, str, int]:
+    """Retain roster projections and the digest of that one complete raw read."""
+    if type(chunk_size) is not int or chunk_size < 1:
+        raise ValueError('JSON selection chunk budget must be a positive integer.')
+    digest = hashlib.sha256()
+    reader = _HashingBinaryReader(stream, digest)
+    with io.TextIOWrapper(io.BufferedReader(reader, buffer_size=chunk_size), encoding='utf-8-sig', newline='') as text:
+        values, selected_bytes = select_json_object_paths(text, paths,
+            chunk_size=chunk_size, max_value_bytes=max_value_bytes)
+    return values, digest.hexdigest(), selected_bytes

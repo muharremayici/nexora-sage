@@ -3,6 +3,8 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+import subprocess
+from argparse import Namespace
 from pathlib import Path
 
 import pytest
@@ -33,6 +35,82 @@ def _valid_attempt(target: Path, run_id: str, *, audit: str = "{}") -> None:
         conn.execute("INSERT INTO state_payloads VALUES ('atlas', 'atlas-sha', 42, 'inline_json', NULL, 0, 'now')")
 
 
+@pytest.mark.parametrize("case", [
+    "no_audit", "audit", "missing_audit", "outer_waiver", "missing_admission", "missing_request",
+    "carrier_kind", "run", "root", "request", "plan", "policy", "shadow_bytes", "manifest_field",
+    "pipeline_fail", "pipeline_run", "atlas", "preflight", "skip_preflight", "nonzero",
+    "legacy", "refinalize",
+])
+def test_external_scope_generation_promotion(tmp_path, case):
+    from dataclasses import replace
+    from tools.core import external_execution_scope as scope
+    from tools.tests.test_external_execution_scope import scope_args, scope_plan
+    target = tmp_path / "target"
+    _valid_attempt(target, "previous")
+    finalize_external_target_generation(target, "previous", exit_code=0)
+    before = (target / "current.json").read_bytes()
+    run_id = "sage-run-synthetic"
+    _valid_attempt(target, run_id)
+    raw = target / "generations" / run_id / ".raw"
+    audit = case in {"audit", "missing_audit", "outer_waiver"}
+    request = scope.build_external_scope_request(run_id=run_id, canonical_root=(target / "repo").resolve(),
+                                               args=scope_args(), preflight_required=case != "skip_preflight")
+    plan = scope_plan(request, audit=audit)
+    payload = {"status": "PASS", "run_id": run_id, "external_generation_scope": {"status": "CONFIRMED", **plan}}
+    data = json.dumps(payload).encode()
+    (raw / "pipeline_run_receipt.json").write_bytes(data)
+    admission = scope.admit_scope_for_promotion(request, payload, payload, hashlib.sha256(data).hexdigest())
+    if not audit or case in {"missing_audit", "outer_waiver"}:
+        (raw / "audit_report.json").unlink()
+    if case in {"preflight", "skip_preflight"}:
+        (raw / "external_target_preflight.json").unlink()
+    if case == "atlas":
+        # Remove the required primary, not an open Windows database file.
+        from contextlib import closing
+        with closing(sqlite3.connect(raw / "codemaps.db")) as conn:
+            conn.execute("DELETE FROM state_payloads WHERE name = 'atlas'")
+            conn.commit()
+    if case == "missing_admission":
+        admission = None
+    if case == "missing_request":
+        request = None
+    if case == "carrier_kind":
+        admission = {}
+    if case == "run":
+        admission = replace(admission, run_id="foreign")
+    if case == "root":
+        admission = replace(admission, target_sha256="b" * 64)
+    if case == "request":
+        admission = replace(admission, request_sha256="b" * 64)
+    if case in {"plan", "policy"}:
+        # Tamper a stable native/shadow plan field; admission must refuse before finalization.
+        payload["external_generation_scope"][case + "_sha256"] = "b" * 64
+        with pytest.raises(ValueError):
+            scope.admit_scope_for_promotion(request, payload, payload, hashlib.sha256(data).hexdigest())
+        return
+    if case == "shadow_bytes":
+        (raw / "pipeline_run_receipt.json").write_bytes(data + b"\n")
+    if case == "manifest_field":
+        mf = raw.parent / "generation.json"
+        m = json.loads(mf.read_bytes());m["external_generation_scope"] = payload["external_generation_scope"]
+        mf.write_text(json.dumps(m));admission = None
+    if case in {"pipeline_fail", "pipeline_run"}:
+        payload["status" if case == "pipeline_fail" else "run_id"] = "FAILED" if case == "pipeline_fail" else "foreign"
+        changed = json.dumps(payload).encode();(raw / "pipeline_run_receipt.json").write_bytes(changed)
+        admission = replace(admission, shadow_sha256=hashlib.sha256(changed).hexdigest())
+    options = dict(execution_scope_request=request, execution_scope_admission=admission, require_audit=False)
+    if case == "legacy":
+        options = {}
+    result = finalize_external_target_generation(target, run_id, exit_code=7 if case == "nonzero" else 0, **options)
+    expected = "VALIDATED" if case in {"no_audit", "audit", "skip_preflight", "refinalize"} else "FAILED" if case == "nonzero" else "VALIDATION_FAILED"
+    assert result["state"] == expected
+    if expected != "VALIDATED":
+        assert (target / "current.json").read_bytes() == before
+    if case == "refinalize":
+        with pytest.raises(ValueError):
+            finalize_external_target_generation(target, run_id, exit_code=0, **options)
+
+
 def test_only_exact_validated_generation_becomes_current(tmp_path: Path) -> None:
     target = tmp_path / "target"
     _valid_attempt(target, "sage-run-good")
@@ -45,6 +123,46 @@ def test_only_exact_validated_generation_becomes_current(tmp_path: Path) -> None
     assert current == target / "generations" / "sage-run-good"
     assert resolved_pointer == pointer
     assert reason == "validated_current"
+
+
+@pytest.mark.parametrize("command", ["run", "watch"])
+@pytest.mark.parametrize("has_current", [False, True])
+def test_preflight_timeout_closes_exact_generation(tmp_path, monkeypatch, capsys, command, has_current):
+    import codemaps
+
+    monkeypatch.setattr(codemaps, "CODE_MAPS_DIR", tmp_path)
+    target_dir = tmp_path / "output" / "external_targets" / "fixture"
+    source = target_dir / "repo"
+    source.mkdir(parents=True)
+    pointer = target_dir / "current.json"
+    previous = None
+    if has_current:
+        _valid_attempt(target_dir, "sage-run-good")
+        finalize_external_target_generation(target_dir, "sage-run-good", exit_code=0)
+        previous = pointer.read_bytes()
+
+    monkeypatch.setattr(codemaps, "_target_output_slug", lambda path: "fixture")
+    env = {"CODEMAPS_TARGET_ROOT": str(source)}
+    monkeypatch.setattr(codemaps, "_target_root_env", lambda args: env)
+    calls = []
+
+    def timeout(cmd, env=None):
+        calls.append(cmd)
+        raise subprocess.TimeoutExpired(cmd, 3)
+
+    monkeypatch.setattr(codemaps, "run_command", timeout)
+    args = Namespace(target_root=str(source))
+    run = codemaps.cmd_run if command == "run" else codemaps.cmd_watch
+    assert run(args) == 124
+    assert len(calls) == 1 and calls[0][1] == str(codemaps.EXTERNAL_TARGET_PREFLIGHT)
+    run_id = env["CODEMAPS_EXTERNAL_RUN_ID"]
+    manifest_path = target_dir / "generations" / run_id / "generation.json"
+    manifest = json.loads(manifest_path.read_bytes())
+    assert manifest["run_id"] == run_id and manifest["state"] == "FAILED"
+    assert manifest["non_promotion_reason"] == "external_target_preflight_timeout"
+    assert manifest["exit_code"] == 124 and manifest["finished_at"]
+    assert str(manifest_path) in capsys.readouterr().err
+    assert (pointer.read_bytes() if pointer.exists() else None) == previous
 
 
 def test_failed_or_corrupt_attempt_cannot_replace_current(tmp_path: Path) -> None:
@@ -333,3 +451,107 @@ def test_generation_history_keeps_current_inside_manifest_scan_budget(
         and "validated_current" in row["roles"]
         for row in payload["history"]
     )
+
+
+def test_recorded_diagnostic_cross_process_inspection(tmp_path):
+    """The reader starts without producer objects, the SDK or the original source file."""
+    import subprocess
+    import sys
+    from tools.tests.test_external_target_preflight_cli import _build_current_atlas_generation
+    from tools.core.artifact_store import get_adaptive_timeout
+    from tools.core.typescript_inspection_evidence import (
+        FIELD, begin_diagnostic, collect_diagnostic, completed_diagnostic, request_diagnostic,
+    )
+
+    key = "src/App.tsx"
+    text = '// fixture\r\n"\U0001f600"; const wrong: number = "x";\r\n'
+    channel = tmp_path / "private"
+    channel.mkdir()
+    outputs = tmp_path / "output" / "external_targets"
+
+    def start(generation, target):
+        request_diagnostic(channel, generation, target, "WEB::" + key)
+        request, writer = begin_diagnostic(channel, generation / ".raw")
+        def finish():
+            root = target / "packages" / "web"
+            (root / "src").mkdir()
+            (root / key).write_bytes(text.encode("utf-8"))
+            (root / "tsconfig.json").write_text(json.dumps({
+                "files": [key], "compilerOptions": {"noLib": True, "types": []}}), encoding="utf-8")
+            collect_diagnostic(channel, request, writer, root)
+            result = completed_diagnostic(channel, request)
+            assert result is not None
+            # The parent retains its own channel key. Structurally valid modified coordinates must fail.
+            response_file = channel / "result.json"
+            envelope = json.loads(response_file.read_bytes())
+            envelope["receipt"]["location"]["column_utf16"] += 1
+            response_file.write_text(json.dumps(envelope), encoding="utf-8")
+            assert completed_diagnostic(channel, request) is None
+            from tools.core.typescript_inspection_evidence import diagnostic_for_promotion
+            assert diagnostic_for_promotion(envelope["receipt"], request["run"], request["active_sha256"]) is None
+            assert diagnostic_for_promotion(result, "foreign-generation", request["active_sha256"]) is None
+            assert completed_diagnostic(channel, {**request, "run": "previous-generation"}) is None
+            return result
+        return {("WEB", key): writer}, finish
+
+    target, _, namespace, generation = _build_current_atlas_generation(
+        tmp_path, app_text=text, outputs=outputs, diagnostic=start)
+    # A later working tree edit must not move the recorded coordinate.
+    (target / "packages" / "web" / key).write_text("export {};\n", encoding="utf-8")
+    reader = """
+import json, sys
+from pathlib import Path
+from tools.mcp import server
+from tools.core.typescript_inspection_evidence import FIELD
+server.BASE_DIR = Path(sys.argv[1])
+target = sys.argv[2]
+def query(key, fmt='json'):
+    return server.inspect_file(key, format=fmt, target_root=target, evidence_focus='typescript_diagnostic')
+def no_compiler(*a, **kw):
+    raise AssertionError('inspection invoked the compiler')
+from tools.engines import react_frontier_intelligence
+react_frontier_intelligence._run_ts_collector = no_compiler
+if sys.argv[3] == "normal":
+    for fmt in ("brief", "json"):
+        value = server.inspect_file('WEB::src/App.tsx', format=fmt, target_root=target)
+        if fmt == "json":
+            assert json.loads(value)[FIELD]["code"] == "TS2322"
+        else:
+            assert "Recorded TypeScript diagnostic TS2322" in value, value[-1800:]
+print(json.dumps([json.loads(query('WEB::src/App.tsx')), query('WEB::src/App.tsx', 'brief'),
+                  json.loads(query('ADMIN::src/App.tsx')), json.loads(query('src/App.tsx'))]))
+"""
+    def inspect(mode="focus"):
+        res = subprocess.run([sys.executable, "-B", "-X", "utf8", "-c", reader, str(tmp_path), str(target), mode],
+                             capture_output=True, timeout=get_adaptive_timeout(120))
+        assert res.returncode == 0, res.stderr.decode("utf-8", "replace")[-2400:]
+        return json.loads(res.stdout.decode("utf-8").splitlines()[-1])
+    details, brief, foreign, ambiguous = inspect("normal")
+    observation = details[FIELD]
+    assert details["edit_authority"] == "not_granted"
+    assert (observation["code"], observation["line"], observation["column_utf16"], observation["start_utf16"]) == (
+        "TS2322", 2, 13, 24)
+    assert observation["scope"] == "recorded_analysis_text"
+    assert "TS2322" in brief and "line 2, column 13" in brief and "analysis snapshot" in brief
+    assert foreign[FIELD] == {"status": "UNAVAILABLE", "reason": "diagnostic_selection_mismatch"}
+    assert ambiguous[FIELD]["reason"] == "exact_project_file_required"
+    manifest_file = generation / "generation.json"
+    manifest = json.loads(manifest_file.read_bytes())
+    historical = manifest[FIELD]
+    historical["location"]["column_utf16"] += 1
+    manifest_file.write_text(json.dumps(manifest), encoding="utf-8")
+    assert inspect()[0][FIELD] == {"status": "UNAVAILABLE", "reason": "validated_external_generation_required"}
+    # Same selection and text in a new promoted generation. An extra pointer field is not a producer record.
+    _build_current_atlas_generation(tmp_path, run_id="sage-run-next", app_text=text, outputs=outputs)
+    pointer_file = namespace / "current.json"
+    pointer = json.loads(pointer_file.read_bytes())
+    pointer[FIELD] = historical
+    pointer_file.write_text(json.dumps(pointer), encoding="utf-8")
+    assert inspect()[0][FIELD] == {"status": "UNAVAILABLE", "reason": "generation_diagnostic_not_recorded"}
+
+
+def test_generation_locator_compatibility_exports():
+    from tools.core import external_generation_locator as locator, external_target_generation as generations
+    for name in ("RUN_ID_RE", "external_target_output_slug", "_run_dir",
+                 "_strict_json", "resolve_current_external_target_generation"):
+        assert getattr(generations, name) is getattr(locator, name)

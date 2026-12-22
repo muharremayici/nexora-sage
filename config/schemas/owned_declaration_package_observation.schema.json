@@ -1,0 +1,93 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "status",
+    "package_policy_sha256",
+    "inventory_sha256",
+    "files",
+    "production_enabled",
+    "semantic_lineage",
+    "native_project_equivalent",
+    "cache_eligible"
+  ],
+  "properties": {
+    "version": {
+      "type": "string",
+      "const": "v1-private-declaration-package-reads"
+    },
+    "status": {
+      "type": "string",
+      "const": "PRIVATE_PACKAGE_READS_NOT_ADMITTED"
+    },
+    "package_policy_sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "inventory_sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "files": {
+      "type": "array",
+      "minItems": 2,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "path_sha256",
+          "raw_sha256",
+          "host_sha256",
+          "role",
+          "read_count",
+          "reported_source_file"
+        ],
+        "properties": {
+          "path_sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "raw_sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "host_sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "package_manifest",
+              "declaration"
+            ]
+          },
+          "read_count": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "reported_source_file": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "production_enabled": {
+      "type": "boolean",
+      "const": false
+    },
+    "semantic_lineage": {
+      "type": "boolean",
+      "const": false
+    },
+    "native_project_equivalent": {
+      "type": "boolean",
+      "const": false
+    },
+    "cache_eligible": {
+      "type": "boolean",
+      "const": false
+    }
+  }
+}

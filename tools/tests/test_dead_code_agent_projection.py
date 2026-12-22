@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import subprocess
 from copy import deepcopy
 from pathlib import Path
 from unittest.mock import patch
@@ -12,6 +13,72 @@ from tools import inspect_target
 from tools.core import dead_code_intent_review
 from tools.engines.dead_code_detector import DeadCodeDetector
 from tools.mcp import server
+
+
+def test_graphql_comments_do_not_hide_unreferenced_exports(tmp_path: Path) -> None:
+    from tools.engines.generate_atlas import _file_parser_evidence, _normalize_polyglot_symbols
+
+    function = "export function performExport() { return 1; }"
+    sources = {
+        "plain/mutation.ts": function,
+        "jsdoc/mutation.ts": "/** DocumentNode with gql`query Q { id }` */\n" + function,
+        "inline/mutation.ts": function.replace("return", "/* TypedDocumentNode */ return"),
+        "literal/mutation.ts": 'const hint = "gql` TypedDocumentNode";\n' + function,
+        "line/mutation.ts": "// graphql`DocumentNode\n" + function,
+        "lookalike/mutation.ts": "const storeDocumentNodeHint = true;\n" + function,
+        "tag/mutation.ts": "export const performExport = gql`mutation Save { save }`;",
+        "type/mutation.ts": 'import type { DocumentNode as Doc } from "graphql";\n'
+                            "export const performExport: Doc = makeDoc();",
+        "code/fragments/fragments.ts": "export const userDocument = graphql`fragment U on User { id }`;",
+        "comment/fragments/fragments.ts": "/** DocumentNode */\nexport function helper() {}",
+    }
+    paths = []
+    for relative, source in sources.items():
+        path = tmp_path / relative
+        path.parent.mkdir(parents=True)
+        path.write_bytes(source.encode("utf-8"))
+        paths.append(str(path))
+    parser = Path(__file__).resolve().parents[1] / "engines" / "ast_sequencer.cjs"
+    parsed = json.loads(subprocess.check_output(["node", str(parser), "--batch-json", *paths],
+                                                encoding="utf-8", timeout=60))
+    detector = DeadCodeDetector(cache_path=tmp_path / "project-cache.json")
+    detector.projects = {"FIXTURE": tmp_path}
+    files = {}
+    for relative, source in sources.items():
+        raw = parsed[str(tmp_path / relative)]
+        assert next(s for s in raw if s["name"] == "__file_meta__")["parserStatus"] == "observed"
+        symbols = _normalize_polyglot_symbols(raw, source, "typescript")
+        files[relative] = {
+            "language": "typescript", "symbols": symbols,
+            "parser_evidence": _file_parser_evidence(raw, "typescript"),
+            "features": sorted({f for symbol in symbols for f in symbol.get("features", [])}),
+            "exports": [s for s in symbols if s.get("exported")],
+        }
+        # Keep the fixture source isolated from the developer's snapshot database.
+        detector._file_content_cache["FIXTURE", relative] = source
+    analysis = detector._analyze_project_exports(
+        project="FIXTURE", project_data={"files": files}, imported_files_for_project=set(),
+        namespace_imported_files_for_project=set(), propagated_consumed_for_project=set(),
+        public_export_chain_files=set(), public_export_chain_symbols=set(), all_imported_names=set(),
+        symbol_usage_files_for_project={},
+    )
+    ordinary_exports = {(path, "performExport") for path in sources if path.split("/")[0] in {
+        "plain", "jsdoc", "inline", "literal", "line", "lookalike"
+    }} | {("comment/fragments/fragments.ts", "helper")}
+    assert analysis["dead"] == []
+    assert {(row["file"], row["symbol"]) for row in analysis["unresolved_reachability"]} == ordinary_exports
+    for row in analysis["unresolved_reachability"]:
+        assert row["status"] == "UNKNOWN"
+        assert row["mutation_proposed"] is False
+        assert row["evidence"]["semantic_depth"] == "ast_normalized"
+    assert {(r["file"], r["reason"]) for r in analysis["compatibility_exclusions"]} >= {
+        ("tag/mutation.ts", "graphql_document_surface"), ("type/mutation.ts", "graphql_document_surface")
+    }
+    assert any(r["file"] == "code/fragments/fragments.ts" and r["rule_id"] == "graphql_fragment_contracts"
+               for r in analysis["contract_registry_exclusions"])
+    assert detector._match_contract_registry("FIXTURE", "comment/fragments/fragments.ts", "userDocument", set()) is None
+    # Historical Atlas rows retain their previous raw-source compatibility behavior.
+    assert detector._is_graphql_document_surface("FIXTURE", "jsdoc/mutation.ts")
 
 
 def _create_inspection_db(raw_dir: Path, dead_code_payload: dict | None) -> None:

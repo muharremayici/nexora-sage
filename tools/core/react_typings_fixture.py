@@ -188,3 +188,79 @@ def read_react_typings_fixture(root, *, payload=None, materialize=True, deadline
         error = ReactFixtureInputError('fixture_bundle_invalid')
         error.inputs = deepcopy(inputs)
         raise error from None
+
+
+def select_typing_package_wire(captured, inventory, policy, *, expected_inventory_sha256, image_limits):
+    """Project an explicit selection from one held capture; never acquire inputs.
+
+    Independent expected inventory binds the supplied capture metadata. This
+    selection does not authenticate capture origin or revalidate payload bytes.
+    The existing immutable Node admission owns content/encoding checks.
+    """
+    try:
+        wire, observation = captured['wire'], captured['observation']
+        _require(isinstance(wire, dict) and isinstance(wire.get('files'), list)
+                 and observation.get('status') == 'FIXTURE_INPUTS_VERIFIED',
+                 'fixture_selection_capture_required')
+        pins, rows = wire['pins'], wire['files']
+        _require(isinstance(pins, dict) and isinstance(expected_inventory_sha256, str)
+                 and len(expected_inventory_sha256) == 64, 'fixture_selection_capture_identity')
+        metadata = [{key: value for key, value in row.items() if key != 'utf8Base64'} for row in rows]
+        full_identity = hashlib.sha256(canonical({'pins': pins, 'inventory': metadata}).encode()).hexdigest()
+        _require(full_identity == expected_inventory_sha256 == observation['inventory_sha256']
+                 and type(observation['files']) is int and observation['files'] == len(rows)
+                 and type(observation['bytes']) is int
+                 and observation['bytes'] == sum(row['bytes'] for row in metadata),
+                 'fixture_selection_capture_identity')
+        _require(isinstance(inventory, list) and bool(inventory)
+                 and all(type(policy[key]) is int and policy[key] > 0
+                         for key in ('max_files', 'max_bytes', 'max_file_bytes')),
+                 'fixture_selection_policy')
+        _require(policy['max_files'] == len(inventory)
+                 and policy['max_files'] <= image_limits['auxiliary_files']
+                 and policy['max_bytes'] <= image_limits['auxiliary_bytes']
+                 and policy['max_file_bytes'] <= image_limits['auxiliary_file_bytes'],
+                 'fixture_selection_budget')
+        _require(all(policy.get(flag) is False for flag in
+                     ('default_enabled', 'production_enabled', 'semantic_lineage')),
+                 'fixture_selection_authority')
+        selected_pins = policy['pins']
+        _require(isinstance(selected_pins, dict) and bool(selected_pins)
+                 and all(pins.get(name) == version for name, version in selected_pins.items()),
+                 'fixture_selection_pins')
+        selected_hash = hashlib.sha256(canonical({'pins': selected_pins, 'inventory': inventory}).encode()).hexdigest()
+        _require(selected_hash == policy['inventory_sha256'], 'fixture_selection_inventory')
+        held = {}
+        for raw, meta in zip(rows, metadata, strict=True):
+            key = (meta['package'], meta['path'])
+            _require(key not in held, 'fixture_selection_duplicate')
+            held[key] = (raw, meta)
+        selected, seen, virtuals, total = [], set(), set(), 0
+        for expected in inventory:
+            key = (expected['package'], expected['path'])
+            virtual = expected['virtual_path'].casefold()
+            _require(key not in seen and virtual not in virtuals, 'fixture_selection_duplicate')
+            _require(key in held and held[key][1] == expected, 'fixture_selection_member')
+            _require(expected['package'] in selected_pins and expected['kind'] == 'regular'
+                     and expected['executable_mode_bits'] is False
+                     and (expected['path'] == 'package.json' and expected['role'] == 'package_manifest'
+                          or expected['path'].endswith(('.d.ts', '.d.cts'))
+                          and expected['role'] == 'declaration'),
+                     'fixture_selection_role')
+            size = expected['bytes']
+            _require(type(size) is int and 0 <= size <= policy['max_file_bytes'],
+                     'fixture_selection_budget')
+            total += size
+            _require(total <= policy['max_bytes'], 'fixture_selection_budget')
+            _require(isinstance(held[key][0].get('utf8Base64'), str), 'fixture_selection_payload_required')
+            selected.append(deepcopy(held[key][0]))
+            seen.add(key)
+            virtuals.add(virtual)
+        _require(total == policy['max_bytes']
+                 and {row['package'] for row in selected} == set(selected_pins),
+                 'fixture_selection_inventory')
+        return {'pins': deepcopy(selected_pins), 'files': selected}
+    except ReactFixtureInputError:
+        raise
+    except (KeyError, TypeError, ValueError, AttributeError):
+        raise ReactFixtureInputError('fixture_selection_invalid') from None

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import json
 import sys
 import tempfile
@@ -33,6 +34,45 @@ from tools.orchestrators.watchdog import CodeMapsHandler
 
 def _check(name: str, passed: bool, details: dict[str, Any] | None = None) -> dict[str, Any]:
     return {"name": name, "passed": bool(passed), "details": details or {}}
+
+
+
+def _atlas_surgical_scope_contract(source: str) -> dict[str, bool]:
+    """Check declared legacy call compatibility without importing Atlas."""
+    signature_compatible = False
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError, TypeError):
+        tree = None
+    if tree is not None:
+        functions = [
+            node for node in tree.body
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.name == "generate_atlas"
+        ]
+        if len(functions) == 1 and isinstance(functions[0], ast.FunctionDef):
+            function = functions[0]
+            args = function.args
+            defaults = args.defaults
+            legacy_defaults = defaults[:3]
+            signature_compatible = (
+                not function.decorator_list
+                and not args.posonlyargs
+                and [item.arg for item in args.args[:3]]
+                == ["stale_projects", "dry_run", "surgical_files"]
+                and len(defaults) == len(args.args)
+                and len(legacy_defaults) == 3
+                and all(isinstance(item, ast.Constant) for item in legacy_defaults)
+                and legacy_defaults[0].value is None
+                and legacy_defaults[1].value is False
+                and legacy_defaults[2].value is None
+                and all(item is not None for item in args.kw_defaults)
+            )
+    return {
+        "signature_compatible": signature_compatible,
+        "scope_marker_present": "Atlas surgical file scope" in source,
+        "update_marker_present": "Surgically updating atlas" in source,
+    }
 
 
 def _step_slugs(step_names: set[str]) -> set[str]:
@@ -283,13 +323,12 @@ def run_validation() -> dict[str, Any]:
 
     generate_atlas_text = (CODE_MAPS_DIR / "tools" / "engines" / "generate_atlas.py").read_text(encoding="utf-8")
     orchestrator_text = (CODE_MAPS_DIR / "tools" / "orchestrators" / "orchestrator.py").read_text(encoding="utf-8")
+    atlas_surgical_contract = _atlas_surgical_scope_contract(generate_atlas_text)
     checks.append(
         _check(
             "atlas_engine_accepts_surgical_file_scope",
-            "def generate_atlas(stale_projects=None, dry_run=False, surgical_files=None)" in generate_atlas_text
-            and "Atlas surgical file scope" in generate_atlas_text
-            and "Surgically updating atlas" in generate_atlas_text,
-            {},
+            all(atlas_surgical_contract.values()),
+            atlas_surgical_contract,
         )
     )
     checks.append(

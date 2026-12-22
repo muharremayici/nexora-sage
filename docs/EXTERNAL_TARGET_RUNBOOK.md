@@ -97,7 +97,35 @@ Use `--target-root` to analyze another folder without copying SAGE into that fol
 python .\sage.py run --full --target-root "<absolute-path-to-target-repo>"
 ```
 
-SAGE runs a preflight automatically before the external target analysis. To skip only that preflight:
+SAGE runs a preflight automatically before external target analysis. Its progress
+log reports standalone startup on stderr with `[PREFLIGHT_STARTUP]`. Each marker
+starts the named phase and gives seconds since the first preflight imports. The
+interval to the next marker measures that phase. `engine_ready` ends this clock;
+subsequent engine timings have their own origin. During a fresh standalone preflight, `workspace_aliases_deferred` means the
+producer will read scoped alias maps from the configuration files its inventory
+admits. The receipt carries each map's config file and scope root. When preflight
+is explicitly skipped, runtime configuration still discovers workspace aliases.
+MAIN resolution, repository topology and selected-project policies are timed separately. The engine log shows when scope
+resolution, manifest discovery, package ownership, inventory,
+analysis projection and receipt persistence start. Elapsed times are cumulative.
+If the preflight subprocess times out, `run` and `watch` return 124. Read the
+last phase for that run ID and the generation manifest named in the error. The
+manifest records `FAILED` and `external_target_preflight_timeout`. Previously
+validated results stay current.
+
+The inventory reads each admitted directory once. If a listing fails, the
+repository and selected-project inventories are marked truncated and the target
+observation identity is incomplete. Directories named `node_modules` or
+`.pytest_cache` are pruned at any depth. A root-only exclusion such as `dist` applies at the
+repository root. A nested `dist` can still contribute inputs. Path-boundary
+counts cover the entries encountered during this walk. If the running copy is
+inside another SAGE installation within the target, that host installation's
+`output` directory is also excluded. Host identity uses package metadata and
+both CLI entrypoints. Its source directories remain eligible, as do ordinary
+nested `output` directories. An `output` link to another directory receives no
+host-output exclusion.
+
+To skip only that preflight:
 
 ```powershell
 python .\sage.py run --full --target-root "<absolute-path-to-target-repo>" --skip-target-preflight
@@ -514,3 +542,153 @@ The target repository agent should not need:
 - raw artifact paths,
 - architecture profile nicknames,
 - internal graph node identifiers unless `brief_debug` is explicitly requested.
+
+
+### Native Atlas carry-forward
+
+For SQLite external generations, the compiled child may reuse the Atlas data group
+from a closed, manifest-bound current generation. CacheManager admits only an exact
+v2 envelope: complete preflight input identity, the same effective project selection,
+canonical source/configuration inputs and a bounded declared local parser/runtime
+profile. Legacy or incomplete envelopes stay cold; identical Atlas bytes alone do
+not grant reuse. Explicit force/refresh still requests fresh execution.
+
+ArtifactStore transfers the canonical Atlas/commit, relational file/search records
+and stored source snapshots in one destination transaction. Original source times
+and source/destination origins remain distinct. Audit, TypeScript diagnostics,
+governance, leases and other derived results are not transferred. This operation
+does not promote current.json or establish a consumer execution PASS. Native run
+progress records MISS/REFUSED/TRANSFERRED separately from actual executor reuse.
+The runtime identity model describes the ordinary declared local installation,
+not resident-code or hostile-host attestation.
+
+
+### Checked syntax and auxiliary declarations
+
+A complete checked-syntax manifest may bind a canonical same-project declaration
+through the captured Atlas auxiliary-input inventory. Declaration suffixes come
+from the existing declaration suffix authority. This lane compares the exact
+syntax reader's UTF-8 text with its BOM preserved against raw_sha256; the semantic
+host-text hash may remove a BOM and is not interchangeable. Conflicting indexed
+and auxiliary identities refuse; an ordinary source cannot borrow this fallback.
+
+The full checked-root inventory and complete-manifest gates remain required.
+The 260-file execution limit is unchanged. Partial syntax, missing input identity
+or a matching count does not establish full project syntax, type safety or runtime
+correctness. Historical BLOCKED receipts are preserved.
+
+
+### Collector compatibility workload
+
+The lineage contract's collector_workload record owns the count defaults:
+260 roots per selected project, 250 diagnostics for the pipeline and 300 for the
+standalone collector. The existing operational-limit owner supplies the pipeline's
+90-second invocation timeout. Valid explicit selections are recorded with their
+entrypoint; they do not qualify a larger workload profile.
+
+Python sends its resolved policy identity and effective limits; Node checks the
+same central record before compiler/config acquisition and echoes that context.
+Missing-valued, zero, negative, fractional or non-finite count arguments refuse
+instead of selecting all roots. The parent refuses a mismatched response context.
+
+Syntax scope_observation records pre-cap, selected and checked root-name sequence
+identities from the same config parse, with stop reasons. It does not rescan the
+target, duplicate source text, reconstruct an old omitted roster or change the
+complete-manifest/source-binding gates. Semantic Program exposure keeps its
+existing meaning. These compatibility counts and declared timeout do not supply
+source/output-byte guarantees, calibrated timing or full-project safety.
+
+### Ordinary first-read raw byte observation
+
+New ordinary Atlas file rows can carry source_raw_identity under the source
+snapshot store policy. This is separate from source_text_identity: the latter
+still identifies UTF-8-ignore decoded text and declares raw_disk_identity as
+not_observed. Raw identity records the byte count and SHA-256 from the same
+single forward acquisition that supplies that text, plus its decoded-text
+SHA-256 relation. UTF-8 decoding, BOM, newlines and legacy Atlas hash behavior
+are preserved. The reader uses chunks from the existing observation buffer;
+when that buffer is unavailable it uses standard-library buffering and leaves
+the raw observation unavailable. This is buffering, not a file-size limit.
+
+The held capture relation is private and is never serialized. Only metadata
+is staged through the normal Atlas/SQLite owner. Missing, private, failed or
+mismatched observations stay unavailable; legacy rows need no backfill.
+Stat size and snapshot text length cannot stand in for this raw role.
+The raw and text digests may differ when invalid UTF-8 bytes are ignored.
+
+This observation grants no source/output byte cap, complete compiler scope,
+atomic filesystem snapshot, cache admission or semantic confidence. It does
+not change collector limits or start a target run. New metadata appears only
+when an independently authorized normal Atlas production processes the file.
+
+
+### Optional syntax-source byte envelope (internal)
+
+The collector can accept an explicit internal syntax request built from held
+Atlas ordinary raw identities and captured canonical auxiliary declarations.
+Normal calls without that request retain their existing count/deadline contract;
+no production or larger profile is activated. A requested guard never falls
+back to unbounded source reads. Semantic mode refuses this syntax-only contract.
+
+The invoking owner serializes one temporary request and binds its exact byte
+extent, digest, run, policy and explicit buffering window. The child validates
+the whole selected-root read plan before opening its first syntax source.
+Payload allowance is the sum of expected raw lengths; source I/O allowance adds
+one growth-sentinel byte per planned read. Empty files have zero payload bytes
+and one probe byte, not unlimited input. Safe arithmetic includes every probe.
+
+One forward acquisition supplies raw hashing and the unchanged Node UTF-8 text.
+Growth, shrinkage, raw mismatch, unavailable I/O or descriptor-close failure
+cannot produce a successful manifest entry. Partial/failed resource observations
+are explicit. The parent verifies context and per-file outcomes; raw byte
+agreement cannot rescue an Atlas decoded-text mismatch, conflicting roles or an
+incomplete checked-source manifest. Legacy/private raw metadata stays unavailable.
+
+This bounds only the requested syntax source reads and their handoff. Config,
+library, preceding Frontier scan, AST/heap, formatting, output/transport capacity
+and parent serialization need separate qualification. The request window is
+buffering, not a production capacity ceiling. No cache or semantic admission,
+historical-proof promotion, target replay or time saving is implied.
+
+
+### Optional syntax diagnostic output budget (internal)
+The internal _output_budget request is explicit and syntax-only. Its five
+positive safe integers separately bound one complete decoded UTF-8 message,
+visited message-chain nodes, escaped native JSON artifact bytes (including its
+final newline), JSON nesting, and the writer/reader buffer. No capacity default
+or public switch is added. Source-envelope requests remain independent.
+The shared lexical formatter preserves the installed TypeScript chain grammar;
+it refuses incomplete messages and unsupported Unicode instead of truncating.
+The writer stages one complete JSON object, flushes/closes it, and promotes it
+only on success. A fixed-shape terminal observation binds the native byte count,
+digest and request. The invoking owner refuses failed/missing/mismatching
+terminals before selecting any file, then performs one bounded read with an EOF
+sentinel and independently checks the body, context and emitted message sizes.
+Failure reports unavailable diagnostic counts in primary, full and readiness
+summaries. Older states still require integer counts. Prior valid output and
+bounded failed stages remain evidence; failures do not carry the success field
+that authorizes managed persistence.
+Each requested invocation has a separate native artifact; parent rejection cannot
+replace the previous managed result. Native-wire bytes/digest describe the child output, not the enriched managed
+artifact. This guard does not bound generic subprocess capture, parent store
+serialization, compiler/config input, AST/heap or CPU, and grants no lineage,
+semantic, cache, complete-coverage, larger-profile or production admission.
+
+### Sanctuary Oracle execution evidence
+
+Oracle reports separate `native_validation` from `broken_imports`. An empty
+finding list is not compiler-success evidence. Nonzero compiler exits remain
+failed even when no file diagnostic can be parsed; timeout, execution error,
+empty/unsupported input selection and missing snapshot/scope binding remain
+incomplete. Known static failures are retained independently.
+
+A PASS describes only the SAGE-owned compiler's declared Sanctuary projection.
+It does not establish a full target build, complete compiler-input closure,
+runtime behavior or target-native validation. The report retains the generated
+configuration's semantic digest, project/source paths and the pipeline's Atlas
+snapshot/scope identity. Artifact freshness and human authority still require
+their existing checks. These identity tags locate the preceding analysis; they
+do not prove that the compiler read an immutable copy of every Atlas input.
+Legacy PASS reports without native execution evidence
+are exposed as incomplete by the shared report reader; retained files are not
+rewritten or upgraded.

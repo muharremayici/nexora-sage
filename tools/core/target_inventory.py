@@ -3,9 +3,10 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import sys
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 from tools.core.json_syntax import loads_json_strict
 from tools.core.inventory_classification import (
@@ -16,7 +17,7 @@ from tools.core.inventory_classification import (
     new_inventory_classification_state as _inventory_classification_state,
     record_inventory_classification as _record_inventory_classification,
 )
-from tools.core.target_repository_trust import is_target_path_contained
+from tools.core.target_repository_trust import classify_target_path
 
 
 TARGET_OBSERVATION_IDENTITY_ALGORITHM = "path-kind-size-mtime-config-content-sha256-v1"
@@ -80,18 +81,53 @@ def _analysis_source_policy(
     return source_extensions, compound_suffixes, template_extensions
 
 
-def _has_skipped_ancestor(
-    relative: Path,
+def _inventory_entries(
+    root: Path,
     skip: set[str],
     root_only_skip: set[str],
-) -> bool:
-    for depth, part in enumerate(relative.parts[:-1]):
-        lowered = part.lower()
-        if lowered not in skip:
-            continue
-        if lowered not in root_only_skip or depth == 0:
-            return True
-    return False
+    excluded_roots: set[Path],
+    path_boundary_state: dict[str, Any] | None,
+) -> Iterator[tuple[Path, bool]]:
+    """Enumerate eligible entries once, retaining pathlib's order for capped inventories."""
+    def scan(directory: Path, destination: Path, children: list[tuple[Path, Path]]) -> Iterator[tuple[Path, bool]]:
+        # Sibling listings can run between admission and descent, including on mutable checkouts.
+        if directory.resolve(strict=True) != destination:
+            classify_target_path(root, directory, state=path_boundary_state)
+            raise OSError(f"Inventory directory changed before traversal: {directory}")
+        # glob suppresses directory listing errors, which would mark a partial walk complete.
+        for path in directory.iterdir():
+            boundary = classify_target_path(root, path, state=path_boundary_state)
+            if not boundary["contained"]:
+                continue
+            resolved = Path(boundary["resolved_path"])
+            if excluded_roots and (resolved in excluded_roots or excluded_roots.intersection(resolved.parents)):
+                continue
+            is_dir = path.is_dir()
+            if is_dir:
+                name = path.name.lower()
+                if name in skip and (name not in root_only_skip or directory == root):
+                    continue
+                if not path.is_symlink():
+                    # Windows junctions may be valid internal aliases, but must never form a cycle.
+                    if resolved != path.absolute() and any(resolved == parent.resolve() for parent in path.parents):
+                        raise OSError(f"Cycle in inventory directory: {path}")
+                    children.append((path, resolved))
+            yield path, is_dir
+
+    pending = [[(root, root.resolve())]]
+    while pending:
+        next_groups = []
+        for directory, destination in pending.pop():
+            children = []
+            yield from scan(directory, destination, children)
+            if children:
+                # 3.11 rglob descends one child at a time; later versions emit sibling listings together.
+                if sys.version_info < (3, 12):
+                    next_groups.extend([child] for child in children)
+                else:
+                    next_groups.append(children)
+        # 3.13 changed pathlib's recursive selector from a forward walk to a LIFO stack.
+        pending.extend(reversed(next_groups) if sys.version_info < (3, 13) else next_groups)
 
 
 def source_inventory(
@@ -209,26 +245,7 @@ def source_inventory(
             }
         )
     try:
-        for path in root.rglob("*"):
-            if not is_target_path_contained(root, path, state=path_boundary_state):
-                continue
-            resolved_path = path.resolve()
-            if any(
-                resolved_path == excluded_root
-                or excluded_root in resolved_path.parents
-                for excluded_root in excluded_roots
-            ):
-                continue
-            relative = path.relative_to(root)
-            is_dir = path.is_dir()
-            path_name = path.name.lower()
-            path_is_skipped_dir = (
-                is_dir
-                and path_name in skip
-                and (path_name not in root_only_skip or len(relative.parts) == 1)
-            )
-            if path_is_skipped_dir or _has_skipped_ancestor(relative, skip, root_only_skip):
-                continue
+        for path, is_dir in _inventory_entries(root, skip, root_only_skip, excluded_roots, path_boundary_state):
             is_file = path.is_file()
             if observation_hasher is not None:
                 relative_identity = path.relative_to(identity_root).as_posix()

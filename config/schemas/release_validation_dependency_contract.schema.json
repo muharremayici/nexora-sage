@@ -1065,6 +1065,9 @@
           },
           {
             "$ref": "#/$defs/familySourceRecipeV2"
+          },
+          {
+            "$ref": "#/$defs/familySourceRecipeV3"
           }
         ]
       }
@@ -1156,6 +1159,170 @@
           }
         }
       }
+    },
+    "reviewed_completed_dependency_policy_identity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "authority",
+        "scope"
+      ],
+      "properties": {
+        "schema": {
+          "enum": [
+            "nexora_reviewed_step_dependency_policy_identity_v1",
+            "nexora_reviewed_step_dependency_policy_identity_v2",
+            "nexora_reviewed_step_dependency_policy_identity_v3"
+          ]
+        },
+        "authority": {
+          "const": "completed_identity_only_no_gate_or_checkpoint_relaxation"
+        },
+        "scope": {
+          "const": "reviewed_semantic_closures_only"
+        }
+      }
+    },
+    "family_runtime_input_capture": {
+      "$ref": "#/$defs/familyRuntimeInputCapture"
+    },
+    "canonical_family_file_admission": {
+      "const": {
+        "schema": "nexora_sage_canonical_file_admission_policy_v2",
+        "enabled": true,
+        "profile": "canonical_all",
+        "authority": "test_evidence_only_no_release_or_publication_authority",
+        "incomplete_inputs": "execute_fresh",
+        "granularity": "test_file",
+        "runtime_contract": "config/release_validation_dependency_contract.json#/family_runtime_input_capture"
+      }
+    },
+    "canonical_family_native_fixture_inputs": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "programs",
+        "inputs"
+      ],
+      "properties": {
+        "schema": {
+          "const": "nexora_sage_reviewed_native_fixture_inputs_v1"
+        },
+        "programs": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        },
+        "inputs": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "owned_source_programs": {
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 32,
+          "propertyNames": {
+            "pattern": "^tools/engines/[a-z0-9_]+\\.cjs$"
+          },
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "schema",
+              "modules",
+              "inputs",
+              "consumers",
+              "typescript"
+            ],
+            "properties": {
+              "schema": {
+                "const": "owned_typescript_sources_v1"
+              },
+              "modules": {
+                "type": "object",
+                "minProperties": 1,
+                "maxProperties": 64,
+                "propertyNames": {
+                  "pattern": "^tools/engines/[a-z0-9_]+\\.cjs$"
+                },
+                "additionalProperties": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                }
+              },
+              "inputs": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 64,
+                "uniqueItems": true,
+                "items": {
+                  "type": "string",
+                  "pattern": "\\.json$"
+                },
+                "contains": {
+                  "const": "tools/engines/package.json"
+                }
+              },
+              "consumers": {
+                "type": "object",
+                "minProperties": 1,
+                "maxProperties": 256,
+                "propertyNames": {
+                  "pattern": "^tools/tests/test_[a-z0-9_]+\\.py$"
+                },
+                "additionalProperties": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "mode",
+                    "sha256"
+                  ],
+                  "properties": {
+                    "mode": {
+                      "enum": [
+                        "single",
+                        "pair_metrics_results_only"
+                      ]
+                    },
+                    "sha256": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$"
+                    }
+                  }
+                }
+              },
+              "typescript": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "typescript/package.json",
+                  "typescript/lib/typescript.js"
+                ],
+                "properties": {
+                  "typescript/package.json": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  },
+                  "typescript/lib/typescript.js": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "$defs": {
@@ -1188,7 +1355,8 @@
         "proof_domain": {
           "enum": [
             "sage_on_sage",
-            "sage_on_repository"
+            "sage_on_repository",
+            "external_evidence_registry"
           ]
         },
         "review_status": {
@@ -1223,10 +1391,38 @@
                 "$ref": "#/$defs/relativePath"
               },
               "json_pointer": {
-                "const": "/exact_path_rules/*/path"
+                "type": "string",
+                "minLength": 2,
+                "maxLength": 1024,
+                "pattern": "^/"
               },
               "path_field": {
-                "const": "path"
+                "type": "string",
+                "minLength": 1
+              },
+              "path_template": {
+                "type": "string",
+                "maxLength": 1024,
+                "pattern": "^[^{}]*\\{value\\}[^{}]*$"
+              },
+              "source_files": {
+                "enum": [
+                  "*.py",
+                  "**/*.py"
+                ]
+              }
+            },
+            "if": {
+              "required": [
+                "source_files"
+              ]
+            },
+            "then": {
+              "properties": {
+                "path_template": false,
+                "path_field": {
+                  "const": "*"
+                }
               }
             }
           }
@@ -1261,9 +1457,88 @@
           },
           "description": "Reviewed exact-path Python files read as text, not import roots. Their full bytes remain hashed. Any actual import of one from an executable root is still traversed."
         },
+        "recursive_python_text_roots": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 64,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/relativePath"
+          }
+        },
         "startup_configuration_tree": {
-          "const": "config_full_tree_v1",
-          "description": "Conservative full config/ file content and directory-membership identity, with confined doctrine members and refusal of external target context. Not an atomic or hostile-filesystem snapshot."
+          "enum": [
+            "config_full_tree_v1",
+            "reviewed_config_inputs_v1"
+          ],
+          "description": "Full config tree or a reviewed v2 startup floor plus explicit step inputs. Both require confined doctrine members and reject external target context."
+        },
+        "reviewed_input_contract": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "schema",
+                "entrypoint",
+                "input_shape_sha256",
+                "program_sha256"
+              ],
+              "properties": {
+                "schema": {
+                  "const": "nexora_reviewed_python_step_inputs_v1"
+                },
+                "entrypoint": {
+                  "$ref": "#/$defs/relativePath"
+                },
+                "input_shape_sha256": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                "program_sha256": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                }
+              },
+              "description": "Bound reviewed exact Python entrypoint and transitive executable bytes. Metadata labels do not imply input closure. Unsupported commands and stale program reviews refuse per step."
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "schema",
+                "entrypoint",
+                "input_shape_sha256",
+                "program_sha256",
+                "command_sha256"
+              ],
+              "properties": {
+                "schema": {
+                  "const": "nexora_reviewed_python_step_inputs_v2"
+                },
+                "entrypoint": {
+                  "$ref": "#/$defs/relativePath"
+                },
+                "input_shape_sha256": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                "program_sha256": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                "command_sha256": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                }
+              },
+              "description": "Bound reviewed exact Python entrypoint and transitive executable bytes. Metadata labels do not imply input closure. Unsupported commands and stale program reviews refuse per step."
+            }
+          ]
+        },
+        "expanded_path_role": {
+          "const": "source_text",
+          "description": "Reviewed manifest members are content-bound data inputs, not execution roots; actual Python imports are still traversed."
         }
       },
       "allOf": [
@@ -1287,6 +1562,88 @@
               "contract_path_expansions": {
                 "maxItems": 0
               }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "reviewed_input_contract"
+            ],
+            "properties": {
+              "reviewed_input_contract": {
+                "properties": {
+                  "schema": {
+                    "const": "nexora_reviewed_python_step_inputs_v2"
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "expanded_path_role"
+            ],
+            "if": {
+              "anyOf": [
+                {
+                  "required": [
+                    "recursive_python_text_roots"
+                  ]
+                },
+                {
+                  "properties": {
+                    "contract_path_expansions": {
+                      "contains": {
+                        "required": [
+                          "source_files"
+                        ]
+                      }
+                    }
+                  }
+                }
+              ]
+            },
+            "then": {
+              "required": [
+                "startup_configuration_tree"
+              ],
+              "properties": {
+                "startup_configuration_tree": {
+                  "const": "reviewed_config_inputs_v1"
+                }
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "recursive_python_text_roots": false,
+              "startup_configuration_tree": {
+                "const": "config_full_tree_v1"
+              },
+              "contract_path_expansions": {
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "contract",
+                    "json_pointer",
+                    "path_field"
+                  ],
+                  "properties": {
+                    "contract": {
+                      "$ref": "#/$defs/relativePath"
+                    },
+                    "json_pointer": {
+                      "const": "/exact_path_rules/*/path"
+                    },
+                    "path_field": {
+                      "const": "path"
+                    }
+                  }
+                }
+              },
+              "expanded_path_role": false
             }
           }
         }
@@ -1403,6 +1760,23 @@
               "output": {
                 "$ref": "#/$defs/relativePath"
               }
+            }
+          }
+        },
+        "native_observation_binding": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "version",
+            "prerequisite_step_id"
+          ],
+          "properties": {
+            "version": {
+              "const": "v1"
+            },
+            "prerequisite_step_id": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]{0,127}$"
             }
           }
         }
@@ -1599,6 +1973,303 @@
         },
         "default_role": {
           "const": "full_evidence"
+        }
+      }
+    },
+    "familySourceRecipeV3": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "proof_domain",
+        "native_reuse_enabled",
+        "profile",
+        "family",
+        "launch_python_roots",
+        "declared_inputs",
+        "coverage_gaps",
+        "presence_inputs",
+        "manifest_inputs",
+        "input_sets"
+      ],
+      "properties": {
+        "kind": {
+          "const": "test_family_input_recipe_v3"
+        },
+        "proof_domain": {
+          "type": "string",
+          "minLength": 1
+        },
+        "native_reuse_enabled": {
+          "const": false
+        },
+        "profile": {
+          "const": "canonical_all"
+        },
+        "family": {
+          "type": "string",
+          "pattern": "^[a-z][a-z_]{0,63}$"
+        },
+        "launch_python_roots": {
+          "type": "array",
+          "maxItems": 512,
+          "uniqueItems": true,
+          "items": {
+            "allOf": [
+              {
+                "$ref": "#/$defs/relativePath"
+              },
+              {
+                "pattern": "\\.py$"
+              }
+            ]
+          },
+          "minItems": 1
+        },
+        "declared_inputs": {
+          "type": "array",
+          "maxItems": 512,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/relativePath"
+          }
+        },
+        "coverage_gaps": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z_]{0,95}$"
+          }
+        },
+        "presence_inputs": {
+          "type": "array",
+          "maxItems": 512,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/relativePath"
+          }
+        },
+        "manifest_inputs": {
+          "type": "array",
+          "maxItems": 16,
+          "uniqueItems": true,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "manifest",
+              "json_pointer",
+              "base"
+            ],
+            "properties": {
+              "manifest": {
+                "$ref": "#/$defs/relativePath"
+              },
+              "json_pointer": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024,
+                "pattern": "^/(?:[^/~*]|~[01])*(?:/(?:[^/~*]|~[01])*){0,31}$"
+              },
+              "base": {
+                "const": "project_root"
+              }
+            }
+          }
+        },
+        "input_sets": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 16,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "directory",
+              "suffixes",
+              "role"
+            ],
+            "properties": {
+              "directory": {
+                "$ref": "#/$defs/relativePath"
+              },
+              "role": {
+                "enum": [
+                  "source_text_input",
+                  "fixture_data_input",
+                  "native_source_input",
+                  "startup_data_input"
+                ]
+              },
+              "suffixes": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 16,
+                "uniqueItems": true,
+                "items": {
+                  "type": "string",
+                  "pattern": "^\\.[a-z0-9]{1,12}$"
+                }
+              }
+            }
+          }
+        },
+        "runtime_input_contract": {
+          "const": "/family_runtime_input_capture"
+        }
+      }
+    },
+    "familyRuntimeInputCapture": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "protocol",
+        "authority",
+        "roles",
+        "limits",
+        "approved_pth_imports",
+        "environment_protocol",
+        "environment_overrides",
+        "approved_pytest_plugins",
+        "startup_source_modules",
+        "approved_pytest_no_pyc_rewrite"
+      ],
+      "properties": {
+        "schema": {
+          "const": "nexora_sage_test_runtime_input_policy_v1"
+        },
+        "protocol": {
+          "const": "cpython_site_pytest_private_empty_pyc_prefix_v1"
+        },
+        "authority": {
+          "const": "runtime_input_identity_only_no_test_or_release_authority"
+        },
+        "roles": {
+          "const": [
+            "python_runtime",
+            "installed_python",
+            "node_toolchain",
+            "git_toolchain",
+            "startup",
+            "current_environment"
+          ]
+        },
+        "limits": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "maximum_files",
+            "maximum_entries",
+            "maximum_file_bytes",
+            "maximum_total_bytes"
+          ],
+          "properties": {
+            "maximum_files": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65536
+            },
+            "maximum_entries": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 131072
+            },
+            "maximum_file_bytes": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 536870912
+            },
+            "maximum_total_bytes": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483648
+            }
+          }
+        },
+        "approved_pth_imports": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "path",
+              "sha256",
+              "module_paths"
+            ],
+            "properties": {
+              "path": {
+                "type": "string",
+                "pattern": "^[^/\\\\]+[.]pth$"
+              },
+              "sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "module_paths": {
+                "type": "object",
+                "minProperties": 1,
+                "maxProperties": 64,
+                "additionalProperties": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                }
+              }
+            }
+          }
+        },
+        "environment_protocol": {
+          "const": "isolated_python_subprocess_env_utf8_v1"
+        },
+        "environment_overrides": {
+          "const": {
+            "PYTHONNOUSERSITE": "1",
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": "null_device",
+            "NPM_CONFIG_USERCONFIG": "null_device",
+            "NPM_CONFIG_GLOBALCONFIG": "null_device"
+          }
+        },
+        "approved_pytest_plugins": {
+          "type": "array",
+          "maxItems": 64,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "startup_source_modules": {
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 64,
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        },
+        "approved_pytest_no_pyc_rewrite": {
+          "type": "array",
+          "maxItems": 8,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        },
+        "approved_pytest_collectors": {
+          "type": "array",
+          "maxItems": 8,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
         }
       }
     }

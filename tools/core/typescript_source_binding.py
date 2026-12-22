@@ -7,6 +7,9 @@ authority, and remains unavailable to snapshot-based scoring until bound.
 
 from __future__ import annotations
 
+from tools.core.typescript_config_owner import config_owner_read_matches
+from tools.core.atlas_integrity import payload_sha256
+
 from pathlib import Path, PurePosixPath, PureWindowsPath
 import hashlib
 import json
@@ -27,7 +30,7 @@ from tools.core.source_snapshot_integrity import snapshot_hash_algorithms
 # A private projection may supply an immutable policy view for this call only.
 # Default production callers still use the existing content-fresh policy owners.
 _SEMANTIC_POLICY_VIEW = ContextVar('typescript_semantic_policy_view', default=None)
-_SEMANTIC_OWNER_TOKEN = object()
+from tools.core.atlas_handoff_contracts import _SEMANTIC_OWNER_TOKEN, _SemanticInputContext, held_file_invocation
 
 
 def _semantic_metadata_json(value):
@@ -414,14 +417,8 @@ def format_native_receipt_summary(view, *, expected_context=None):
         return unavailable
 
 
-@dataclass(frozen=True, eq=False)
-class _SemanticInputContext:
-    metadata_json: str = field(repr=False)
-    token: object = field(repr=False)
-
-
 def hold_semantic_input_context(*, atlas_commit, collector_run_id, projects, compiler_inputs, policy_inputs,
-                                config_extends_inputs=None, config_source_records=False):
+                                config_extends_inputs=None, config_source_records=False, file_generation=None):
     """Hold separately supplied owner metadata, not a child's context assertion.
 
     The caller owns canonical parent/policy validation and inventory origin.
@@ -473,7 +470,10 @@ def hold_semantic_input_context(*, atlas_commit, collector_run_id, projects, com
                 or config_policy['project_virtual_root'] + '/' + config_policy['declared_source_name'] != source_policy['compiler_virtual_path']):
             raise ValueError('semantic_config_source_records_owner_invalid')
         metadata['config_source_records'] = selected['version']
-    return _SemanticInputContext(_semantic_metadata_json(metadata), _SEMANTIC_OWNER_TOKEN)
+    from tools.core.typescript_file_correspondence import _file_invocation
+    file_context = (_file_invocation(metadata["parent"], collector_run_id, projects, compiler_inputs, limit, file_generation)
+                    if file_generation is not None else None)
+    return _SemanticInputContext(_semantic_metadata_json(metadata), _SEMANTIC_OWNER_TOKEN, file_context)
 
 
 def _hold_config_extends_references(held, references):
@@ -650,13 +650,150 @@ def _project_config_extends_inputs(held, observations, *, atlas=None):
     return result
 
 
-def project_semantic_input_gaps(payload, atlas, *, expected_context, config_extends_observations=None):
+def _empty_reference_declaration(data, captured_root):
+    context = data["semantic_context"]
+    marker = context["local_empty_project_references"]
+    if not isinstance(marker, dict) or set(marker) != {"declaration", "root_text_sha256"}:
+        return None
+    if (marker["declaration"] not in ("explicit_empty_array", "property_absent")
+            or marker["root_text_sha256"] != captured_root["host_text_sha256"]):
+        return None
+    if (context.get("project_references_sha256") != _semantic_metadata_sha([])
+            or data.get("diagnostics_truncated") is not False):
+        return None
+    # These limits on semantic authority also apply to a complete config read.
+    # Any additional blocker leaves the local empty observation unverified.
+    limits = ("auxiliary_inputs_not_atlas_bound", "resolution_observations_not_snapshot_authority",
+              "bounded_compiler_profile_not_native_project_proof")
+    blockers = context.get("binding_blockers")
+    if not isinstance(blockers, list) or any(reason not in limits for reason in blockers):
+        return None
+    return marker["declaration"]
+
+
+def _local_project_reference_views(data, project_atlas, display_limit, input_limit):
+    """Project a bounded declaration-order view from the captured root."""
+    views = {"local_reference_target": {"file": None, "atlas": "unknown", "compiler_host": "unknown", "content": "unknown"}}
+    if not isinstance(data, dict) or semantic_config_root_read_errors(data, project_atlas):
+        return views
+    context = data["semantic_context"]
+    root = Path(data["project_root"])
+    count = context.get("project_references")
+    if (type(count) is not int or not 0 <= count <= input_limit
+            or type(context.get("omitted_observations")) is not int or context["omitted_observations"] != 0
+            or not _captured_canonical_auxiliary_file(data["tsconfig"], project_atlas, root)):
+        return views
+    explicit = "explicit_local_project_reference" in context
+    directory = "local_directory_project_reference" in context
+    if "local_empty_project_references" in context:
+        if (count == 0 and not explicit and not directory and "local_project_reference_targets" not in context
+                and "local_project_reference_targets_sha256" not in context):
+            root_file = project_atlas["typescript_auxiliary_inputs"]["files"][data["tsconfig"]]
+            declaration = _empty_reference_declaration(data, root_file)
+            if declaration is not None:
+                views["local_empty_reference_declaration"] = declaration
+        return views
+    if count == 0:
+        return views
+    if count == 1:
+        if explicit == directory or "local_project_reference_targets" in context or "local_project_reference_targets_sha256" in context:
+            return views
+        ref = {"file": context["explicit_local_project_reference"]} if explicit else context["local_directory_project_reference"]
+        if directory and (not isinstance(ref, dict) or "directory" not in ref):
+            return views
+        refs = [ref]
+    else:
+        refs = context.get("local_project_reference_targets")
+        if count > 2 and (type(display_limit) is not int or not 2 <= display_limit <= input_limit
+                          or data.get("diagnostics_truncated") is not False):
+            return views
+        shown = 2 if count == 2 else min(count, display_limit)
+        if explicit or directory or not isinstance(refs, list) or len(refs) != shown:
+            return views
+    rows = []
+    for ref in refs:
+        row = _local_reference_observation(ref, root, data["tsconfig"], project_atlas, context["observations"])
+        if row is None:
+            return views
+        rows.append(row)
+    if count == 1:
+        views["local_reference_target"] = rows[0]
+    elif len({row["file"].casefold() for row in rows}) == len(rows):
+        digest = context.get("project_references_sha256")
+        identity = [digest, refs] if count == 2 else [digest, count, refs]
+        if not _config_digest(digest) or _semantic_metadata_sha(identity) != context.get("local_project_reference_targets_sha256"):
+            return views
+        views["local_reference_targets"] = rows
+        if count > 2:
+            views["local_reference_targets_omitted"] = count - len(rows)
+    return views
+
+
+def _local_reference_observation(ref, root, tsconfig, project_atlas, observations):
+    if not isinstance(ref, dict) or set(ref) not in ({"file"}, {"file", "directory"}):
+        return None
+    name = ref["file"]
+    directory = ref.get("directory")
+    if "directory" in ref and (not isinstance(directory, str) or name != directory + "/tsconfig.json"):
+        return None
+    if (not isinstance(name, str) or not 0 < len(name) <= 240 or not name.endswith(".json")
+            or any(re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*", part) is None
+                   for part in name.split("/"))):
+        return None
+    target = (root / name).as_posix()
+    if (_literal_lookup_parts(target, root) != tuple(name.split("/"))
+            or name.casefold() == tsconfig.casefold()):
+        return None
+    result = {"file": name, "atlas": "unknown", "compiler_host": "unknown", "content": "unknown"}
+    if directory is not None:
+        result["directory"] = directory
+    files = project_atlas["typescript_auxiliary_inputs"]["files"]
+    aliases = [key for key in files if isinstance(key, str) and key.casefold() == name.casefold()]
+    captured = None
+    if aliases and aliases != [name]:
+        result["atlas"] = "ambiguous"
+    elif _captured_canonical_auxiliary_file(name, project_atlas, root):
+        result["atlas"] = "observed"
+        captured = files[name]["host_text_sha256"]
+
+    # A config-parser read also counts as a host read. Neither stage proves
+    # the referenced project was loaded by createProgram.
+    reads = [row for row in observations if row.get("operation") == "readFile"
+             and isinstance(row.get("path"), str) and row["path"].casefold() == target.casefold()]
+    if not reads:
+        result["compiler_host"] = "not_observed"
+        return result
+    digests = set()
+    for row in reads:
+        if row["path"] != target:
+            result["compiler_host"] = "ambiguous"
+            return result
+        value = row.get("value")
+        digest = value.get("text_sha256") if isinstance(value, dict) else None
+        if (row.get("stage") not in ("config", "compiler") or row.get("allowed") is not True
+                or row.get("input_scope") != "workspace" or row.get("access_status") != "present"
+                or not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)):
+            return result
+        digests.add(digest)
+    if len(digests) != 1:
+        result["compiler_host"] = "ambiguous"
+        return result
+    result["compiler_host"] = "read"
+    if captured is not None:
+        result["content"] = "matches" if captured in digests else "differs"
+    return result
+
+
+def project_semantic_input_gaps(payload, atlas, *, expected_context, config_extends_observations=None,
+                                local_reference_project=None, declared_test_source=None):
     """Read-only opt-in correspondence summary; never issues semantic lineage.
 
     Reuse held policy data in the same canonical validators. The ContextVar is
     restored even on refusal; another task/default caller receives no override.
     Output contains canonical code families and detail hashes, not target paths,
-    source text or full diagnostic messages. A matching context is not admission.
+    source text or full diagnostic messages. Selecting local_reference_project can
+    also show a bounded list of local targets after parent and invocation
+    checks. A directory label identifies the compiler's directory-reference form.
     """
     flags = {'snapshot_bound': False, 'production_enabled': False, 'semantic_lineage': False,
         'cache_eligible': False, 'native_project_equivalent': False, 'loaded_code_attested': False}
@@ -731,10 +868,29 @@ def project_semantic_input_gaps(payload, atlas, *, expected_context, config_exte
                 # Library reconciliation prefixes project-specific errors.
                 project = next((p for p in sorted(projects, key=len, reverse=True) if issue.startswith(p + ':')), None)
                 record(project, 'compiler_inputs', issue[len(project) + 1:] if project is not None else issue)
+        if declared_test_source is not None:
+            from tools.core.declared_test_imports import compiler_test_source_observation
+            valid = (isinstance(declared_test_source, (tuple, list)) and len(declared_test_source) == 2
+                     and all(isinstance(value, str) for value in declared_test_source)
+                     and declared_test_source[0] in projects)
+            if valid:
+                project, suite = declared_test_source
+                view = compiler_test_source_observation(atlas.get(project), projects[project], suite, limit)
+                view['project_sha256'] = hashlib.sha256(project.encode('utf8')).hexdigest()
+            else:
+                view = {'version': 'v1-declared-test-compiler-source', 'status': 'unavailable',
+                        'reason': 'invalid_selector', 'freshness': 'captured_snapshot_and_recorded_invocation'}
+            view['context_ref'] = {key: output[key] for key in
+                                   ('parent_snapshot_id', 'collector_run_sha256', 'policy_sha256')}
+            output['declared_test_source'] = view
         output['shown'] = len(output['details'])
         output['status'] = policy['gaps_status'] if output['gap_count'] else policy['reconciled_status']
         if config_extends_observations is not None or 'config_extends_inputs' in held:
             output['config_extends'] = _project_config_extends_inputs(held, config_extends_observations, atlas=atlas)
+        if isinstance(local_reference_project, str) and local_reference_project in projects:
+            output.update(_local_project_reference_views(
+                projects[local_reference_project], atlas[local_reference_project],
+                policy.get("local_reference_display_limit"), limit))
     except (ValueError, TypeError, KeyError, AttributeError) as error:
         known = str(error)
         output.update(status=policy['unknown_status'], context_code=known if known in policy['context_refusal_codes'] else 'semantic_input_metadata_invalid',
@@ -793,14 +949,15 @@ class _CompilerLibraryCapsule:
     returned to a consumer or guarantee erasure of Python/OS memory copies.
     """
 
-    __slots__ = ('_metadata_json', '_package', '_libraries')
+    __slots__ = ('_metadata_json', '_package', '_libraries', '_capture_policy_json')
 
-    def __init__(self, owner, metadata, package, libraries):
+    def __init__(self, owner, metadata, package, libraries, *, capture_policy=None):
         if owner is not _COMPILER_LIBRARY_CAPSULE_OWNER:
             raise TypeError('compiler_library_capsule_owner_required')
         self._metadata_json = json.dumps(metadata, sort_keys=True, separators=(',', ':'), ensure_ascii=True)
         self._package = package
         self._libraries = tuple(libraries.items())
+        self._capture_policy_json = None if capture_policy is None else _semantic_metadata_json(capture_policy)
 
     def __repr__(self):
         return '<_CompilerLibraryCapsule disposed>' if self._metadata_json is None else '<_CompilerLibraryCapsule live>'
@@ -824,9 +981,16 @@ class _CompilerLibraryCapsule:
         self._require_live()
         return dict(self._libraries)
 
+    def capture_policy(self):
+        self._require_live()
+        if self._capture_policy_json is None:
+            raise ValueError('compiler_capture_policy_unavailable')
+        return json.loads(self._capture_policy_json)
+
     def dispose(self):
         self._metadata_json = self._package = None
         self._libraries = ()
+        self._capture_policy_json = None
 
     def __enter__(self):
         self._require_live()
@@ -834,6 +998,122 @@ class _CompilerLibraryCapsule:
 
     def __exit__(self, exc_type, exc, traceback):
         self.dispose()
+
+
+@dataclass(frozen=True)
+class _PreparedCompilerProviderPacket:
+    """Dispatchable only after this factory returns and disposes its compiler owner."""
+    packet_json: str = field(repr=False)
+    packet_sha256: str
+    compiler_inventory_sha256: str
+    phases_json: str
+    wire_bytes: int
+
+
+def _prepare_owned_compiler_provider_transport(base_wire, base_content_bytes, base_logical_bytes, *,
+                                               capsule, expected_inventory, python_residual_bytes, profiles):
+    """Consume one compiler capsule, preserving the original inventory semantics.
+
+    Only managed logical forms plus an explicit external residual are reserved.
+    No file acquisition, Program, stream-profile promotion or loaded-code proof.
+    """
+    import base64
+    def require(ok, code):
+        if not ok:
+            raise ValueError(code)
+    require(type(capsule) is _CompilerLibraryCapsule, 'compiler_join_capsule_required')
+    limit = profiles['private_supplied_multifile_image']['limits']
+    require(type(python_residual_bytes) is int and 0 <= python_residual_bytes <= limit['image_bytes'],
+            'compiler_join_cost_unknown')
+    require(type(base_wire) is str and all(type(x) is int and x >= 0 for x in (base_content_bytes,base_logical_bytes)),
+            'compiler_join_base_refused')
+    metadata = capsule.metadata()
+    require(type(expected_inventory) is dict and metadata == expected_inventory, 'compiler_join_inventory_mismatch')
+    require(metadata.get('status') == 'captured' and metadata.get('version') == 'v1'
+            and metadata.get('loaded_code_attested') is False and metadata.get('snapshot_bound') is False
+            and metadata.get('authority') == 'producer_preinvocation_installation_capture'
+            and metadata.get('scope') == 'positive_compiler_library_reads_only', 'compiler_join_inventory_refused')
+    original = {k:v for k,v in metadata.items() if k != 'inventory_sha256'}
+    original_sha = hashlib.sha256(json.dumps(original,sort_keys=True,separators=(',',':'),ensure_ascii=True).encode()).hexdigest()
+    require(metadata.get('inventory_sha256') == original_sha, 'compiler_join_inventory_mismatch')
+    capture_policy = capsule.capture_policy()
+    require(capture_policy == profiles['compiler_library_inputs'], 'compiler_join_capture_policy_changed')
+    base = json.loads(base_wire)
+    require(base.get('version') == 'v1-private-captured-provider-packet'
+            and base.get('image_policy') == {**profiles['private_supplied_multifile_image'],
+                 'package_policy_sha256':base.get('image_policy',{}).get('package_policy_sha256')},
+            'compiler_join_base_refused')
+    require(metadata['collector_run_id'] == base['binding_basis']['producer_run_id'],
+            'compiler_join_invocation_mismatch')
+    require(_config_digest(metadata.get('installed_module_sha256')) and type(metadata.get('compiler_version')) is str
+            and metadata['compiler_version'], 'compiler_join_compiler_identity')
+    libraries = {}
+    try:
+        libraries = capsule.library_bytes()
+        package = capsule.package_bytes()
+        require(type(package) is bytes and hashlib.sha256(package).hexdigest() == metadata['package_sha256'],
+                'compiler_join_package_mismatch')
+        require(libraries and set(libraries) == set(metadata['files'])
+                and len(libraries) <= min(capture_policy['max_files'],limit['compiler_files']),
+                'compiler_join_roster_mismatch')
+        rows, total = [], 0
+        for name,raw in sorted(libraries.items()):
+            require(type(name) is str and re.fullmatch(r'lib[A-Za-z0-9_.-]*\.d\.ts',name)
+                    and type(raw) is bytes, 'compiler_join_library_refused')
+            fact = metadata['files'][name]
+            require(hashlib.sha256(raw).hexdigest() == fact['sha256']
+                    and hashlib.sha256(raw.decode('utf-8-sig').encode()).hexdigest() == fact['host_text_sha256'],
+                    'compiler_join_content_mismatch')
+            require(len(raw) <= min(capture_policy['max_file_bytes'],limit['compiler_file_bytes']),
+                    'compiler_join_budget')
+            total += len(raw)
+            rows.append({'name':name,'bytes':len(raw),'raw_sha256':fact['sha256'],
+                         'host_text_sha256':fact['host_text_sha256'],'utf8Base64':''})
+        require(total <= min(capture_policy['max_total_bytes'],limit['compiler_bytes']), 'compiler_join_budget')
+        compiler = {'inventory':metadata,'inventory_content_sha256':_semantic_metadata_sha(metadata),
+                    'capture_policy':capture_policy,'rows':rows}
+        cost = {'basis':'managed_raw_v7_phases_and_declared_residual_not_heap',
+                'base_wire_bytes':len(base_wire.encode()),'base_content_bytes':base_content_bytes,
+                'base_logical_charge_bytes':base_logical_bytes,'compiler_content_bytes':total,
+                'compiler_package_bytes':len(package),'inventory_metadata_bytes':len(_semantic_metadata_json(metadata).encode()),
+                'capture_policy_metadata_bytes':len(_semantic_metadata_json(capture_policy).encode()),
+                'policy_view_bytes':len(_semantic_metadata_json(profiles).encode()),
+                'caller_residual_bytes':python_residual_bytes,'wire_bytes':0,'metadata_bytes':0,
+                'capture_upper_bound_bytes':0,'build_bytes':0,'native_bytes':0,'limit_bytes':limit['image_bytes']}
+        envelope = {'version':'v1-private-owned-compiler-provider-envelope','base_packet':base,'compiler':compiler,
+                    'handoff':{'version':'v1-private-compiler-release-after-return','phase':'native_after_owner_return',
+                               'compiler_export_cleared':True,'compiler_capsule_disposed':True,'python_raw_compiler_bytes':0},
+                    'cost':cost}
+        encoded_bytes = sum(4*((row['bytes']+2)//3) for row in rows)
+        for _ in range(16):
+            m = len(_semantic_metadata_json(envelope).encode());w = m+encoded_bytes
+            updated = {**cost,'wire_bytes':w,'metadata_bytes':m,
+                'capture_upper_bound_bytes':base_logical_bytes+capture_policy['max_module_bytes']
+                    +3*capture_policy['max_file_bytes']+2*total+2*len(package)+2*cost['inventory_metadata_bytes']
+                    +2*cost['capture_policy_metadata_bytes']+2*cost['policy_view_bytes']+python_residual_bytes,
+                'build_bytes':5*w+2*total+2*len(package)+4*m+2*cost['base_wire_bytes']+4*base_content_bytes
+                    +2*cost['capture_policy_metadata_bytes']+2*cost['policy_view_bytes']+python_residual_bytes,
+                'native_bytes':5*w+4*(total+base_content_bytes)+2*limit['metadata_bytes']
+                    +2*cost['base_wire_bytes']+4*base_content_bytes+python_residual_bytes}
+            if updated == cost:
+                break
+            cost.update(updated)
+        else:
+            raise ValueError('compiler_join_cost_unknown')
+        require(cost['metadata_bytes'] <= limit['metadata_bytes']
+                and max(cost[k] for k in ['capture_upper_bound_bytes','build_bytes','native_bytes']) <= limit['image_bytes'],
+                'compiler_join_phase_budget')
+        for row in rows:
+            row['utf8Base64'] = base64.b64encode(libraries[row['name']]).decode('ascii')
+        wire = _semantic_metadata_json(envelope)
+        require(len(wire.encode()) == cost['wire_bytes'], 'compiler_join_wire_cost_mismatch')
+        result = _PreparedCompilerProviderPacket(wire,hashlib.sha256(wire.encode()).hexdigest(),
+                                                 metadata['inventory_sha256'],_semantic_metadata_json(cost),cost['wire_bytes'])
+    finally:
+        libraries.clear()
+        capsule.dispose()
+    # Returning only after finally is the actual owned release barrier.
+    return result
 
 
 def _plan_owned_compiler_library_transport(capsule, *, expected_inventory, base_frame,
@@ -1807,7 +2087,7 @@ def capture_compiler_library_inputs(code_maps_dir: Path, run_id: str) -> dict[st
     return _capture_compiler_library_inputs(code_maps_dir, run_id, retain_bytes=False)[0]
 
 
-def _capture_owned_compiler_library_inputs(code_maps_dir: Path, run_id: str):
+def _capture_owned_compiler_library_inputs(code_maps_dir: Path, run_id: str, *, _private_capture_policy=False):
     """Opt in to declaration/package bytes from the same canonical read stream.
 
     The caller owns disposal and any references it keeps after access. No
@@ -1815,7 +2095,10 @@ def _capture_owned_compiler_library_inputs(code_maps_dir: Path, run_id: str):
     retained. Failure returns the unchanged unavailable metadata and no capsule.
     Production callers stay on the metadata-only entry point.
     """
-    return _capture_compiler_library_inputs(code_maps_dir, run_id, retain_bytes=True)
+    if type(_private_capture_policy) is not bool:
+        raise TypeError('compiler_capture_policy_option_required')
+    return _capture_compiler_library_inputs(code_maps_dir, run_id, retain_bytes=True,
+        _retain_capture_policy=_private_capture_policy)
 
 
 def _capture_compiler_library_inputs_with_context(code_maps_dir: Path, run_id: str):
@@ -1831,7 +2114,7 @@ def _capture_compiler_library_inputs_with_context(code_maps_dir: Path, run_id: s
 
 
 def _capture_compiler_library_inputs(code_maps_dir: Path, run_id: str, *, retain_bytes: bool,
-                                     capture_context: dict | None = None):
+                                      capture_context: dict | None = None, _retain_capture_policy=False):
     result: dict[str, Any] = {
         "version": "v1", "authority": "producer_preinvocation_installation_capture",
         "collector_run_id": run_id, "status": "unavailable", "files": {},
@@ -1840,6 +2123,8 @@ def _capture_compiler_library_inputs(code_maps_dir: Path, run_id: str, *, retain
     }
     retained = {} if retain_bytes else None
     capsule = None
+    if type(_retain_capture_policy) is not bool or (_retain_capture_policy and not retain_bytes):
+        raise TypeError('compiler_capture_policy_option_required')
     if capture_context is not None:
         if type(capture_context) is not dict or retain_bytes:
             raise TypeError('compiler_capture_context_requires_metadata_only_sink')
@@ -1856,7 +2141,7 @@ def _capture_compiler_library_inputs(code_maps_dir: Path, run_id: str, *, retain
         for key in ("max_directory_entries", "max_files", "max_file_bytes", "max_module_bytes", "max_total_bytes"):
             if type(policy.get(key)) is not int or policy[key] < 1:
                 raise ValueError("invalid_compiler_library_budget")
-        if capture_context is not None:
+        if capture_context is not None or _retain_capture_policy:
             # Freeze the already-read JSON view used by this opt-in capture.
             policy = json.loads(json.dumps(policy, ensure_ascii=True))
         provenance = load_json_object_strict(base / "config/third_party_distribution_contract.json")
@@ -1942,7 +2227,8 @@ def _capture_compiler_library_inputs(code_maps_dir: Path, run_id: str, *, retain
             json.dumps(result, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
         ).hexdigest()
         if retained is not None:
-            capsule = _CompilerLibraryCapsule(_COMPILER_LIBRARY_CAPSULE_OWNER, result, package_raw, retained)
+            capsule = _CompilerLibraryCapsule(_COMPILER_LIBRARY_CAPSULE_OWNER, result, package_raw, retained,
+                capture_policy=policy if _retain_capture_policy else None)
     except (OSError, ValueError, KeyError, TypeError, UnicodeError) as exc:
         result["error"] = str(exc) or type(exc).__name__
     finally:
@@ -2493,6 +2779,39 @@ def semantic_negative_resolution_errors(context: Any, project_atlas: Any) -> lis
     return []
 
 
+def _owner_config_policy_matches(proof: Any) -> bool:
+    if not isinstance(proof, dict):
+        return False
+    try:
+        rule = _binding_lineage_policy()["artifacts"]["ts_diagnostics"]
+        identity = payload_sha256({
+            "selection": rule["configuration_owner_candidate"],
+            "filename": rule["root_config_filename"], "capture": rule["atlas_auxiliary_inputs"],
+        })
+        return proof.get("input_policy_identity") == identity
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def _matched_owner_config_read(row: Any, context: Any, project_atlas: Any) -> bool:
+    proof = context.get("config_owner_binding") if isinstance(context, dict) else None
+    if (not isinstance(row, dict) or row.get("stage") != "config" or row.get("operation") != "readFile"
+            or not isinstance(proof, dict) or not isinstance(proof.get("workspace_root"), str)
+            or not isinstance(proof.get("config_file"), str)):
+        return False
+    expected = (Path(proof["workspace_root"]) / PurePosixPath(proof["config_file"])).as_posix()
+    if (row.get("path") != expected or not _owner_config_policy_matches(proof)
+            or not config_owner_read_matches(proof, project_atlas)):
+        return False
+    value = row.get("value")
+    return (row.get("stage") == "config" and row.get("operation") == "readFile"
+            and row.get("path") == expected and row.get("input_scope") == "workspace"
+            and row.get("allowed") is True and row.get("access_status") == "present"
+            and not row.get("error_code") and row.get("filtered_entries", 0) == 0
+            and row.get("io_failure") is None and isinstance(value, dict)
+            and value.get("text_sha256") == proof["host_text_sha256"])
+
+
 def semantic_auxiliary_input_errors(context: Any, project_atlas: Any) -> list[str]:
     """Compare positive host reads with ingestion identity, never infer absence."""
     if not isinstance(context, dict) or not isinstance(project_atlas, dict):
@@ -2525,6 +2844,8 @@ def semantic_auxiliary_input_errors(context: Any, project_atlas: Any) -> list[st
         value = row.get("value")
         candidate = row.get("path")
         if not isinstance(value, dict) or not isinstance(candidate, str) or not candidate.lower().endswith(suffixes):
+            continue
+        if _matched_owner_config_read(row, context, project_atlas):
             continue
         if row.get("input_scope") == "compiler_library":
             # A collector scope tag cannot authorize itself. Keep toolchain
@@ -2588,6 +2909,8 @@ def semantic_workspace_read_errors(context: Any, project_atlas: Any) -> list[str
         if row.get("input_scope") == "compiler_library":
             continue  # Separately reconciled with the producer-owned installation image.
         positive_reads += 1
+        if _matched_owner_config_read(row, context, project_atlas):
+            continue
         parts = _literal_lookup_parts(row.get("path"), root)
         if parts is None or not parts:
             errors.add("workspace_read_path_unbound")
@@ -2640,6 +2963,25 @@ def semantic_config_root_read_errors(data: Any, project_atlas: Any) -> list[str]
     unknown = ["semantic_config_root_read_unbound"]
     if not isinstance(data, dict) or not isinstance(project_atlas, dict):
         return unknown
+    if "typescript_config_owner" in project_atlas or "config_owner_binding" in data:
+        proof = data.get("config_owner_binding")
+        context = data.get("semantic_context")
+        if (not config_owner_read_matches(proof, project_atlas) or not _owner_config_policy_matches(proof)
+                or not isinstance(context, dict)
+                or data.get("project_root") != proof["project_root"]
+                or context.get("project_root") != proof["project_root"]
+                or data.get("collector_run_id") != proof["collector_run_id"]
+                or context.get("config_parse_base") != proof["config_owner_root"]
+                or context.get("config_owner_binding") != proof
+                or data.get("tsconfig") != proof["config_file"]
+                or data.get("config_parse_base") != proof["config_owner_root"]
+                or context.get("observations_complete") is not True):
+            return unknown
+        reads = [row for row in context.get("observations", [])
+                 if isinstance(row, dict) and row.get("stage") == "config"
+                 and row.get("operation") == "readFile"
+                 and row.get("path") == (Path(proof["workspace_root"]) / proof["config_file"]).as_posix()]
+        return [] if len(reads) == 1 and _matched_owner_config_read(reads[0], context, project_atlas) else unknown
     metadata = project_atlas.get("project")
     root_text = metadata.get("root") if isinstance(metadata, dict) else None
     relative = data.get("tsconfig")
@@ -3083,6 +3425,58 @@ def _append_semantic_errors(errors, prefix, data, atlas, project):
     errors.extend(prefix + issue for issue in semantic_workspace_external_errors(data, atlas, project))
 
 
+def _syntax_auxiliary_declaration_matches(file: str, observed: Any, project_atlas: dict, root: Any) -> bool:
+    """Bind the syntax reader's BOM-preserved text, never semantic host text."""
+    try:
+        settings = _binding_lineage_policy()["artifacts"]["ts_diagnostics"]
+        rule = settings["syntax_auxiliary_declaration_binding"]
+        if (rule.get("version") != "v1" or rule.get("scope") != "checked_syntax_files_only"
+                or rule.get("hash_basis") != "sha256_utf8_source_text"
+                or rule.get("syntax_bom") != "preserved"
+                or rule.get("atlas_digest_field") != "raw_sha256"
+                or rule.get("collector_digest_field") != "sha256"
+                or rule.get("require_canonical_file_path") is not True
+                or rule.get("suffix_authority") != "atlas_auxiliary_inputs.declaration_contract_evidence.supported_suffixes"):
+            return False
+        suffixes = settings["atlas_auxiliary_inputs"]["declaration_contract_evidence"]["supported_suffixes"]
+        if (not isinstance(suffixes, list) or not suffixes
+                or any(not isinstance(s, str) or not s.startswith(".d.") for s in suffixes)
+                or not file.lower().endswith(tuple(suffixes))):
+            return False
+        auxiliary = project_atlas.get("typescript_auxiliary_inputs")
+        if (not isinstance(root, str) or not root
+                or not isinstance(auxiliary, dict) or auxiliary.get("version") != "v1"
+                or auxiliary.get("status") not in {"captured", "partial"}
+                or auxiliary.get("scope") != "owned_walk_positive_inputs_only"
+                or auxiliary.get("negative_resolution_authority") is not False
+                or auxiliary.get("project_root") != root.replace("\\", "/")):
+            return False
+        files = auxiliary.get("files")
+        entry = files.get(file) if isinstance(files, dict) else None
+        digest = entry.get(rule["atlas_digest_field"]) if isinstance(entry, dict) else None
+        return bool(isinstance(entry, dict) and entry.get("status") == "ok"
+                    and entry.get("canonical_file_path") is True
+                    and isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest)
+                    and isinstance(observed, dict) and observed.get(rule["collector_digest_field"]) == digest)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
+def _syntax_checked_source_matches(file: str, observed: Any, project_atlas: dict, root: Any) -> bool:
+    """No fallback over a present bad source; duplicate input roles must agree."""
+    sources = project_atlas.get("files")
+    sources = sources if isinstance(sources, dict) else {}
+    auxiliary = project_atlas.get("typescript_auxiliary_inputs")
+    auxiliary_files = auxiliary.get("files") if isinstance(auxiliary, dict) else None
+    if file in sources:
+        source = sources[file]
+        if not isinstance(source, dict) or not _atlas_source_hash_matches(source.get("hash"), observed):
+            return False
+        if not isinstance(auxiliary_files, dict) or file not in auxiliary_files:
+            return True
+    return _syntax_auxiliary_declaration_matches(file, observed, project_atlas, root)
+
+
 def checked_source_errors(payload: Any, atlas: dict[str, Any]) -> list[str]:
     if not isinstance(payload, dict) or payload.get("collector_status") != "OK":
         return ["typescript_collector_unavailable"]
@@ -3108,6 +3502,17 @@ def checked_source_errors(payload: Any, atlas: dict[str, Any]) -> list[str]:
         if not isinstance(data, dict):
             errors.append(prefix + "invalid_project")
             continue
+        project_atlas = atlas.get(project, {})
+        if ("config_owner_binding" in data
+                or isinstance(project_atlas, dict) and "typescript_config_owner" in project_atlas):
+            proof = data.get("config_owner_binding")
+            if (not config_owner_read_matches(proof, project_atlas) or not _owner_config_policy_matches(proof)
+                    or data.get("project_root") != proof["project_root"]
+                    or data.get("config_parse_base") != proof["config_owner_root"]
+                    or data.get("tsconfig") != proof["config_file"]
+                    or data.get("collector_run_id") != meta.get("collector_run_id")
+                    or proof.get("collector_run_id") != meta.get("collector_run_id")):
+                errors.append(prefix + "configuration_owner_read_unbound")
         manifest = data.get("checked_source_manifest")
         if data.get("mode") == "semantic":
             _append_semantic_errors(errors, prefix, data, atlas, project)
@@ -3154,8 +3559,6 @@ def checked_source_errors(payload: Any, atlas: dict[str, Any]) -> list[str]:
             errors.append(prefix + "checked_inventory_incomplete")
             continue
         seen: set[str] = set()
-        atlas_files = project_atlas.get("files")
-        atlas_files = atlas_files if isinstance(atlas_files, dict) else {}
         for row in files:
             if not isinstance(row, dict):
                 errors.append(prefix + "invalid_checked_file")
@@ -3170,11 +3573,7 @@ def checked_source_errors(payload: Any, atlas: dict[str, Any]) -> list[str]:
                 errors.append(prefix + "unsafe_or_duplicate_checked_file")
                 continue
             seen.add(file)
-            entry = atlas_files.get(file) or {}
-            if (
-                not isinstance(entry, dict)
-                or not _atlas_source_hash_matches(entry.get("hash"), row)
-            ):
+            if not _syntax_checked_source_matches(file, row, project_atlas, root):
                 errors.append(prefix + f"source_content_mismatch:{file}")
         diagnostics = data.get("diagnostics")
         if not isinstance(diagnostics, list) or any(

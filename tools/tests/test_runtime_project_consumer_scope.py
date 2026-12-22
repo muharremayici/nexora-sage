@@ -48,6 +48,18 @@ def test_persisted_projects_do_not_expand_runtime_execution_scope(monkeypatch) -
     assert canonical_project_keys(_atlas()) == {"MAIN", "VARIANT"}
 
 
+def test_mixed_case_atlas_keys_keep_their_identity_with_and_without_filter(monkeypatch) -> None:
+    atlas = {"Client,UI": {}, "Server": {}, "symbols": {}}
+    monkeypatch.setattr("tools.core.runtime_project_scope._RUNTIME_PROJECT_FILTER", None)
+    projected, scope = project_runtime_atlas(atlas)
+    assert list(projected) == scope["analyzed_projects"] == scope["requested_projects"] == ["Client,UI", "Server"]
+
+    monkeypatch.setattr("tools.core.runtime_project_scope._RUNTIME_PROJECT_FILTER", ["client,ui"])
+    projected, scope = project_runtime_atlas(atlas)
+    assert list(projected) == scope["analyzed_projects"] == ["Client,UI"]
+    assert scope["preserved_only_projects"] == ["Server"]
+
+
 def test_runtime_project_filter_does_not_leak_between_in_process_runs(monkeypatch) -> None:
     import tools.core.config as runtime_config
 

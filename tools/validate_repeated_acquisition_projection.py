@@ -9,7 +9,10 @@ if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
 from tools.core.acquisition_audit import repeated_acquisitions
-from tools.core.config import CODE_MAPS_DIR, RAW_DIR, REPORTS_DIR, save_json_atomic, save_text_atomic
+from tools.core.config import CODE_MAPS_DIR, RAW_DIR, REPORTS_DIR
+from tools.core.release_preflight_outputs import (
+    save_validation_result as save_json_atomic, save_validation_report as save_text_atomic,
+)
 
 
 POLICY_PATH = CODE_MAPS_DIR / "config" / "engine_data_access_policy.json"

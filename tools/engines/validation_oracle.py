@@ -1,6 +1,7 @@
 import os
 import json
 import re
+import hashlib
 from typing import List, Dict, Tuple
 from pathlib import Path
 from tools.core.config import (
@@ -19,6 +20,7 @@ from tools.core.logger import logger
 from tools.core.doctrine_contract import require_doctrine_mapping
 from tools.core.jsonc import loads_jsonc
 from tools.core.subprocess_telemetry import run_observed_subprocess
+from tools.core.oracle_validation_result import NATIVE_VALIDATION_CONTRACT, oracle_report_status
 from tools.core.target_repository_trust import (
     is_target_path_contained,
     load_target_repository_threat_boundary_contract,
@@ -75,9 +77,10 @@ class ValidationOracle:
     Autonomous Architectural Quality Gate.
     Executes structural checks in the Sanctuary and parses errors to identify broken mappings.
     """
-    def __init__(self, workspace_root: str):
+    def __init__(self, workspace_root: str, *, analysis_binding: Dict | None = None):
         self.workspace_root = Path(workspace_root)
         self.sanctuary_root = SANCTUARY_DIR
+        self.analysis_binding = dict(analysis_binding or {})
 
     def validate_project(self, project_name: str) -> Dict:
         """Runs validation checks on a specific quarantined project in the Sanctuary."""
@@ -160,13 +163,13 @@ class ValidationOracle:
             errors.extend(self._scan_for_suspicious_syntax(project_sanctuary))
               
             # 2. Deep TSC Validation (Fidelity)
-            tsc_errors = self._run_tsc_validation(
+            native_validation = self._run_tsc_validation(
                 project_name,
                 project_sanctuary,
                 node_modules_root=Path(str(preflight["node_modules_root"])),
                 command=list(preflight["command"]),
             )
-            errors.extend(tsc_errors)
+            errors.extend(native_validation["diagnostics"])
             errors = self._dedupe_errors(errors)
             
             summary = self._summarize_errors(errors)
@@ -178,7 +181,9 @@ class ValidationOracle:
                 "sanctuary_hydration": hydration,
                 "sanctuary_path": project_sanctuary,
                 "preflight": preflight,
+                "native_validation": native_validation,
             }
+            report["status"] = oracle_report_status(report)
             
             self._save_report(project_name, report)
             return report
@@ -229,26 +234,64 @@ class ValidationOracle:
         *,
         node_modules_root: Path | None = None,
         command: List[str] | None = None,
-    ) -> List[Dict]:
+    ) -> Dict:
         """Run the SAGE-owned TypeScript compiler over a bounded Sanctuary projection."""
         logger.info(f"[ORACLE] Executing Deep TSC Validation for {project_name}...")
 
         source_root = self._source_root_for_project(project_name)
+        native = {
+            "contract": NATIVE_VALIDATION_CONTRACT,
+            "project": project_name,
+            "source_root": str(source_root.resolve()),
+            "sanctuary_root": str(Path(project_dir).resolve()),
+            "analysis_binding": dict(self.analysis_binding),
+            "compiler_authority": "sage_runtime",
+            "executes_target_code": False,
+            "outcome": "NOT_ATTEMPTED",
+            "attempted": False,
+            "completed": False,
+            "returncode": None,
+            "duration_seconds": None,
+            "diagnostics": [],
+            "reason": "compiler_unavailable",
+            "input_scope": {
+                "kind": "bounded_sanctuary_projection",
+                "status": "NOT_ESTABLISHED",
+                "config_sha256": None,
+                "compiler_input_closure": "NOT_ESTABLISHED",
+                "full_project_validation": False,
+            },
+        }
         node_modules_root = node_modules_root or self._resolve_node_modules_root(source_root)
         if not node_modules_root:
             logger.warning("[ORACLE] node_modules not found; skipping Deep TSC.")
-            return []
+            return native
 
         # Resolve and verify the executable authority before materializing transient input.
         cmd = self._resolve_tsc_command(node_modules_root)
         if not cmd:
             logger.warning("[ORACLE] TypeScript executable not found; skipping Deep TSC.")
-            return []
+            return native
         if command is not None and list(command) != cmd:
             logger.error("[ORACLE] Refusing non-canonical TypeScript command for %s.", project_name)
-            return []
+            native["reason"] = "noncanonical_compiler_command"
+            return native
 
         tsconfig = self._build_sanctuary_tsconfig(source_root)
+        native["input_scope"]["config_sha256"] = hashlib.sha256(
+            json.dumps(tsconfig, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
+        include = tsconfig.get("include")
+        if (not isinstance(include, list)
+                or any(not isinstance(item, str) or not item.strip() for item in include)):
+            native["input_scope"]["status"] = "UNSUPPORTED"
+            native["reason"] = "unsupported_projection_selection"
+            return native
+        if not include:
+            native["input_scope"]["status"] = "EMPTY"
+            native["reason"] = "empty_projection_selection"
+            return native
+        native["input_scope"]["status"] = "CONFIGURED"
         tsconfig_path = Path(project_dir) / "tsconfig.sanctuary.json"
         save_json_atomic(tsconfig_path, tsconfig)
 
@@ -258,6 +301,7 @@ class ValidationOracle:
             safe_env = {k: v for k, v in os.environ.items() if k in {"PATH", "SYSTEMROOT", "COMSPEC", "TEMP", "TMP"}}
             from tools.core.artifact_store import get_adaptive_timeout
             timeout_seconds = get_adaptive_timeout(180)
+            native["attempted"] = True
             result, duration = run_observed_subprocess(
                 full_cmd,
                 cwd=Path(project_dir),
@@ -266,6 +310,8 @@ class ValidationOracle:
                 timeout=timeout_seconds,
                 log=logger.info,
             )
+            native.update(returncode=result.returncode, duration_seconds=duration,
+                          completed=result.returncode != 124)
             logger.info(
                 "[ORACLE] Deep TSC finished for %s rc=%s duration_seconds=%.3f timeout_seconds=%s",
                 project_name,
@@ -276,26 +322,35 @@ class ValidationOracle:
             
             if result.returncode == 0:
                 logger.info(f"[ORACLE] TSC Validation PASSED for {project_name}")
-                return []
+                native.update(outcome="PASSED", reason="compiler_exit_zero")
+                return native
             if result.returncode == 124:
                 logger.warning("[ORACLE] TSC Validation timed out for %s.", project_name)
-                return []
+                native.update(outcome="TIMED_OUT", reason="compiler_timeout")
+                return native
             
             # 3. Parse Errors
             # Errors are typically: path/to/file.ts(line,col): error TSXXXX: Message
             combined = "\n".join(part for part in (result.stdout, result.stderr) if part)
+            native.update(outcome="NONZERO", reason="compiler_nonzero")
+            if re.search(r"\berror TS1800[23]:", combined):
+                native["input_scope"]["status"] = "EMPTY"
+                native["reason"] = "compiler_reports_empty_inputs"
             diagnostics = self._parse_tsc_output(combined, project_dir, project_name)
+            native["diagnostics"] = diagnostics
             if diagnostics:
                 logger.warning(f"[ORACLE] TSC Validation found actionable diagnostics in {project_name}")
             else:
                 logger.info(
                     f"[ORACLE] TSC returned non-zero for {project_name}, but no actionable diagnostics were parsed."
                 )
-            return diagnostics
+            return native
             
         except Exception as e:
             logger.error(f"[ORACLE] TSC execution failed: {e}")
-            return []
+            native.update(outcome="EXECUTION_ERROR", reason="compiler_execution_or_parse_error",
+                          error_type=type(e).__name__)
+            return native
         finally:
             try:
                 os.remove(tsconfig_path)
@@ -1136,7 +1191,7 @@ class ValidationOracle:
         save_json_atomic(report_path, report)
         logger.info(f"[ORACLE] Report generated: {report_path}")
 
-def run_validation_oracle(project_name: str):
+def run_validation_oracle(project_name: str, *, analysis_binding: Dict | None = None):
     from tools.core.config import ROOT
-    oracle = ValidationOracle(str(ROOT))
+    oracle = ValidationOracle(str(ROOT), analysis_binding=analysis_binding)
     return oracle.validate_project(project_name)

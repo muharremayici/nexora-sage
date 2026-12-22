@@ -312,7 +312,7 @@ def _jsx_join(atlas, limit=4, budget=1000):
         record = atlas['MAIN']['files']['Panel.tsx']
         deferred = {'record': record, 'symbol': next(row for row in record['symbols'] if row['name'] == 'Parent'),
                     'imports': focus['import_candidates'], 'files': atlas['MAIN']['files']}
-    return _focus_jsx_prop_callbacks(deferred['record'], deferred['symbol'], deferred['imports'],
+    return _focus_jsx_prop_callbacks(deferred['record'], deferred['symbol'], deferred.get('file_index', {}),
                                     deferred['files'], 'MAIN', limit, budget)
 
 
@@ -376,16 +376,11 @@ def test_jsx_join_module_export_and_budget_boundaries(jsx_atlas_run, damage):
     elif damage == 'reexport': symbol['type'] = 'ReExportedSymbol'
     elif damage == 'not_exported': symbol['exported'] = False
     elif damage == 'different_prop':
-        # Source-fact identities remain unchanged; only choose a valid caller
-        # fact for a different child property in the bounded join.
-        from tools.core.state_flow import _focus_jsx_prop_callbacks
-        modules = {'items': [{'source': './Child', 'localName': 'Picked', 'importedName': 'Child', 'kind': 'named',
-                             'status': 'target_candidate', 'target': {'atlas_ref': 'MAIN::Child.tsx',
-                             'source_hash': child['hash']}}], 'status': 'observed', 'omitted': 0}
+        # Synthetic negative join input, not a newly produced source witness.
+        # The existing focus owner supplies the exact-path file index.
         original = next(row for row in parent['symbols'] if row['name'] == 'Parent')
-        unrelated = deepcopy(original)
-        unrelated[CALLER]['records'][0]['prop'] = 'other'
-        lane = _focus_jsx_prop_callbacks(parent, unrelated, modules, files, 'MAIN', 4, 1000)
+        original[CALLER]['records'][0]['prop'] = 'other'
+        lane = _jsx_join(atlas)
         unmatched = lane['items'][0]['child']
         assert unmatched['status'] == 'unresolved' and unmatched['items'] == []
         assert unmatched['reason'] == 'no_admitted_same_prop_call'
@@ -490,19 +485,13 @@ def test_jsx_child_index_scan_exhaustion_discloses_withheld_records(jsx_atlas_ru
 
 def test_jsx_packet_omission_notice_does_not_enlarge_settled_packet(jsx_atlas_run, tmp_path, monkeypatch):
     from tools.mcp import server
-    from tools.core.agent_packet_budget import context_budget_profile
+    from tools.tests.test_state_flow_returned_local_callback_contract import _assert_optional_context_budget
     local, _, _ = _jsx_mcp_fixture(jsx_atlas_run, tmp_path, monkeypatch)
-    baseline = json.loads(server.get_state_flow(file='Panel.tsx', symbol='Parent', target_root=str(local), format='json'))
-    # This cap protects the pre-JSX packet, not later additive metadata.
-    keys = list(baseline['symbol_context'])
-    for key in keys[keys.index('jsx_prop_callbacks'):]:
-        baseline['symbol_context'].pop(key)
-    budget = context_budget_profile(json.dumps(baseline, ensure_ascii=False))['estimated_tokens']
-    monkeypatch.setattr(server, 'DEFAULT_AGENT_PACKET_BUDGET_TOKENS', budget)
-    limited = json.loads(server.get_state_flow(file='Panel.tsx', symbol='Parent', target_root=str(local), format='json'))
-    assert 'jsx_prop_callbacks' not in limited['symbol_context']
-    assert context_budget_profile(json.dumps(limited, ensure_ascii=False), budget_tokens=budget)['status'] == 'pass'
-    assert limited['symbol_context']['local_arrow_sibling_calls'] == baseline['symbol_context']['local_arrow_sibling_calls']
+    _assert_optional_context_budget(
+        lambda: server.get_state_flow(file='Panel.tsx', symbol='Parent', target_root=str(local), format='json'),
+        'jsx_prop_callbacks', monkeypatch,
+        exhausted_reason='focus_jsx_callback_context_budget_exhausted',
+        omission_word='jsx')
 
 
 def test_jsx_mcp_primary_checks_share_scan_budget_and_endpoint_cache(jsx_atlas_run, tmp_path, monkeypatch):
@@ -551,3 +540,92 @@ def test_jsx_primary_corruption_with_warm_cache_refuses_earlier_sibling_syntax(j
     assert result['status'] == 'unavailable' and result['source_binding'] == 'unavailable'
     assert result.get('symbol_context', {}).get('local_arrow_sibling_calls', {}).get('items', []) == []
     assert 'absence proof' in result['next_action']
+
+
+def _authored_jsx_dependency_sample():
+    """Held normalized facts and source bytes; never calls a parser."""
+    from tools.core.atlas_ast_contract import AST_CONTRACT_VERSION
+    import hashlib
+    parent = ('import { Child as Picked } from "./Child";\n'
+              'export function Parent() {\n  const run = () => {};\n'
+              '  return <Picked onRun={run} />;\n}\n')
+    child = 'export function Child({onRun}: any) { return <B onClick={() => { onRun(); }} />; }\n'
+    def span(text, token, start=0):
+        a=text.index(token,start);b=a+len(token)
+        return {"start":a,"end":b,"line":text[:a].count("\n")+1,"end_line":text[:b-1].count("\n")+1}
+    def record(text, symbol):
+        return {"hash":hashlib.sha256(text.encode()).hexdigest(),"size":len(text.encode()),
+                "loc":text.count("\n")+1,"ast_contract_version":AST_CONTRACT_VERSION,
+                "parser_evidence":{"status":"observed"},"symbols":[symbol]}
+    def evidence(info, version, rows):
+        return {"status":"observed","version":version,"offset_unit":"utf8_bytes",
+                "ast_contract_version":AST_CONTRACT_VERSION,"source_hash":info["hash"],
+                "records":rows,"omitted":0,"runtime_execution":"not_established"}
+    outer={"name":"Parent","type":"Function","parser_kind":"typescript_compiler_api",
+           **span(parent,parent[parent.index("export function"):].rstrip())}
+    target={"name":"Child","type":"Function","parser_kind":"typescript_compiler_api",
+            "exported":True,"export_kind":"named",**span(child,child.rstrip())}
+    caller=record(parent,outer);callee=record(child,target)
+    ref={"source":"./Child","localName":"Picked","importedName":"Child","kind":"named"}
+    noise={"source":"./noise","localName":"noise","importedName":"noise","kind":"named"}
+    outer["dependency_imports"]=[noise,ref]
+    outer["import_call_evidence"]={"binding_admission_version":"v1-unique-top-level-import-declaration",
+        "status":"observed","calls":[],"limitations":[],"binding_scope":"single_file_lexical_import",
+        "runtime_execution":"not_established"}
+    caller["import_records"]=[{"raw_source":"./noise","source":"missing.ts","name":"noise","kind":"named","scope":"top_level"},
+        {"raw_source":"./Child","source":"Child.tsx","name":"Child","kind":"named","scope":"top_level"}]
+    run=parent.index("run =")
+    rows=[{**ref,"prop":"onRun","callback_name":"run","spans":{
+        "jsx_site":span(parent,"<Picked onRun={run} />"),"tag":span(parent,"Picked",parent.index("return")),
+        "attribute":span(parent,"onRun={run}"),"prop":span(parent,"onRun"),
+        "value":span(parent,"run",parent.index("onRun")),
+        "import_declaration":span(parent,'import { Child as Picked } from "./Child";'),
+        "import_binding":span(parent,"Child as Picked"),"imported_binding":span(parent,"Child"),
+        "local_binding":span(parent,"Picked"),"module_source":span(parent,'"./Child"'),
+        "callback":span(parent,"run = () => {}"),"callback_binding":span(parent,"run",run),
+        "callback_body":span(parent,"{}",run)}}]
+    outer["jsx_prop_callback_evidence"]=evidence(caller,"v1-jsx-named-import-const-arrow-prop",rows)
+    call=child.index("onRun();")
+    child_rows=[{"prop":"onRun","binding_name":"onRun","awaited":False,"context_attributes":["onClick"],"spans":{
+        "parameter":span(child,"{onRun}: any"),"property":span(child,"onRun"),"binding":span(child,"onRun"),
+        "statement":span(child,"onRun();"),"call":span(child,"onRun()"),"callee":span(child,"onRun",call),
+        "context_0":span(child,"() => { onRun(); }"),"attribute_0":span(child,"onClick={() => { onRun(); }}"),
+        "attribute_name_0":span(child,"onClick"),"body_0":span(child,"{ onRun(); }")}}]
+    target["jsx_parameter_callback_call_evidence"]=evidence(callee,"v1-jsx-object-parameter-inline-call",child_rows)
+    return {"MAIN":{"files":{"Panel.tsx":caller,"Child.tsx":callee}}},{"Panel.tsx":parent,"Child.tsx":child}
+
+
+@pytest.mark.parametrize("damage", ["none","reorder","missing_module","duplicate_module","type_only","wrong_target",
+    "duplicate_export","reexport","not_exported","budget","parent_hash","child_hash","parent_ast","child_parser","legacy"])
+def test_authored_jsx_selected_dependency_and_refusal_without_parser(damage):
+    from tools.core.state_flow import project_state_flow_focus, _focus_jsx_prop_callbacks
+    atlas,_=_authored_jsx_dependency_sample()
+    files=atlas["MAIN"]["files"];parent=files["Panel.tsx"];child=files["Child.tsx"]
+    if damage=="reorder":parent["symbols"][0]["dependency_imports"].reverse()
+    elif damage=="missing_module":parent["import_records"].pop()
+    elif damage=="duplicate_module":parent["import_records"].append(deepcopy(parent["import_records"][-1]))
+    elif damage=="type_only":parent["import_records"][-1]["kind"]="type"
+    elif damage=="wrong_target":parent["import_records"][-1]["source"]="missing.ts"
+    elif damage=="duplicate_export":child["symbols"]*=2
+    elif damage=="reexport":child["symbols"][0]["type"]="ReExportedSymbol"
+    elif damage=="not_exported":child["symbols"][0]["exported"]=False
+    elif damage=="parent_hash":parent["hash"]="0"*64
+    elif damage=="child_hash":child["hash"]="0"*64
+    elif damage=="parent_ast":parent["ast_contract_version"]="old"
+    elif damage=="child_parser":child["parser_evidence"]["status"]="degraded"
+    elif damage=="legacy":parent["symbols"][0].pop("jsx_prop_callback_evidence")
+    deferred={}
+    focus=project_state_flow_focus(atlas,project="MAIN",file="Panel.tsx",symbol="Parent",
+        max_items=1,scan_limit=2000,_deferred_jsx_callbacks=deferred)
+    if damage=="legacy":
+        assert not deferred
+        return
+    lane=_focus_jsx_prop_callbacks(deferred["record"],deferred["symbol"],deferred["file_index"],
+        deferred["files"],"MAIN",1,1 if damage=="budget" else 1000)
+    if damage in {"none","reorder"}:
+        assert lane["items"][0]["child"]["status"]=="source_candidate",lane
+        assert lane["items"][0]["parent"]["callback_name"]=="run"
+        if damage=="none":assert focus["import_candidates"]["items"][0]["source"]=="./noise"
+    else:
+        assert not any(item.get("child",{}).get("status")=="source_candidate" for item in lane["items"]),lane
+    assert lane["visited_records"] <= (1 if damage=="budget" else 1000)

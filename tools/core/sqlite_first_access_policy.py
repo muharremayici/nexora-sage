@@ -85,3 +85,32 @@ def sqlite_first_large_allowed_references(path: Path = CONTRACT_PATH) -> dict[st
     if not isinstance(values, dict):
         return {}
     return {str(key): str(value) for key, value in values.items()}
+
+
+def sqlite_first_atlas_change_selector(
+    *, root: Path = CONFIG_DIR.parent, artifact_file: str | None = None,
+    hot_consumers: set[str] | None = None,
+):
+    """Own one operation-local policy view for Atlas development selection."""
+    if artifact_file is None or hot_consumers is None:
+        policy = sqlite_first_artifact_policy("atlas")
+        if artifact_file is None:
+            artifact_file = str(policy.get("artifact_file") or "")
+        if hot_consumers is None:
+            hot_consumers = {str(item) for item in policy.get("hot_consumers", []) or []}
+    owned_hot = frozenset(hot_consumers)
+
+    def affected(relative: str) -> bool:
+        if relative in {"config/sqlite_first_access_policy.json", "tools/core/sqlite_first_access_policy.py",
+                        "tools/validate_atlas_sqlite_first_access.py"} or relative in owned_hot:
+            return True
+        part = Path(relative)
+        if part.anchor or ".." in part.parts or part.parts[:1] != ("tools",) or part.suffix != ".py":
+            return False
+        path = root / part
+        if not path.is_file() or not path.resolve().is_relative_to(root.resolve()):
+            return False
+        text = path.read_text(encoding="utf-8", errors="replace")
+        return any(artifact_file in line and not line.strip().startswith("#") for line in text.splitlines())
+
+    return affected

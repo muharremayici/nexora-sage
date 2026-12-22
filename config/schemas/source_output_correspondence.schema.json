@@ -1,0 +1,155 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "source_output_correspondence.schema.json",
+  "title": "Supplied declared source/output correspondence, not producer attestation",
+  "type": "object",
+  "required": [
+    "version",
+    "scope",
+    "status",
+    "identity_binding",
+    "policy_sha256",
+    "selected_receipt_context_sha256",
+    "target_root_sha256",
+    "input_observation_sha256",
+    "source_input_index",
+    "source",
+    "output",
+    "observed_output_sha256",
+    "origin_proven",
+    "historical_execution_verified",
+    "complete_inputs_verified",
+    "runtime_equivalence",
+    "ranking_authority",
+    "edit_or_release_authority"
+  ],
+  "properties": {
+    "version": {
+      "type": "string",
+      "const": "v1-declared-source-output-correspondence"
+    },
+    "scope": {
+      "type": "string",
+      "const": "supplied_declared_correspondence_only"
+    },
+    "status": {
+      "type": "string",
+      "const": "DECLARED_NOT_ATTESTED"
+    },
+    "identity_binding": {
+      "type": "string",
+      "const": "supplied_receipt_metadata_only"
+    },
+    "policy_sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "selected_receipt_context_sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "target_root_sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "input_observation_sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "source_input_index": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "source": {
+      "type": "object",
+      "required": [
+        "path",
+        "declared_sha256",
+        "current_sha256",
+        "status",
+        "hash_algorithm",
+        "identity_basis"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "declared_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "current_sha256": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "MATCH",
+            "MISMATCH",
+            "UNAVAILABLE"
+          ]
+        },
+        "hash_algorithm": {
+          "type": "string",
+          "const": "sha256"
+        },
+        "identity_basis": {
+          "type": "string",
+          "const": "supplied_native_source_row"
+        }
+      },
+      "additionalProperties": false
+    },
+    "output": {
+      "type": "object",
+      "required": [
+        "path",
+        "declared_sha256"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "declared_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        }
+      },
+      "additionalProperties": false
+    },
+    "observed_output_sha256": {
+      "type": "null"
+    },
+    "origin_proven": {
+      "type": "boolean",
+      "const": false
+    },
+    "historical_execution_verified": {
+      "type": "boolean",
+      "const": false
+    },
+    "complete_inputs_verified": {
+      "type": "boolean",
+      "const": false
+    },
+    "runtime_equivalence": {
+      "type": "boolean",
+      "const": false
+    },
+    "ranking_authority": {
+      "type": "boolean",
+      "const": false
+    },
+    "edit_or_release_authority": {
+      "type": "boolean",
+      "const": false
+    }
+  },
+  "additionalProperties": false
+}

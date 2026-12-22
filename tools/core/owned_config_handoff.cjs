@@ -77,6 +77,7 @@ function inspectConfigTree(ts,tree,maxNodes=Infinity){
         if (ts.isObjectLiteralExpression(node)) {
             const keys = new Set();
             for (const property of node.properties) {
+                if (property.name?.text === '__proto__') fail('config_unsafe_key_refused');
                 if (!ts.isPropertyAssignment(property) || typeof property.name?.text !== 'string'
                     || keys.has(property.name.text)) fail('config_duplicate_key_refused');
                 keys.add(property.name.text);

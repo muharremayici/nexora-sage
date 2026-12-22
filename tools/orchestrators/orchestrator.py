@@ -44,6 +44,8 @@ from tools.core.json_io import load_json_file
 from tools.core.pipeline_registry import (
     catalog_args_from_execution_policy,
     claim_owned_execution_plan,
+    dependency_closure_for_step,
+    external_explicit_scope_plan,
     explicit_step_freshness_reuse_plan,
     filter_catalog_for_system_scope,
     load_pipeline_execution_policy,
@@ -723,9 +725,15 @@ def build_step_catalog(args, stale_projects=None, changed_files=None, atlas=None
         from tools.core.json_io import load_json_file
         from tools.core.projects_registry import resolve_runtime_projects
         from tools.core.workload_profile import build_workload_profile, oracle_worker_count
+        from tools.core.analysis_snapshot_lineage import load_atlas_commit
         projects = [project for project in resolve_runtime_projects(ROOT) if project != "MAIN"]
         atlas = load_atlas_data()
         _scope_artifact, scope_authority = load_scope_authority_for_consumer(RAW_DIR)
+        atlas_commit = load_atlas_commit(RAW_DIR)
+        analysis_binding = {
+            "snapshot_id": str(atlas_commit.get("snapshot_id") or ""),
+            "scope_authority_id": str(scope_authority.get("scope_authority_id") or ""),
+        }
         observed_projects: list[str] = []
         project_statuses: dict[str, str] = {}
         if not projects:
@@ -755,7 +763,10 @@ def build_step_catalog(args, stale_projects=None, changed_files=None, atlas=None
         workers = oracle_worker_count(workload_profile, len(projects))
         logger.info("[ORACLE] Parallel validation enabled: projects=%s workers=%s", len(projects), workers)
         with ThreadPoolExecutor(max_workers=workers) as pool:
-            futures = {pool.submit(run_validation_oracle, project): project for project in projects}
+            futures = {
+                pool.submit(run_validation_oracle, project, analysis_binding=analysis_binding): project
+                for project in projects
+            }
             for future in as_completed(futures):
                 project = futures[future]
                 try:
@@ -1063,18 +1074,28 @@ def format_step_list(steps):
     return ", ".join(step["name"] for step in steps)
 
 def step_dependency_closure(catalog, step_name):
-    by_name = {step["name"]: step for step in catalog}
-    seen = set()
+    return set(dependency_closure_for_step(catalog, step_name))
 
-    def visit(name):
-        if name in seen or name not in by_name:
-            return
-        seen.add(name)
-        for dep in by_name[name].get("depends_on", []):
-            visit(dep)
 
-    visit(step_name)
-    return seen
+def _external_scope_plan(args, execution_identity, request, catalog=None):
+    """Same canonical scope filter/resolver for early preparation and confirmation."""
+    policy = load_pipeline_execution_policy()
+    catalog = catalog if catalog is not None else build_step_catalog(args, None, None)
+    scoped, _ = filter_catalog_for_system_scope(catalog, execution_identity["system_scope"], policy)
+    resolved = resolve_requested_step(scoped, args.step)
+    return external_explicit_scope_plan(scoped, resolved, request, policy,
+                                        system_scope=execution_identity["system_scope"])
+
+
+def _confirm_external_scope(args, identity, request, prepared, catalog, steps):
+    confirmed = _external_scope_plan(args, identity, request, catalog)
+    if confirmed != prepared:
+        raise ValueError("external_scope_logical_plan_changed")
+    scoped, _ = filter_catalog_for_system_scope(catalog, identity["system_scope"], load_pipeline_execution_policy())
+    target = resolve_requested_step(scoped, args.step)
+    if {s["name"] for s in steps} != set(dependency_closure_for_step(scoped, target, strict=True)):
+        raise ValueError("external_scope_selected_closure_changed")
+    return confirmed
 
 def steps_exact(selected, keep_names):
     """Keep a surgical step set without pulling heavyweight dependency closures."""
@@ -1409,7 +1430,7 @@ def has_cached_atlas():
     from tools.core.projects_registry import resolve_projects
     from tools.engines.generate_atlas import cached_atlas_covers_projects, load_previous_atlas
 
-    expected_projects = resolve_projects(ROOT).keys()
+    expected_projects = resolve_projects(ROOT, get_runtime_project_filter()).keys()
     atlas_data = load_previous_atlas()
     return cached_atlas_covers_projects(atlas_data, expected_projects)
 
@@ -1779,13 +1800,35 @@ def main(args=None, changed_files_override=None):
     logger.info("=" * 80 + "\n")
     logger.info("Initialized Nexora SAGE Pipeline")
 
+    external_scope_request = None
+    prepared_external_scope = None
+    from tools.core.external_execution_scope import (
+        REQUEST_ENV, build_external_scope_request, decode_request, scope_event_details,
+    )
+    if REQUEST_ENV in os.environ:
+        external_scope_request = decode_request(os.environ[REQUEST_ENV])
+        expected = build_external_scope_request(
+            run_id=_PIPELINE_SHADOW_RUN_ID, canonical_root=execution_identity["subject_root"],
+            args=args, preflight_required=external_scope_request["preflight_required"])
+        if expected != external_scope_request:
+            raise ValueError("external_scope_child_request_mismatch")
+        prepared_external_scope = _external_scope_plan(args, execution_identity, external_scope_request)
+        # Scope events are mandatory for this route; do not swallow persistence errors.
+        _PIPELINE_RUN_RECEIPT.progress(
+            "execution_planned", **scope_event_details(prepared_external_scope, stage="PREPARED"))
+
     refresh_requested = bool(getattr(args, "refresh", False))
     invalidation_reason = "force" if args.force else "refresh" if refresh_requested else ""
     cache_execution_context = cache_manager.cache_execution_context()
-    stale_projects = cache_manager.get_stale_projects(
+    atlas_carry_context = cache_manager.atlas_carry_forward_context()
+    atlas_carry_result = ({"status": "MISS", "reason": "forced_execution"}
+        if args.force or refresh_requested else cache_manager.try_external_atlas_carry_forward(atlas_carry_context))
+    logger.info("[ATLAS_CARRY] state=%s details=%s", atlas_carry_result["status"], atlas_carry_result)
+    _pipeline_receipt_progress("atlas_carry_forward", atlas_carry_forward=atlas_carry_result)
+    stale_projects = ([] if atlas_carry_result["status"] == "TRANSFERRED" else cache_manager.get_stale_projects(
         args.force or refresh_requested,
         invalidation_reason=invalidation_reason,
-    )
+    ))
     _heartbeat_pipeline_lock()
     changed_files = None
     dna_changed_files = None
@@ -1795,7 +1838,8 @@ def main(args=None, changed_files_override=None):
     if args.step:
         preview_catalog = build_step_catalog(args, stale_projects=None, changed_files=None)
         try:
-            explicit_step_name = resolve_requested_step(preview_catalog, args.step)
+            explicit_step_name = resolve_requested_step(
+                preview_catalog, prepared_external_scope["step_slug"] if prepared_external_scope else args.step)
         except ValueError as exc:
             logger.error("[STEP] %s", exc)
             raise SystemExit(2) from None
@@ -1837,6 +1881,7 @@ def main(args=None, changed_files_override=None):
         dna_changed_files = []
     elif atlas_cached and not stale_projects and not args.force and changed_files_override is None:
         logger.info("[CACHE] Atlas is current; reusing cached atlas artifact without regeneration.")
+        _pipeline_receipt_progress("atlas_executor_reused", atlas_carry_forward=atlas_carry_result)
         changed_files = []
         dna_changed_files = []
     elif changed_files_override is not None:
@@ -1959,6 +2004,11 @@ def main(args=None, changed_files_override=None):
             transport.get("consumer_access"),
             ",".join(str(item) for item in transport.get("consumers", [])),
         )
+    if prepared_external_scope is not None:
+        _confirm_external_scope(args, execution_identity, external_scope_request,
+                                prepared_external_scope, catalog, steps)
+        _PIPELINE_RUN_RECEIPT.progress(
+            "execution_planned", **scope_event_details(prepared_external_scope, stage="CONFIRMED"))
     if explicit_step_name:
         freshness_plan = explicit_step_freshness_reuse_plan(
             catalog,
@@ -2165,6 +2215,7 @@ def main(args=None, changed_files_override=None):
         atlas_completion=atlas_completion,
         execution_context=cache_execution_context,
         failed_steps=failed_steps,
+        carry_forward_context=atlas_carry_context,
     )
     logger.info("\n" + "=" * 80)
     logger.info(f"PIPELINE ANALYSIS COMPLETED in {total_time:.2f}s".center(80))

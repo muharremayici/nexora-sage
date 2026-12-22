@@ -1,0 +1,40 @@
+{
+  "type": "object",
+  "required": [
+    "profile",
+    "scope",
+    "inventory_adapter",
+    "source_limit_ref",
+    "metadata_limit_ref",
+    "test_identity_owner",
+    "all_inputs_required",
+    "partial_binding"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "profile": {
+      "const": "repository_project_inputs_v2"
+    },
+    "scope": {
+      "const": "analysis_time_declared_input_roles_only"
+    },
+    "inventory_adapter": {
+      "const": "declared_test_imports_v1"
+    },
+    "source_limit_ref": {
+      "const": "limits.input_files"
+    },
+    "metadata_limit_ref": {
+      "const": "limits.manifest_bytes"
+    },
+    "test_identity_owner": {
+      "const": "tools.core.declared_test_imports:captured_test_source_index"
+    },
+    "all_inputs_required": {
+      "const": true
+    },
+    "partial_binding": {
+      "const": false
+    }
+  }
+}

@@ -1,0 +1,262 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "status",
+    "package_policy_sha256",
+    "inventory_sha256",
+    "files",
+    "production_enabled",
+    "semantic_lineage",
+    "native_project_equivalent",
+    "cache_eligible",
+    "resolutions",
+    "coverage_limits",
+    "project_manifest",
+    "required_resolutions_verified",
+    "complete_dependency_closure"
+  ],
+  "properties": {
+    "version": {
+      "type": "string",
+      "const": "v2-private-multifile-package-reads"
+    },
+    "status": {
+      "type": "string",
+      "const": "PRIVATE_MULTIFILE_READS_NOT_ADMITTED"
+    },
+    "package_policy_sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "inventory_sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "files": {
+      "type": "array",
+      "minItems": 2,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "path_sha256",
+          "raw_sha256",
+          "host_sha256",
+          "role",
+          "read_count",
+          "reported_source_file"
+        ],
+        "properties": {
+          "path_sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "raw_sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "host_sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "package_manifest",
+              "declaration"
+            ]
+          },
+          "read_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "reported_source_file": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "production_enabled": {
+      "type": "boolean",
+      "const": false
+    },
+    "semantic_lineage": {
+      "type": "boolean",
+      "const": false
+    },
+    "native_project_equivalent": {
+      "type": "boolean",
+      "const": false
+    },
+    "cache_eligible": {
+      "type": "boolean",
+      "const": false
+    },
+    "resolutions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "source_path_sha256",
+          "source_raw_sha256",
+          "source_host_sha256",
+          "module_name_sha256",
+          "kind",
+          "start_utf16",
+          "end_utf16",
+          "mode",
+          "status",
+          "target"
+        ],
+        "properties": {
+          "source_path_sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "source_raw_sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "source_host_sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "module_name_sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "kind": {
+            "enum": [
+              "import",
+              "side_effect_import",
+              "export",
+              "import_equals",
+              "import_type"
+            ]
+          },
+          "start_utf16": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "end_utf16": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "mode": {
+            "enum": [
+              "import",
+              "require",
+              "unspecified"
+            ]
+          },
+          "status": {
+            "enum": [
+              "resolved_to_owned",
+              "no_file_resolution"
+            ]
+          },
+          "target": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "path_sha256",
+                  "raw_sha256",
+                  "host_sha256"
+                ],
+                "properties": {
+                  "path_sha256": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  },
+                  "raw_sha256": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  },
+                  "host_sha256": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    "coverage_limits": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "source_path_sha256",
+          "count"
+        ],
+        "properties": {
+          "kind": {
+            "enum": [
+              "path_reference",
+              "type_reference",
+              "lib_reference",
+              "dynamic_call",
+              "implicit_jsx_resolution"
+            ]
+          },
+          "source_path_sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 1
+          }
+        }
+      }
+    },
+    "project_manifest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "raw_sha256",
+        "host_sha256",
+        "bytes",
+        "read_count"
+      ],
+      "properties": {
+        "raw_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "host_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "bytes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "read_count": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "required_resolutions_verified": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "complete_dependency_closure": {
+      "type": "boolean",
+      "const": false
+    }
+  }
+}

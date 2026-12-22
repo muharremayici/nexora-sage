@@ -1,0 +1,79 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "schema",
+    "default_enabled",
+    "production_enabled",
+    "semantic_lineage",
+    "pins",
+    "inventory_sha256",
+    "max_files",
+    "max_bytes",
+    "max_file_bytes",
+    "required_program_paths",
+    "claim_boundary"
+  ],
+  "properties": {
+    "version": {
+      "type": "string",
+      "const": "v2-private-frozen-declaration-packages"
+    },
+    "schema": {
+      "type": "string",
+      "const": "config/schemas/owned_declaration_packages.schema.json"
+    },
+    "default_enabled": {
+      "type": "boolean",
+      "const": false
+    },
+    "production_enabled": {
+      "type": "boolean",
+      "const": false
+    },
+    "semantic_lineage": {
+      "type": "boolean",
+      "const": false
+    },
+    "pins": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "immer"
+      ],
+      "properties": {
+        "immer": {
+          "type": "string",
+          "const": "10.1.1"
+        }
+      }
+    },
+    "inventory_sha256": {
+      "type": "string",
+      "const": "436e9b2da3ab895dc12414aca0493a384804ebcf126ce9e16e41205e092df162"
+    },
+    "max_files": {
+      "type": "integer",
+      "const": 2
+    },
+    "max_bytes": {
+      "type": "integer",
+      "const": 15977
+    },
+    "max_file_bytes": {
+      "type": "integer",
+      "const": 13351
+    },
+    "required_program_paths": {
+      "type": "array",
+      "const": [
+        "node_modules/immer/dist/immer.d.ts"
+      ]
+    },
+    "claim_boundary": {
+      "type": "string",
+      "const": "Exact private single-entry declaration packages only. No install, runtime, historical environment reconstruction, complete project, production, semantic or cache authority."
+    }
+  }
+}

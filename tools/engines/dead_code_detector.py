@@ -20,6 +20,7 @@ from tools.core.analysis_snapshot_lineage import write_current_atlas_lineage
 from tools.core.config import ROOT, RAW_DIR, REPORTS_DIR, CONFIG_DIR, save_json_atomic, save_text_atomic, DOCTRINE
 from tools.core.doctrine_contract import require_doctrine_mapping
 from tools.core.engine_progress import EngineProgress
+from tools.core.dead_code_reachability_review import project_unresolved_export_reviews
 from tools.core.dead_code_allowlist_policy import get_allowlist_scope, scope_allows_global, scope_allows_project
 from tools.core.dead_code_intent_review import intent_review_request
 from tools.core.json_io import load_json_file
@@ -36,7 +37,7 @@ from tools.core.source_files import is_analysis_source_file
 ALLOWLIST_FILENAME = "dead_code_intent_allowlist.json"
 DEAD_CODE_CACHE_FILENAME = ".dead_code_project_cache.json"
 DEAD_CODE_CACHE_VERSION = "dead_code_project_cache_v10"
-DEAD_CODE_ENGINE_SIGNATURE = "dead_code_logic_v39_bounded_manual_intent_review_request"
+DEAD_CODE_ENGINE_SIGNATURE = "dead_code_logic_v40_graphql_syntax_markers"
 VALID_SYMBOL_RE = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*")
 
 
@@ -294,6 +295,9 @@ class DeadCodeDetector:
                     "import_record_count": len(file_data.get("import_records", [])),
                 }
             )
+        patterns = self._atlas_package_entry_patterns(project_data)
+        if patterns:
+            return self._stable_fingerprint({"files": normalized, "package_entry_patterns": patterns})
         return self._stable_fingerprint(normalized)
 
     def _load_project_cache(self) -> dict:
@@ -631,13 +635,18 @@ class DeadCodeDetector:
         """Backward-compatible predicate for the doctrine-driven decorator contract."""
         return self._runtime_decorator_contract(project, rel_path, symbol) is not None
 
+    @staticmethod
+    def _atlas_package_entry_patterns(project_data: dict | None) -> list[str]:
+        contracts = project_data.get("public_contracts", {}) if isinstance(project_data, dict) else {}
+        patterns = contracts.get("entry_patterns", []) if isinstance(contracts, dict) else []
+        return sorted({to_posix_path(str(pattern)) for pattern in patterns if str(pattern).strip()})
+
     def _package_public_export_patterns(self, project: str, project_data: dict | None = None) -> list[str]:
         cached = self._package_public_export_patterns_cache.get(project)
         if cached is not None:
             return cached
         contracts = project_data.get("public_contracts", {}) if isinstance(project_data, dict) else {}
-        raw_patterns = contracts.get("entry_patterns", []) if isinstance(contracts, dict) else []
-        deduped = sorted({to_posix_path(str(pattern)) for pattern in raw_patterns if str(pattern).strip()})
+        deduped = self._atlas_package_entry_patterns(project_data)
         self._package_scan_stats[project] = {
             "source": "atlas_public_contracts",
             "package_files": len(contracts.get("packages", [])) if isinstance(contracts.get("packages"), list) else 0,
@@ -1048,7 +1057,7 @@ class DeadCodeDetector:
         self._dynamic_registry_usage_cache[cache_key] = result
         return result
 
-    def _is_graphql_document_surface(self, project: str, rel_path: str) -> bool:
+    def _is_graphql_document_surface(self, project: str, rel_path: str, graphql_markers: set[str] | None = None) -> bool:
         rel_norm = to_posix_path(rel_path).lower()
         file_name = rel_norm.rsplit("/", 1)[-1]
         graphql_name_hints = {
@@ -1063,6 +1072,8 @@ class DeadCodeDetector:
         }
         if "/graphql/" not in f"/{rel_norm}" and file_name not in graphql_name_hints:
             return False
+        if graphql_markers is not None:
+            return bool(graphql_markers)
         content = self._read_project_file(project, rel_path)
         if not content:
             return False
@@ -1074,7 +1085,7 @@ class DeadCodeDetector:
             or "documentnode" in lowered
         )
 
-    def _match_contract_registry(self, project: str, rel_path: str, symbol: str) -> dict | None:
+    def _match_contract_registry(self, project: str, rel_path: str, symbol: str, graphql_markers: set[str] | None = None) -> dict | None:
         if not self._contract_registry_rules:
             return None
 
@@ -1115,7 +1126,10 @@ class DeadCodeDetector:
                     continue
 
             content_markers = rule.get("content_markers") or []
-            if content_markers:
+            if content_markers and rule.get("id") == "graphql_fragment_contracts" and graphql_markers is not None:
+                if graphql_markers.isdisjoint(content_markers):
+                    continue
+            elif content_markers:
                 content = self._read_project_file(project, rel_path)
                 lowered = content.lower() if content else ""
                 if not any(marker in lowered for marker in content_markers):
@@ -1629,6 +1643,11 @@ class DeadCodeDetector:
                 continue
 
             type_only_exports = self._type_only_export_names(project, rel_path, f_data)
+            features = f_data.get("features") or []
+            graphql_markers = None
+            if "GraphQLMarkerScan:observed" in features:
+                graphql_markers = {f.removeprefix("GraphQLMarker:") for f in features
+                                   if isinstance(f, str) and f.startswith("GraphQLMarker:")}
 
             is_file_imported = n_file in imported_files_for_project
             if not is_file_imported:
@@ -1767,7 +1786,7 @@ class DeadCodeDetector:
                     )
                     continue
 
-                registry_match = self._match_contract_registry(project, rel_path, sym)
+                registry_match = self._match_contract_registry(project, rel_path, sym, graphql_markers)
                 if registry_match:
                     contract_registry_skips.append({
                         "project": project,
@@ -1778,7 +1797,7 @@ class DeadCodeDetector:
                     })
                     continue
 
-                if self._is_graphql_document_surface(project, rel_path):
+                if self._is_graphql_document_surface(project, rel_path, graphql_markers):
                     compatibility_skips.append(
                         {
                             "project": project,
@@ -2114,6 +2133,7 @@ class DeadCodeDetector:
         }
 
     def run(self):
+        self._package_public_export_patterns_cache.clear()
         started_at = perf_counter()
         phase_started_at = started_at
         progress = EngineProgress("dead_code_detector")
@@ -2404,7 +2424,9 @@ class DeadCodeDetector:
             type_only_export_skips.extend(analysis.get("type_only_export_exclusions", []))
             intent_allowlist_skips.extend(analysis.get("intent_allowlist_exclusions", []))
             advisory_skips.extend(analysis.get("advisory_exclusions", []))
-            unresolved_reachability.extend(analysis.get("unresolved_reachability", []))
+            unresolved_reachability.extend(project_unresolved_export_reviews(
+                analysis.get("unresolved_reachability", []), pdata.get("files", {}),
+            ))
             classification_reasons.update(analysis.get("classification_reason_counts", {}))
             project_analysis_seconds[pkey] = round(perf_counter() - project_started_at, 3)
             logger.info(
@@ -2837,14 +2859,26 @@ class DeadCodeDetector:
                 "",
                 "Structural inventory remains visible, but these rows are UNKNOWN rather than dead-code candidates. Obtain a language-semantic adapter and current parser evidence before making a non-consumption claim.",
                 "",
-                "| Project | File | Symbol | Language | Capability | Parser | Semantic Depth |",
-                "|---|---|---|---|---|---|---|",
+                "Import observations cover indexed, relative, top-level named imports. Other callers remain unknown.",
+                "",
+                "| Project | File | Symbol | Language | Capability | Parser | Semantic Depth | Declaration line | Named imports observed |",
+                "|---|---|---|---|---|---|---|---|---|",
             ])
             for item in unresolved_reachability[:150]:
                 evidence = item.get("evidence") or {}
                 namespaced_file = f"{item['project']}::{item['file']}"
+                review = item.get("review_context") or {}
+                declaration = review.get("declaration") or {}
+                imports = ", ".join(
+                    f"{example['file']} → {example['imported_name']} ({example['relation']})"
+                    for example in review.get("examples", [])
+                )
+                if review.get("omitted_import_pairs"):
+                    imports += f" (+{review['omitted_import_pairs']} omitted)"
+                if not imports:
+                    imports = "none observed in scope" if review.get("indexed_files_with_import_records") else "unavailable"
                 md_lines.append(
-                    f"| {item['project']} | `{namespaced_file}` | `{item['symbol']}` | `{item['language']}` | `{item['capability_mode']}` | `{evidence.get('parser_kind', 'unknown')}` | `{evidence.get('semantic_depth', 'unavailable')}` |"
+                    f"| {item['project']} | `{namespaced_file}` | `{item['symbol']}` | `{item['language']}` | `{item['capability_mode']}` | `{evidence.get('parser_kind', 'unknown')}` | `{evidence.get('semantic_depth', 'unavailable')}` | {declaration.get('line', 'unavailable')} | {imports} |"
                 )
             if len(unresolved_reachability) > 150:
                 md_lines.append(

@@ -13,6 +13,7 @@ import pytest
 
 from tools.core.artifact_store import ArtifactStore
 from tools.mcp import server
+from tools.core.polyglot_imports import IMPORT_BINDING_ADMISSION_VERSION
 
 
 def _file() -> dict:
@@ -44,6 +45,7 @@ def _file() -> dict:
             "bindingScope": "file_top_level_import_declaration",
         }]},
         "module_root_import_call_evidence": {
+            "binding_admission_version": IMPORT_BINDING_ADMISSION_VERSION,
             "status": "observed", "binding_scope": "single_file_lexical_import",
             "callsite_scope": "module_root", "runtime_execution": "not_established",
             "omitted": 0, "calls": [{
@@ -293,10 +295,19 @@ def test_unicode_projection_contract_invalidates_old_file_and_binds_shared_owner
     import ast
     from tools.core import atlas_ast_contract as ast_owner, search_identifiers as owner
     from tools.engines import generate_atlas as producer
+    from tools.core import source_direct_call_contract as index_owner
     info={'ast_contract_version':ast_owner.AST_CONTRACT_VERSION,'language':'typescript','symbols':[],
         'parser_evidence':{'status':'observed','reported_by_adapter':True,'parser_kind':'typescript_compiler_api'},
         'project_key':'MAIN','atlas_rel_path':'source.ts','workspace_rel':'source.ts','repo_relative_path':'source.ts',
-        'target_ref':'MAIN::source.ts','module_root_import_call_evidence':{'callsite_scope':'module_root','calls':[],'omitted':0}}
+        'target_ref':'MAIN::source.ts','module_root_import_call_evidence':{'binding_admission_version':IMPORT_BINDING_ADMISSION_VERSION,'callsite_scope':'module_root','calls':[],'omitted':0}}
+    from tools.tests.test_source_import_call_witness import authored_empty_returned_coverage
+    # Constructed current metadata; this control does not claim a native capture.
+    info['hash']='0'*64
+    info['callable_index_coverage']={'version':index_owner.CALLABLE_INDEX_VERSION,
+        'scope':index_owner.CALLABLE_INDEX_SCOPE,'status':'observed','reason':'',
+        'source_hash':info['hash'],'atlas_source_hash':info['hash'],
+        'ast_contract_version':ast_owner.AST_CONTRACT_VERSION}
+    info['returned_callable_coverage'] = authored_empty_returned_coverage(info['hash'])
     assert producer.file_contract_is_current(info)
     assert not producer.file_contract_is_current({**info,'ast_contract_version':'v18.65-explicit-registry-member-source'})
     before,native=producer.atlas_staging_producer_contract(),Path.read_bytes

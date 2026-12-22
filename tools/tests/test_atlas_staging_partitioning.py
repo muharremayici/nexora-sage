@@ -22,6 +22,23 @@ def _sqlite_store(root: Path) -> ArtifactStore:
     return store
 
 
+@pytest.mark.parametrize("stage_kind", ["atlas_file", "sequencer_result"])
+def test_policy_model_staging_never_promotes_old_or_mixed_keys(tmp_path, stage_kind):
+    from tools.engines.generate_atlas import atlas_staging_producer_contract
+    store = _sqlite_store(tmp_path)
+    current = atlas_staging_producer_contract()
+    old = current.replace("atlas-staging-v2:", "atlas-staging-v1:", 1)
+    assert old != current
+    payload = {"mtime": 1.0, "size": 3, "value": "retained historical bytes"}
+    run = store.begin_atlas_staging_run(old)
+    store.save_atlas_staging_batch(run, old, "MAIN", [("old.ts", payload)], stage_kind=stage_kind)
+    assert store.load_atlas_staging_files(current, stage_kind=stage_kind) == {}
+    current_run = store.begin_atlas_staging_run(current)
+    store.save_atlas_staging_batch(current_run, current, "MAIN", [("new.ts", payload)], stage_kind=stage_kind)
+    assert store.load_atlas_staging_files(current, stage_kind=stage_kind) == {("MAIN", "new.ts"): payload}
+    assert store.load_atlas_staging_files(old, stage_kind=stage_kind) == {("MAIN", "old.ts"): payload}
+
+
 @pytest.mark.parametrize("chunk", [1, 2, 7, 32])
 def test_primary_file_selector_handles_escaped_exact_keys_and_chunk_boundaries(chunk):
     import io

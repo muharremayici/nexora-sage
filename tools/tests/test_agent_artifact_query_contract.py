@@ -991,7 +991,7 @@ def test_default_repository_test_impact_merges_live_untracked_direct_test(tmp_pa
             "_target_path_status",
             return_value={"exists": True, "indexed": True},
         ),
-        patch.object(server, "_attach_test_source_snippets", side_effect=lambda _raw, payload: payload),
+        patch.object(server, "_attach_test_source_snippets", side_effect=lambda _raw, payload, **_options: payload),
     ):
         payload = json.loads(
             server.get_test_impact(
@@ -1226,6 +1226,7 @@ def _local_arrow_focus_atlas():
                 "call": span(50, 56, 5), "callee": span(50, 54, 5)}}
     owner = {"name": "Outer", "type": "Function", "start": 10, "end": 100, "line": 2, "end_line": 10,
              "dependency_imports": [reference], "import_call_evidence": {
+                 "binding_admission_version": "v1-unique-top-level-import-declaration",
                  "status": "observed", "calls": [], "limitations": [],
                  "binding_scope": "single_file_lexical_import", "runtime_execution": "not_established"},
              "local_arrow_import_call_evidence": {"status": "observed", "records": [call], "omitted": 0,
@@ -1467,7 +1468,7 @@ def test_state_flow_focus_mcp_never_bypasses_selectors_or_loads_unbound_artifact
         assert result["target"]["target_ref"].startswith("MAIN::")
         assert "COMPANION" not in json.dumps(result)
     rendered = server.get_state_flow(file="store.ts", symbol="useProjects")
-    assert "# State Flow Brief" in rendered and '"mode": "focused_orientation"' in rendered
+    assert "# State Flow Brief" in rendered and _focused_brief_item(rendered)["mode"] == "focused_orientation"
     assert "file_only_not_selected_symbol" in rendered
     assert "not_source_bound" in rendered
 
@@ -1552,8 +1553,21 @@ def test_state_flow_overview_uses_compact_owned_policy_without_replaying_focus_m
     focus = server._render_supporting_context_brief('State Flow Brief', {
         'surface': 'state_flow', 'mode': 'focused_orientation', 'items': [],
     })
-    assert policy['max_items_semantics'] in focus and policy['agent_rule'] in focus
+    assert policy['max_items_semantics'] in focus and policy['focused_agent_rule'] in focus
+    assert policy['agent_rule'] not in focus
+    assert 'detailed_policy_source:' in focus
     assert policy['overview_agent_rule'] not in focus and 'policy_scope: "focused"' in focus
+    relation = server._render_supporting_context_brief('State Flow Brief', {
+        'surface': 'state_flow', 'mode': 'focused_orientation',
+        'analysis_root': 'C:/synthetic', 'items': [],
+    }, _focused_context={'policy': policy, 'source_depth': 2,
+        'title': 'State Flow Brief', 'actions': []})
+    assert policy['focused_relation_brief_projection']['max_items_semantics'] in relation
+    assert policy['max_items_semantics'] not in relation
+    assert policy['focused_agent_rule'] in relation
+    assert 'config/agent_surface_contract.json:state_flow_brief_policy' in relation
+    assert server.context_budget_profile(relation,
+        budget_tokens=server.DEFAULT_AGENT_PACKET_BUDGET_TOKENS)['status']=='pass'
 
 
 def test_state_flow_compact_overview_does_not_rewrite_machine_evidence(monkeypatch, tmp_path):
@@ -1796,6 +1810,7 @@ def test_state_flow_focus_member_endpoint_binding_is_independent_and_cached(monk
 
 def test_state_flow_focus_real_parser_member_alias_and_shadow_stay_syntax(monkeypatch, tmp_path):
     import copy
+    from functools import partial
     import hashlib
     import shutil
     import pytest
@@ -1997,11 +2012,19 @@ export function typeOnlyHook() { return TypeOnly((state: any) => state.update); 
             "import_records": [dict(entry, raw_source=entry["source"], source=resolve_project_import(
                 entry["source"], str(tmp_path), str(tmp_path), str(tmp_path))) for entry in parsed_imports["records"]],
         }
-    selected = _state_focus(atlas, symbol="ProjectStore.importProjects")
+    # Capture the declared consumer work profile once for positive projections.
+    # Preserve the old small request as a refusal witness, not a positive input.
+    fixture_focus = partial(
+        _state_focus, scan_limit=server._state_flow_brief_policy()["focus_scan_limit"])
+    refused = fixture_focus(atlas, symbol="ProjectStore.importProjects", scan_limit=100)
+    assert refused["direct_callees"]["status"] == "incomplete_scan"
+    assert refused["direct_callees"]["reason"] == "import_scan_budget_exhausted"
+    assert refused["direct_callees"]["items"] == []
+    selected = fixture_focus(atlas, symbol="ProjectStore.importProjects")
     assert selected["status"] == "selected"
     assert selected["import_candidates"]["items"][0]["target"]["atlas_ref"] == "MAIN::repository.ts"
     assert "erase" not in json.dumps(selected)
-    shadow = _state_focus(atlas, symbol="ProjectStore.shadow")
+    shadow = fixture_focus(atlas, symbol="ProjectStore.shadow")
     # Existing producer is lexical-shadow blind. Candidate != call or proven binding.
     assert shadow["import_candidates"]["runtime_call"] == "not_established"
     assert shadow["import_candidates"]["attribution"].endswith("lexical_binding_unverified")
@@ -2009,22 +2032,37 @@ export function typeOnlyHook() { return TypeOnly((state: any) => state.update); 
     # Separate parser-owned call evidence must not inherit the legacy name-only match.
     assert shadow["symbol_context"]["import_calls"]["items"] == []
     assert selected["symbol_context"]["import_calls"]["items"][0]["localName"] == "save"
-    callee = selected["direct_callees"]["items"][0]
+    callee_view = selected["direct_callees"]
+    callee_witness = {
+        "callee_status": callee_view.get("status"),
+        "callee_reason": callee_view.get("reason"),
+        "callee_visited": callee_view.get("visited_records"),
+        "callee_returned": callee_view.get("returned"),
+        "callee_omitted": callee_view.get("omitted"),
+        "focus_visited": selected.get("visited_records"),
+        "import_status": selected["symbol_context"]["import_calls"].get("status"),
+        "import_returned": selected["symbol_context"]["import_calls"].get("returned"),
+        "import_omitted": selected["symbol_context"]["import_calls"].get("omitted"),
+    }
+    if not callee_view["items"]:
+        print("[state-flow-fixture-held-context] " + json.dumps(callee_witness, sort_keys=True))
+    assert callee_view["items"], callee_witness
+    callee = callee_view["items"][0]
     assert callee["status"] == "target_candidate" and callee["target"]["symbol"] == "persist"
     assert callee["target"]["atlas_ref"] == "MAIN::repository.ts"
     for name in ("ProjectStore.arrow", "ProjectStore.value"):
-        assert _state_focus(atlas, symbol=name)["symbol_context"]["import_calls"]["items"][0]["localName"] == "save"
+        assert fixture_focus(atlas, symbol=name)["symbol_context"]["import_calls"]["items"][0]["localName"] == "save"
     for name in ("referenceOnly", "nestedCalls", "localShadow", "destructuredShadow", "scoped.action", "named"):
-        calls = _state_focus(atlas, symbol=name)["symbol_context"]["import_calls"]
+        calls = fixture_focus(atlas, symbol=name)["symbol_context"]["import_calls"]
         assert calls["status"] == "observed", (name, calls)
         assert calls["items"] == [], name
-    direct = _state_focus(atlas, symbol="directCalls", max_items=8)["symbol_context"]["import_calls"]
+    direct = fixture_focus(atlas, symbol="directCalls", max_items=8)["symbol_context"]["import_calls"]
     assert [entry["localName"] for entry in direct["items"]] == ["save", "save", "repo", "p"]
     assert direct["items"][1]["optional"] is True
     assert direct["items"][2]["member"] == "persist"
     assert direct["binding_scope"] == "single_file_lexical_import"
     assert direct["runtime_execution"] == "not_established"
-    linked = _state_focus(atlas, symbol="directCalls", max_items=8, scan_limit=1000)["direct_callees"]
+    linked = fixture_focus(atlas, symbol="directCalls", max_items=8, scan_limit=1000)["direct_callees"]
     assert all(item["status"] == "target_candidate" for item in linked["items"]), linked
     assert [item["target"]["symbol"] for item in linked["items"]] == ["persist", "persist", "persist", "fallback"]
     assert [item["target_context_index"] for item in linked["items"]] == [0, 0, 0, 1]
@@ -2042,7 +2080,7 @@ export function typeOnlyHook() { return TypeOnly((state: any) => state.update); 
     assert "target_symbol_contexts" not in outbound  # Exactly two bounded syntax hops.
     missing_adapter = copy.deepcopy(atlas)
     missing_adapter["MAIN"]["files"].pop("adapter.ts")
-    unavailable_adapter = _state_focus(
+    unavailable_adapter = fixture_focus(
         missing_adapter, symbol="ProjectStore.importProjects", scan_limit=1000)[
             "direct_callees"]["target_symbol_contexts"][0]["outbound_calls"]
     assert all(item["reason"] == "no_exact_same_project_target"
@@ -2052,17 +2090,17 @@ export function typeOnlyHook() { return TypeOnly((state: any) => state.update); 
     adapter_import = next(entry for entry in wrong_adapter["MAIN"]["files"]["repository.ts"]["import_records"]
                           if entry.get("raw_source") == "./adapter")
     adapter_import["source"] = "other-store.ts"
-    wrong_outbound = _state_focus(wrong_adapter, symbol="ProjectStore.importProjects", scan_limit=1000)[
+    wrong_outbound = fixture_focus(wrong_adapter, symbol="ProjectStore.importProjects", scan_limit=1000)[
         "direct_callees"]["target_symbol_contexts"][0]["outbound_calls"]
     assert all(item["reason"] == "target_export_not_indexed" for item in wrong_outbound["items"])
     assert all("target" not in item for item in wrong_outbound["items"])
     old_target = copy.deepcopy(atlas)
     next(row for row in old_target["MAIN"]["files"]["repository.ts"]["symbols"]
          if row["name"] == "persist").pop("import_call_evidence")
-    old_outbound = _state_focus(old_target, symbol="ProjectStore.importProjects", scan_limit=1000)[
+    old_outbound = fixture_focus(old_target, symbol="ProjectStore.importProjects", scan_limit=1000)[
         "direct_callees"]["target_symbol_contexts"][0]["outbound_calls"]
     assert old_outbound["status"] == "unavailable" and old_outbound["items"] == []
-    unresolved = _state_focus(atlas, symbol="unresolvedCalls", max_items=8, scan_limit=1000)["direct_callees"]
+    unresolved = fixture_focus(atlas, symbol="unresolvedCalls", max_items=8, scan_limit=1000)["direct_callees"]
     assert [item["reason"] for item in unresolved["items"]] == [
         "export_not_direct_callable", "ambiguous_target_export", "target_export_not_indexed", "reexport_or_alias_unresolved"]
     assert all("target" not in item for item in unresolved["items"])
@@ -2071,13 +2109,13 @@ export function typeOnlyHook() { return TypeOnly((state: any) => state.update); 
         assert call["source"] == "./repository"
         assert call["line"] == call["end_line"]
         assert "directCalls" in source.splitlines()[call["line"] - 1]
-    assert len(_state_focus(atlas, symbol="blockAndCatch")["symbol_context"]["import_calls"]["items"]) == 1
-    unsupported = _state_focus(atlas, symbol="unsupportedCalls")["symbol_context"]["import_calls"]
+    assert len(fixture_focus(atlas, symbol="blockAndCatch")["symbol_context"]["import_calls"]["items"]) == 1
+    unsupported = fixture_focus(atlas, symbol="unsupportedCalls")["symbol_context"]["import_calls"]
     assert [(item["localName"], item["member"], item["kind"]) for item in
             unsupported["items"]] == [("repo", "persist", "namespace")]
     assert "type_only_import_not_runtime_callee" in unsupported["limitations"]
-    assert "nested_callable_excluded" in _state_focus(atlas, symbol="nestedCalls")["symbol_context"]["import_calls"]["limitations"]
-    upstream = _state_focus(atlas, symbol="simpleStore.update", max_items=8, scan_limit=500)["upstream_action_calls"]
+    assert "nested_callable_excluded" in fixture_focus(atlas, symbol="nestedCalls")["symbol_context"]["import_calls"]["limitations"]
+    upstream = fixture_focus(atlas, symbol="simpleStore.update", max_items=8, scan_limit=500)["upstream_action_calls"]
     assert upstream["status"] == "observed", upstream
     assert upstream["scope"] == "selected_file_direct_or_const_destructured_getstate_only"
     assert [item["caller_symbol"] for item in upstream["items"]] == [
@@ -2091,7 +2129,7 @@ export function typeOnlyHook() { return TypeOnly((state: any) => state.update); 
         ("simpleStore", "update", "const_destructured_getstate_action")]
     assert all(item["status"] == "target_candidate" for item in upstream["items"])
     assert upstream["runtime_execution"] == "not_established"
-    cross_file = _state_focus(atlas, symbol="simpleStore.update", max_items=8, scan_limit=1000)["cross_file_action_calls"]
+    cross_file = fixture_focus(atlas, symbol="simpleStore.update", max_items=8, scan_limit=1000)["cross_file_action_calls"]
     assert cross_file["status"] == "observed", cross_file
     assert cross_file["returned"] == 2 and cross_file["omitted"] == 0
     assert cross_file["items"][0]["caller"]["atlas_ref"] == "MAIN::caller.ts"
@@ -2111,9 +2149,9 @@ export function typeOnlyHook() { return TypeOnly((state: any) => state.update); 
     forged_caller = next(row for row in forged_form["MAIN"]["files"]["caller.ts"]["symbols"]
                          if row["name"] == "callDestructured")
     forged_caller["same_file_store_action_call_evidence"]["calls"][0]["call_form"] = "invented"
-    rejected = _state_focus(forged_form, symbol="simpleStore.update", scan_limit=1000)["cross_file_action_calls"]
+    rejected = fixture_focus(forged_form, symbol="simpleStore.update", scan_limit=1000)["cross_file_action_calls"]
     assert rejected["status"] == "unavailable" and rejected["items"] == []
-    hook = _state_focus(atlas, symbol="simpleStore.update", max_items=8, scan_limit=1000)["hook_selector_candidates"]
+    hook = fixture_focus(atlas, symbol="simpleStore.update", max_items=8, scan_limit=1000)["hook_selector_candidates"]
     assert hook["status"] == "observed" and hook["returned"] == 2, hook
     assert {item["caller_symbol"] for item in hook["items"]} == {"selectHookAction", "selectImportedHook"}
     assert all(item["subscription"] == "not_established" for item in hook["items"])
@@ -2121,9 +2159,9 @@ export function typeOnlyHook() { return TypeOnly((state: any) => state.update); 
     assert all(item["selected_result_direct_calls"][0]["line"] >= item["call_line"]
                for item in hook["items"])
     assert hook["runtime_execution"] == "not_established"
-    assert _state_focus(atlas, symbol="simpleStore.update")["symbol_context"]["setter_calls"]["factory_api"] == "react_bound_hook"
-    assert _state_focus(atlas, symbol="vanillaStore.sync")["symbol_context"]["setter_calls"]["factory_api"] == "vanilla_store"
-    assert _state_focus(atlas, symbol="vanillaStore.sync", scan_limit=1000)["hook_selector_candidates"]["status"] == "not_applicable"
+    assert fixture_focus(atlas, symbol="simpleStore.update")["symbol_context"]["setter_calls"]["factory_api"] == "react_bound_hook"
+    assert fixture_focus(atlas, symbol="vanillaStore.sync")["symbol_context"]["setter_calls"]["factory_api"] == "vanilla_store"
+    assert fixture_focus(atlas, symbol="vanillaStore.sync", scan_limit=1000)["hook_selector_candidates"]["status"] == "not_applicable"
     assert next(item for item in hook["items"] if item["caller_symbol"] == "selectImportedHook")["caller"]["atlas_ref"] == "MAIN::caller.ts"
     for rel, names in (("store.ts", ("shadowHookAction",)),
                        ("caller.ts", ("shadowImportedHook", "typeOnlyHook"))):
@@ -2139,32 +2177,32 @@ export function typeOnlyHook() { return TypeOnly((state: any) => state.update); 
     forged_selector = next(row for row in forged_invocation["MAIN"]["files"]["caller.ts"]["symbols"]
                            if row["name"] == "selectImportedHook")
     forged_selector["store_hook_selector_evidence"]["calls"][0]["selected_result_direct_calls"][0]["line"] = 0
-    rejected_invocation = _state_focus(forged_invocation, symbol="simpleStore.update", scan_limit=1000)["hook_selector_candidates"]
+    rejected_invocation = fixture_focus(forged_invocation, symbol="simpleStore.update", scan_limit=1000)["hook_selector_candidates"]
     assert rejected_invocation["status"] == "unavailable" and rejected_invocation["items"] == []
     atlas["MAIN"]["resolved_module_importer_index"] = build_resolved_module_importer_index(atlas["MAIN"]["files"])
-    indexed_cross = _state_focus(atlas, symbol="simpleStore.update", max_items=8, scan_limit=1000)["cross_file_action_calls"]
+    indexed_cross = fixture_focus(atlas, symbol="simpleStore.update", max_items=8, scan_limit=1000)["cross_file_action_calls"]
     assert indexed_cross["items"] == cross_file["items"]
     assert indexed_cross["importer_lookup"] == "same_snapshot_resolved_module_importer_index"
-    indexed_hook = _state_focus(atlas, symbol="simpleStore.update", max_items=8, scan_limit=1000)["hook_selector_candidates"]
+    indexed_hook = fixture_focus(atlas, symbol="simpleStore.update", max_items=8, scan_limit=1000)["hook_selector_candidates"]
     assert indexed_hook["items"] == hook["items"]
     assert indexed_hook["importer_lookup"] == "same_snapshot_resolved_module_importer_index"
     old_hook_atlas = copy.deepcopy(atlas)
     next(row for row in old_hook_atlas["MAIN"]["files"]["caller.ts"]["symbols"]
          if row["name"] == "selectImportedHook").pop("store_hook_selector_evidence")
-    old_hook = _state_focus(old_hook_atlas, symbol="simpleStore.update", scan_limit=1000)["hook_selector_candidates"]
+    old_hook = fixture_focus(old_hook_atlas, symbol="simpleStore.update", scan_limit=1000)["hook_selector_candidates"]
     assert old_hook["status"] == "unavailable" and old_hook["items"] == []
     malformed_factory = copy.deepcopy(atlas)
     malformed_action = next(member for member in next(row for row in malformed_factory["MAIN"]["files"]["store.ts"]["symbols"]
         if row["name"] == "simpleStore")["initializer_member_evidence"]["members"] if member["name"] == "update")
     malformed_action["zustand_setter_call_evidence"]["factory_api"] = "unknown_api"
-    assert _state_focus(malformed_factory, symbol="simpleStore.update", scan_limit=1000)["hook_selector_candidates"]["status"] == "unavailable"
+    assert fixture_focus(malformed_factory, symbol="simpleStore.update", scan_limit=1000)["hook_selector_candidates"]["status"] == "unavailable"
     sparse_large_atlas = copy.deepcopy(atlas)
     sparse_files = sparse_large_atlas["MAIN"]["files"]
     for index in range(40000):
         rel = f"unrelated/{index:05d}.ts"
         sparse_files[rel] = {"workspace_rel": rel, "hash": "a" * 64,
                              "import_records": [], "symbols": []}
-    sparse_focus = _state_focus(sparse_large_atlas, symbol="simpleStore.update", scan_limit=50000)
+    sparse_focus = fixture_focus(sparse_large_atlas, symbol="simpleStore.update", scan_limit=50000)
     assert sparse_focus["status"] == "selected" and sparse_focus["search_complete"]
     assert sparse_focus["cross_file_action_calls"]["status"] == "observed"
     assert sparse_focus["cross_file_action_calls"]["returned"] == 2
@@ -2180,11 +2218,11 @@ export function typeOnlyHook() { return TypeOnly((state: any) => state.update); 
     dense_files.update(dense_atlas["MAIN"]["files"])
     dense_atlas["MAIN"]["files"] = dense_files
     dense_atlas["MAIN"].pop("resolved_module_importer_index")
-    dense_fallback = _state_focus(dense_atlas, symbol="simpleStore.update", scan_limit=50000)
+    dense_fallback = fixture_focus(dense_atlas, symbol="simpleStore.update", scan_limit=50000)
     assert dense_fallback["cross_file_action_calls"]["status"] == "incomplete_scan"
     assert dense_fallback["cross_file_action_calls"]["importer_lookup"] == "bounded_file_import_scan"
     dense_atlas["MAIN"]["resolved_module_importer_index"] = build_resolved_module_importer_index(dense_files)
-    dense_indexed = _state_focus(dense_atlas, symbol="simpleStore.update", scan_limit=50000)
+    dense_indexed = fixture_focus(dense_atlas, symbol="simpleStore.update", scan_limit=50000)
     assert dense_indexed["cross_file_action_calls"]["status"] == "observed"
     assert dense_indexed["cross_file_action_calls"]["returned"] == 2
     assert dense_indexed["cross_file_action_calls"]["importer_lookup"] == "same_snapshot_resolved_module_importer_index"
@@ -2192,23 +2230,23 @@ export function typeOnlyHook() { return TypeOnly((state: any) => state.update); 
     assert dense_indexed["hook_selector_candidates"]["returned"] == 2
     assert dense_indexed["visited_records"] < 50000
     dense_atlas["MAIN"]["resolved_module_importer_index"]["indexed_file_count"] -= 1
-    assert _state_focus(dense_atlas, symbol="simpleStore.update", scan_limit=50000)["cross_file_action_calls"]["status"] == "incomplete_scan"
+    assert fixture_focus(dense_atlas, symbol="simpleStore.update", scan_limit=50000)["cross_file_action_calls"]["status"] == "incomplete_scan"
     dense_atlas["MAIN"]["resolved_module_importer_index"]["indexed_file_count"] += 1
     dense_files["caller.ts"]["hash"] = "c" * 64
-    same_count_changed_source = _state_focus(dense_atlas, symbol="simpleStore.update", scan_limit=50000)
+    same_count_changed_source = fixture_focus(dense_atlas, symbol="simpleStore.update", scan_limit=50000)
     assert same_count_changed_source["cross_file_action_calls"]["status"] == "incomplete_scan"
     assert same_count_changed_source["cross_file_action_calls"]["importer_lookup"] == "bounded_file_import_scan"
-    assert _state_focus(atlas, symbol="fakeStore.update", scan_limit=500)["upstream_action_calls"]["status"] == "not_applicable"
-    assert _state_focus(atlas, symbol="simpleStore.read", scan_limit=500)["upstream_action_calls"]["items"] == []
-    limited = _state_focus(atlas, symbol="directCalls", max_items=1)["symbol_context"]["import_calls"]
+    assert fixture_focus(atlas, symbol="fakeStore.update", scan_limit=500)["upstream_action_calls"]["status"] == "not_applicable"
+    assert fixture_focus(atlas, symbol="simpleStore.read", scan_limit=500)["upstream_action_calls"]["items"] == []
+    limited = fixture_focus(atlas, symbol="directCalls", max_items=1)["symbol_context"]["import_calls"]
     assert limited["returned"] == 1 and limited["omitted"] == 3
-    capped_callees = _state_focus(atlas, symbol="directCalls", max_items=1)["direct_callees"]
+    capped_callees = fixture_focus(atlas, symbol="directCalls", max_items=1)["direct_callees"]
     assert capped_callees["returned"] == 1 and capped_callees["omitted"] == 3
     assert len(capped_callees["target_symbol_contexts"]) == 1
     assert capped_callees["target_symbol_contexts"][0]["import_calls"]["returned"] == 1
     assert capped_callees["target_symbol_contexts"][0]["import_calls"]["omitted"] == 1
-    assert [call["localName"] for call in _state_focus(atlas, symbol="first")["symbol_context"]["import_calls"]["items"]] == ["save"]
-    assert [call["localName"] for call in _state_focus(atlas, symbol="second")["symbol_context"]["import_calls"]["items"]] == ["erase"]
+    assert [call["localName"] for call in fixture_focus(atlas, symbol="first")["symbol_context"]["import_calls"]["items"]] == ["save"]
+    assert [call["localName"] for call in fixture_focus(atlas, symbol="second")["symbol_context"]["import_calls"]["items"]] == ["erase"]
     from jsonschema import validate
     schema = json.loads((root / "config/schemas/atlas.schema.json").read_text(encoding="utf-8"))
     importer_index_schema = schema["additionalProperties"]["properties"]["resolved_module_importer_index"]
@@ -2274,7 +2312,7 @@ export function typeOnlyHook() { return TypeOnly((state: any) => state.update); 
               schema["$defs"]["store_hook_selector_evidence"], schema, ["hook_selectors"], errors)
     assert errors, "Named-import hook selector evidence needs a module and exported store."
     for name, attribution in (("actions", "direct_object_initializer"), ("useProjects", "returned_object_candidate")):
-        focused = _state_focus(atlas, symbol=name + ".importProjects")
+        focused = fixture_focus(atlas, symbol=name + ".importProjects")
         assert focused["status"] == "selected"
         assert focused["target"]["selection_kind"] == "initializer_member_candidate"
         assert focused["target"]["owner_attribution"] == attribution
@@ -2287,7 +2325,7 @@ export function typeOnlyHook() { return TypeOnly((state: any) => state.update); 
         assert "erase" not in json.dumps(focused)
         # These candidates cannot leak into class/member metrics or Genome ownership.
         assert next(row for row in symbols if row["name"] == name)["member_details"] == []
-    update = _state_focus(atlas, symbol="simpleStore.update", max_items=1)
+    update = fixture_focus(atlas, symbol="simpleStore.update", max_items=1)
     assert update["status"] == "selected"
     setter_calls = update["symbol_context"]["setter_calls"]
     assert setter_calls["status"] == "observed"
@@ -2298,7 +2336,7 @@ export function typeOnlyHook() { return TypeOnly((state: any) => state.update); 
     keys = setter_calls["items"][0]["literal_state_keys"]
     assert keys["status"] == "incomplete_scan" and keys["returned"] == 1 and keys["omitted"] == 2
     assert [item["name"] for item in keys["items"]] == ["ready"]
-    all_keys = _state_focus(atlas, symbol="simpleStore.update", scan_limit=1000)["symbol_context"]["setter_calls"]["items"][0]["literal_state_keys"]
+    all_keys = fixture_focus(atlas, symbol="simpleStore.update", scan_limit=1000)["symbol_context"]["setter_calls"]["items"][0]["literal_state_keys"]
     assert all_keys["status"] == "observed" and all_keys["omitted"] == 0
     assert [item["name"] for item in all_keys["items"]] == ["ready", "label", "nested"]
     assert "child" not in json.dumps(all_keys)
@@ -2308,42 +2346,42 @@ export function typeOnlyHook() { return TypeOnly((state: any) => state.update); 
                            ("shorthand", "unsupported_object_member_not_resolved"),
                            ("special", "special_object_key_not_resolved"),
                            ("nonobject", "argument_not_object_literal")):
-        item = _state_focus(atlas, symbol="simpleStore." + member)["symbol_context"]["setter_calls"]["items"][0]
+        item = fixture_focus(atlas, symbol="simpleStore." + member)["symbol_context"]["setter_calls"]["items"][0]
         assert item["literal_state_keys"]["status"] == "unavailable"
         assert item["literal_state_keys"]["reason"] == reason
         assert item["literal_state_keys"]["items"] == []
-    empty_keys = _state_focus(atlas, symbol="simpleStore.empty")["symbol_context"]["setter_calls"]["items"][0]["literal_state_keys"]
+    empty_keys = fixture_focus(atlas, symbol="simpleStore.empty")["symbol_context"]["setter_calls"]["items"][0]["literal_state_keys"]
     assert empty_keys["status"] == "observed" and empty_keys["items"] == []
-    block = _state_focus(atlas, symbol="simpleStore.blockShadow")
+    block = fixture_focus(atlas, symbol="simpleStore.blockShadow")
     assert block["symbol_context"]["setter_calls"]["returned"] == 1
     for member in ("actionShadow", "nested", "read"):
-        calls = _state_focus(atlas, symbol="simpleStore." + member)["symbol_context"]["setter_calls"]
+        calls = fixture_focus(atlas, symbol="simpleStore." + member)["symbol_context"]["setter_calls"]
         assert calls["items"] == []
-    assert "nested_callable_excluded" in _state_focus(atlas, symbol="simpleStore.nested")["symbol_context"]["setter_calls"]["limitations"]
-    assert _state_focus(atlas, symbol="fakeStore.update")["symbol_context"]["setter_calls"]["status"] == "unavailable"
-    assert _state_focus(atlas, symbol="vanillaStore.sync")["symbol_context"]["setter_calls"]["returned"] == 1
+    assert "nested_callable_excluded" in fixture_focus(atlas, symbol="simpleStore.nested")["symbol_context"]["setter_calls"]["limitations"]
+    assert fixture_focus(atlas, symbol="fakeStore.update")["symbol_context"]["setter_calls"]["status"] == "unavailable"
+    assert fixture_focus(atlas, symbol="vanillaStore.sync")["symbol_context"]["setter_calls"]["returned"] == 1
     for owner, factory_form, middleware_form in (
         ("curriedStore", "curried", "none"),
         ("persistedStore", "direct", "persist"),
         ("curriedPersistedStore", "curried", "persist"),
     ):
-        calls = _state_focus(atlas, symbol=owner + ".update")["symbol_context"]["setter_calls"]
+        calls = fixture_focus(atlas, symbol=owner + ".update")["symbol_context"]["setter_calls"]
         assert calls["status"] == "observed" and calls["returned"] == 1
         assert calls["runtime_execution"] == "not_established"
         assert (calls["factory_form"], calls["middleware_form"]) == (factory_form, middleware_form)
     for owner in ("fakeMiddlewareStore", "fakeCurriedStore", "typeOnlyStore",
                   "nonemptyCurriedStore", "chainedMiddlewareStore"):
-        assert _state_focus(atlas, symbol=owner + ".update")["symbol_context"]["setter_calls"]["status"] == "unavailable"
-    assert _state_focus(atlas, project="COMPANION", symbol="simpleStore.update")["status"] == "not_found"
+        assert fixture_focus(atlas, symbol=owner + ".update")["symbol_context"]["setter_calls"]["status"] == "unavailable"
+    assert fixture_focus(atlas, project="COMPANION", symbol="simpleStore.update")["status"] == "not_found"
     for symbol in ("useProjects.phantom", "useProjects.configOnly", "branches.nestedOnly",
                    "branches.methodOnly", "branches.getterOnly",
                    "opaque.importProjects", "nonliteral.conditionalOnly", "mixed.dynamicName"):
-        assert _state_focus(atlas, symbol=symbol)["status"] == "not_found"
-    assert _state_focus(atlas, symbol="branches.choose")["status"] == "ambiguous"
-    mixed = _state_focus(atlas, symbol="mixed.save")
+        assert fixture_focus(atlas, symbol=symbol)["status"] == "not_found"
+    assert fixture_focus(atlas, symbol="branches.choose")["status"] == "ambiguous"
+    mixed = fixture_focus(atlas, symbol="mixed.save")
     assert "spread_or_computed_member_not_resolved" in mixed["initializer_member_coverage"]["limitations"]
-    assert _state_focus(atlas, symbol="useProjects.importProjects", scan_limit=2)["status"] == "incomplete_search"
-    fully_scanned = _state_focus(atlas, symbol="simpleStore.update", scan_limit=500)
+    assert fixture_focus(atlas, symbol="useProjects.importProjects", scan_limit=2)["status"] == "incomplete_search"
+    fully_scanned = fixture_focus(atlas, symbol="simpleStore.update", scan_limit=500)
     before_setter = (fully_scanned["visited_records"]
                      - fully_scanned["symbol_context"]["setter_calls"]["visited_records"]
                      - fully_scanned["direct_callees"]["visited_records"]
@@ -2358,18 +2396,18 @@ export function typeOnlyHook() { return TypeOnly((state: any) => state.update); 
                     - fully_scanned["cross_file_action_calls"]["visited_records"]
                     - fully_scanned["hook_selector_candidates"]["visited_records"])
     before_hook = fully_scanned["visited_records"] - fully_scanned["hook_selector_candidates"]["visited_records"]
-    limited_hook = _state_focus(atlas, symbol="simpleStore.update", scan_limit=before_hook + 1)
+    limited_hook = fixture_focus(atlas, symbol="simpleStore.update", scan_limit=before_hook + 1)
     assert limited_hook["hook_selector_candidates"]["status"] == "incomplete_scan"
-    limited_cross = _state_focus(atlas, symbol="simpleStore.update", scan_limit=before_cross + 1)
+    limited_cross = fixture_focus(atlas, symbol="simpleStore.update", scan_limit=before_cross + 1)
     assert limited_cross["cross_file_action_calls"]["status"] == "incomplete_scan"
     assert limited_cross["cross_file_action_calls"]["omitted"] is None
-    limited_upstream = _state_focus(atlas, symbol="simpleStore.update", scan_limit=before_upstream + 1)
+    limited_upstream = fixture_focus(atlas, symbol="simpleStore.update", scan_limit=before_upstream + 1)
     assert limited_upstream["upstream_action_calls"]["status"] == "incomplete_scan"
     assert limited_upstream["visited_records"] == before_upstream + 1
-    budgeted = _state_focus(atlas, symbol="simpleStore.update", scan_limit=before_setter)
+    budgeted = fixture_focus(atlas, symbol="simpleStore.update", scan_limit=before_setter)
     assert budgeted["symbol_context"]["setter_calls"]["status"] == "incomplete_scan"
     assert budgeted["symbol_context"]["setter_calls"]["items"] == []
-    key_budgeted = _state_focus(atlas, symbol="simpleStore.update", scan_limit=before_setter + 2)
+    key_budgeted = fixture_focus(atlas, symbol="simpleStore.update", scan_limit=before_setter + 2)
     key_projection = key_budgeted["symbol_context"]["setter_calls"]["items"][0]["literal_state_keys"]
     assert key_projection["status"] == "incomplete_scan" and key_projection["items"] == []
     assert key_projection["omitted"] == 3
@@ -2377,32 +2415,32 @@ export function typeOnlyHook() { return TypeOnly((state: any) => state.update); 
     conflicting_module["MAIN"]["files"]["caller.ts"]["import_records"].append(
         dict(next(entry for entry in conflicting_module["MAIN"]["files"]["caller.ts"]["import_records"]
                   if entry.get("raw_source") == "./store" and entry.get("name") == "simpleStore")))
-    conflict = _state_focus(conflicting_module, symbol="simpleStore.update", scan_limit=1000)["cross_file_action_calls"]
+    conflict = fixture_focus(conflicting_module, symbol="simpleStore.update", scan_limit=1000)["cross_file_action_calls"]
     assert conflict["status"] == "ambiguous" and conflict["items"] == []
     ambiguous_file = copy.deepcopy(atlas)
     ambiguous_file["MAIN"]["files"]["alias.ts"] = copy.deepcopy(ambiguous_file["MAIN"]["files"]["other-store.ts"])
     ambiguous_file["MAIN"]["files"]["alias.ts"]["workspace_rel"] = "store.ts"
-    file_conflict = _state_focus(ambiguous_file, symbol="simpleStore.update", scan_limit=1000)["cross_file_action_calls"]
+    file_conflict = fixture_focus(ambiguous_file, symbol="simpleStore.update", scan_limit=1000)["cross_file_action_calls"]
     assert file_conflict["status"] == "ambiguous" and file_conflict["reason"] == "ambiguous_imported_store_file"
     assert file_conflict["items"] == []
     ambiguous_file["MAIN"]["resolved_module_importer_index"] = build_resolved_module_importer_index(
         ambiguous_file["MAIN"]["files"])
-    indexed_file_conflict = _state_focus(ambiguous_file, symbol="simpleStore.update", scan_limit=1000)["cross_file_action_calls"]
+    indexed_file_conflict = fixture_focus(ambiguous_file, symbol="simpleStore.update", scan_limit=1000)["cross_file_action_calls"]
     assert indexed_file_conflict["status"] == "ambiguous"
     assert indexed_file_conflict["importer_lookup"] == "same_snapshot_resolved_module_importer_index"
     legacy_importer = copy.deepcopy(atlas)
     next(row for row in legacy_importer["MAIN"]["files"]["caller.ts"]["symbols"]
          if row["name"] == "callSelected")["same_file_store_action_call_evidence"]["binding_scope"] = "single_file_lexical_exported_store"
-    legacy_cross = _state_focus(legacy_importer, symbol="simpleStore.update", scan_limit=1000)["cross_file_action_calls"]
+    legacy_cross = fixture_focus(legacy_importer, symbol="simpleStore.update", scan_limit=1000)["cross_file_action_calls"]
     assert legacy_cross["status"] == "unavailable" and legacy_cross["items"] == []
     legacy_upstream = copy.deepcopy(atlas)
     for caller in legacy_upstream["MAIN"]["files"]["store.ts"]["symbols"]:
         caller.pop("same_file_store_action_call_evidence", None)
-    assert _state_focus(legacy_upstream, symbol="simpleStore.update", scan_limit=500)["upstream_action_calls"]["status"] == "unavailable"
+    assert fixture_focus(legacy_upstream, symbol="simpleStore.update", scan_limit=500)["upstream_action_calls"]["status"] == "unavailable"
     partial_upstream = copy.deepcopy(atlas)
     next(caller for caller in partial_upstream["MAIN"]["files"]["store.ts"]["symbols"]
          if caller["name"] == "shadowStoreAction").pop("same_file_store_action_call_evidence")
-    partial_result = _state_focus(partial_upstream, symbol="simpleStore.update", scan_limit=500)["upstream_action_calls"]
+    partial_result = fixture_focus(partial_upstream, symbol="simpleStore.update", scan_limit=500)["upstream_action_calls"]
     assert partial_result["status"] == "unavailable" and partial_result["items"] == []
     malformed_schema = copy.deepcopy(next(row for row in symbols if row["name"] == "simpleStore")["initializer_member_evidence"])
     malformed_schema["members"][0]["zustand_setter_call_evidence"]["status"] = "invented"
@@ -2422,67 +2460,84 @@ export function typeOnlyHook() { return TypeOnly((state: any) => state.update); 
     malformed = copy.deepcopy(atlas)
     broken = next(row for row in malformed["MAIN"]["files"]["store.ts"]["symbols"] if row["name"] == "useProjects")
     broken["initializer_member_evidence"]["members"][0]["end_line"] = broken["end_line"] + 1
-    assert _state_focus(malformed, symbol="useProjects.importProjects")["status"] == "evidence_unavailable"
+    assert fixture_focus(malformed, symbol="useProjects.importProjects")["status"] == "evidence_unavailable"
     malformed_setter = copy.deepcopy(atlas)
     store_symbol = next(row for row in malformed_setter["MAIN"]["files"]["store.ts"]["symbols"]
                         if row["name"] == "simpleStore")
     update_member = next(row for row in store_symbol["initializer_member_evidence"]["members"]
                          if row["name"] == "update")
     update_member["zustand_setter_call_evidence"]["calls"][0]["line"] = 0
-    rejected = _state_focus(malformed_setter, symbol="simpleStore.update")["symbol_context"]["setter_calls"]
+    rejected = fixture_focus(malformed_setter, symbol="simpleStore.update")["symbol_context"]["setter_calls"]
     assert rejected["status"] == "unavailable" and rejected["items"] == []
     assert rejected["reason"] == "malformed_action_setter_call_site"
     malformed_key = copy.deepcopy(atlas)
     malformed_key_member = next(row for row in malformed_key["MAIN"]["files"]["store.ts"]["symbols"]
                                 if row["name"] == "simpleStore")["initializer_member_evidence"]["members"][0]
     malformed_key_member["zustand_setter_call_evidence"]["calls"][0]["literal_key_evidence"]["keys"][0]["line"] = 0
-    rejected_key = _state_focus(malformed_key, symbol="simpleStore.update")["symbol_context"]["setter_calls"]["items"][0]["literal_state_keys"]
+    rejected_key = fixture_focus(malformed_key, symbol="simpleStore.update")["symbol_context"]["setter_calls"]["items"][0]["literal_state_keys"]
     assert rejected_key["status"] == "unavailable" and rejected_key["items"] == []
     assert rejected_key["reason"] == "malformed_literal_key_site"
     missing_key = copy.deepcopy(atlas)
     missing_key_member = next(row for row in missing_key["MAIN"]["files"]["store.ts"]["symbols"]
                               if row["name"] == "simpleStore")["initializer_member_evidence"]["members"][0]
     del missing_key_member["zustand_setter_call_evidence"]["calls"][0]["literal_key_evidence"]
-    legacy_key = _state_focus(missing_key, symbol="simpleStore.update")["symbol_context"]["setter_calls"]["items"][0]["literal_state_keys"]
+    legacy_key = fixture_focus(missing_key, symbol="simpleStore.update")["symbol_context"]["setter_calls"]["items"][0]["literal_state_keys"]
     assert legacy_key["status"] == "unavailable" and legacy_key["reason"] == "missing_literal_key_evidence"
     malformed_form = copy.deepcopy(atlas)
     form_member = next(row for row in malformed_form["MAIN"]["files"]["store.ts"]["symbols"]
                        if row["name"] == "curriedPersistedStore")["initializer_member_evidence"]["members"][0]
     form_member["zustand_setter_call_evidence"]["factory_form"] = "invented"
-    rejected_form = _state_focus(malformed_form, symbol="curriedPersistedStore.update")["symbol_context"]["setter_calls"]
+    rejected_form = fixture_focus(malformed_form, symbol="curriedPersistedStore.update")["symbol_context"]["setter_calls"]
     assert rejected_form["status"] == "unavailable" and rejected_form["reason"] == "malformed_action_setter_evidence"
     legacy_form = copy.deepcopy(atlas)
     legacy_member = next(row for row in legacy_form["MAIN"]["files"]["store.ts"]["symbols"]
                          if row["name"] == "curriedPersistedStore")["initializer_member_evidence"]["members"][0]
     del legacy_member["zustand_setter_call_evidence"]["factory_form"]
     del legacy_member["zustand_setter_call_evidence"]["middleware_form"]
-    legacy_calls = _state_focus(legacy_form, symbol="curriedPersistedStore.update")["symbol_context"]["setter_calls"]
+    legacy_calls = fixture_focus(legacy_form, symbol="curriedPersistedStore.update")["symbol_context"]["setter_calls"]
     assert legacy_calls["status"] == "observed"
     assert (legacy_calls["factory_form"], legacy_calls["middleware_form"]) == ("not_recorded", "not_recorded")
     malformed_call = copy.deepcopy(atlas)
     caller = next(row for row in malformed_call["MAIN"]["files"]["store.ts"]["symbols"] if row["name"] == "directCalls")
     caller["import_call_evidence"]["calls"][0]["line"] = 0
-    assert _state_focus(malformed_call, symbol="directCalls")["symbol_context"]["import_calls"]["status"] == "unavailable"
+    assert fixture_focus(malformed_call, symbol="directCalls")["symbol_context"]["import_calls"]["status"] == "unavailable"
     caller.pop("import_call_evidence")
-    assert _state_focus(malformed_call, symbol="directCalls")["symbol_context"]["import_calls"]["reason"] == "missing_parser_call_evidence"
+    assert fixture_focus(malformed_call, symbol="directCalls")["symbol_context"]["import_calls"]["reason"] == "missing_parser_call_evidence"
     malformed_target = copy.deepcopy(atlas)
     target_symbol = next(row for row in malformed_target["MAIN"]["files"]["repository.ts"]["symbols"]
                          if row["name"] == "persist")
     target_symbol["import_call_evidence"]["calls"][0]["line"] = 0
-    target_context = _state_focus(malformed_target, symbol="directCalls", max_items=8)["direct_callees"]["target_symbol_contexts"][0]
+    target_context = fixture_focus(malformed_target, symbol="directCalls", max_items=8)["direct_callees"]["target_symbol_contexts"][0]
     assert target_context["import_calls"]["status"] == "unavailable"
     assert target_context["import_calls"]["items"] == []
     invalid_span = copy.deepcopy(atlas)
     next(row for row in invalid_span["MAIN"]["files"]["repository.ts"]["symbols"]
          if row["name"] == "persist")["end_line"] = 0
-    bad_target = _state_focus(invalid_span, symbol="ProjectStore.importProjects")["direct_callees"]
+    bad_target = fixture_focus(invalid_span, symbol="ProjectStore.importProjects")["direct_callees"]
     assert bad_target["items"][0]["reason"] == "target_symbol_span_unavailable"
     assert bad_target["target_symbol_contexts"] == []
-    all_calls = _state_focus(atlas, symbol="directCalls", max_items=8)
-    before_calls = (all_calls["visited_records"]
-                    - all_calls["symbol_context"]["import_calls"]["visited_records"]
-                    - all_calls["direct_callees"]["visited_records"])
-    capped = _state_focus(atlas, symbol="directCalls", max_items=8, scan_limit=before_calls + 1)
+    # Observe the existing call-stage allowance; later lanes also spend work.
+    # Subtracting only import_calls/direct_callees from the final total would
+    # incorrectly include those later lanes in the pre-call cost.
+    from tools.core import state_flow as state_flow_owner
+    direct_owner = next(row for row in atlas["MAIN"]["files"]["store.ts"]["symbols"]
+                        if row["name"] == "directCalls")
+    call_stage_budgets = []
+    project_import_calls = state_flow_owner._focus_import_calls
+
+    def observe_call_budget(row, declaring, limit, budget):
+        if row is direct_owner:
+            call_stage_budgets.append(budget)
+        return project_import_calls(row, declaring, limit, budget)
+
+    with monkeypatch.context() as budget_observation:
+        budget_observation.setattr(
+            state_flow_owner, "_focus_import_calls", observe_call_budget)
+        all_calls = fixture_focus(atlas, symbol="directCalls", max_items=8)
+    assert len(call_stage_budgets) == 1
+    assert all_calls["symbol_context"]["import_calls"]["status"] == "observed"
+    before_calls = fixture_focus.keywords["scan_limit"] - call_stage_budgets[0]
+    capped = fixture_focus(atlas, symbol="directCalls", max_items=8, scan_limit=before_calls + 1)
     assert capped["symbol_context"]["import_calls"]["status"] == "incomplete_scan"
     assert capped["symbol_context"]["import_calls"]["items"] == []
     assert capped["visited_records"] == before_calls + 1
@@ -2685,6 +2740,19 @@ def test_state_flow_exported_hook_direct_return_owner_is_positive_syntax_only(tm
     from tools.core.artifact_store import ArtifactStore
     from tools.core.db import SQLiteManager
 
+    def hook_witness(stage, packet, **extra):
+        held = {key: packet.get(key) for key in
+                ("status", "reason", "visited_records", "source_binding")}
+        for key in ("hook_selector_candidates", "same_file_direct_calls",
+                    "upstream_direct_import_calls"):
+            lane = packet.get(key)
+            if isinstance(lane, dict):
+                held[key] = {name: lane.get(name) for name in
+                             ("status", "reason", "visited_records", "returned", "omitted")}
+                held[key]["item_count"] = len(lane.get("items", []))
+        print("[hook-held-stage] " + json.dumps(
+            {"stage": stage, **held, **extra}, sort_keys=True))
+
     node = shutil.which("node")
     if not node:
         pytest.skip("Node is required for the real producer control")
@@ -2756,6 +2824,7 @@ export function shadow(useSelection: () => void) { useSelection(); }
     }
     focused = _state_focus(atlas, file="hook-return.ts", symbol="store.update",
                            max_items=8, scan_limit=300)
+    hook_witness("store_hook_candidates", focused)
     hooks = focused["hook_selector_candidates"]
     assert hooks["status"] == "observed", hooks
     by_name = {item["caller_symbol"]: item for item in hooks["items"]}
@@ -2764,6 +2833,7 @@ export function shadow(useSelection: () => void) { useSelection(); }
     assert by_name["useDirect"]["hook_return_owner"]["runtime_execution"] == "not_established"
     direct_focus = _state_focus(atlas, file="hook-return.ts", symbol="useDirect",
                                 max_items=8, scan_limit=300)
+    hook_witness("direct_hook_sources", direct_focus)
     direct_hook = direct_focus["upstream_direct_import_calls"]
     same_file = direct_focus["same_file_direct_calls"]
     assert same_file["status"] == "observed", same_file
@@ -2791,8 +2861,13 @@ export function shadow(useSelection: () => void) { useSelection(); }
     assert _state_focus(forged_same_file, file="hook-return.ts", symbol="useDirect",
                         max_items=8, scan_limit=300)["same_file_direct_calls"]["status"] == "unavailable"
     before_lane = direct_focus["visited_records"] - direct_hook["visited_records"]
-    capped = _state_focus(atlas, file="hook-return.ts", symbol="useDirect",
-                          max_items=8, scan_limit=before_lane + 1)["upstream_direct_import_calls"]
+    capped_packet = _state_focus(atlas, file="hook-return.ts", symbol="useDirect",
+                                 max_items=8, scan_limit=before_lane + 1)
+    hook_witness("capped_reverse_imports", capped_packet,
+                 request_scan_limit=before_lane + 1,
+                 original_total_visited=direct_focus["visited_records"],
+                 original_reverse_visited=direct_hook["visited_records"])
+    capped = capped_packet["upstream_direct_import_calls"]
     assert capped["status"] == "incomplete_scan" and capped["omitted"] is None
     wrong_module = copy.deepcopy(atlas)
     for entry in wrong_module["MAIN"]["files"]["consumer.ts"]["import_records"]:
@@ -2849,15 +2924,24 @@ export function shadow(useSelection: () => void) { useSelection(); }
     store.save_raw("atlas", atlas)
     monkeypatch.setattr(server, "_raw_dir_for_target", lambda _target: raw_dir)
     monkeypatch.setattr(server, "_analysis_root_display", lambda _target="": str(tmp_path))
+    hook_query_count = 0
+
     def query_hook():
-        return json.loads(server.get_state_flow(file="hook-return.ts", symbol="useDirect",
-                                               target_root=str(tmp_path), format="json"))
+        nonlocal hook_query_count
+        hook_query_count += 1
+        packet = json.loads(server.get_state_flow(file="hook-return.ts", symbol="useDirect",
+                                                 target_root=str(tmp_path), format="json"))
+        hook_witness("native_mcp", packet, query_index=hook_query_count)
+        return packet
     current = query_hook()["upstream_direct_import_calls"]["items"][0]
     assert current["endpoint_content_binding"] == "both_snapshot_and_live_match"
     assert query_hook()["same_file_direct_calls"]["items"][0][
         "endpoint_content_binding"] == "both_snapshot_and_live_match"
     hook_brief = server.get_state_flow(file="hook-return.ts", symbol="useDirect",
                                        target_root=str(tmp_path), format="brief")
+    hook_witness("native_brief", {}, wire_bytes=len(hook_brief.encode("utf-8")),
+                 upstream_key_visible="upstream_direct_import_calls" in hook_brief,
+                 runtime_unknown_visible="not_established" in hook_brief)
     assert "upstream_direct_import_calls" in hook_brief and "not_established" in hook_brief
     (tmp_path / "consumer.ts").write_text("// changed\n", encoding="utf-8", newline="")
     assert query_hook()["upstream_direct_import_calls"]["items"][0][
@@ -3915,3 +3999,2375 @@ export const mixed = wrapper(
     assert stale_hydration["status"] == "unavailable"
     assert stale_hydration["reason"] == "selected_source_not_currently_bound"
     assert "skip_hydration" not in stale_hydration
+
+
+# These storage fixtures contain only authored metadata, never target source.
+def _selected_identity_fixture(tmp_path, monkeypatch, mode):
+    import hashlib
+    from tools.core import artifact_store, atlas_io
+    from tools.core.unmanaged_atomic_io import native_filesystem_path
+
+    store = artifact_store.ArtifactStore(raw_dir=tmp_path / '.raw')
+    native = lambda path: Path(native_filesystem_path(path))
+    native(store._raw_dir).mkdir(parents=True, exist_ok=True)
+    project, rel = 'M\u00c7\U0001f30d', 'src/selected.ts'
+    metadata = {'hash': 'a' * 64, 'workspace_rel': rel, 'sentinel': 'selected'}
+    payload = {project: {'files': {rel: metadata, 'src/unselected.ts': {'tail': 'x' * 5000}},
+        'declaration_contract_evidence': {'stored_header_only': True},
+        'declared_artifact_observations': {'stored_artifact_only': True}},
+        'OTHER': {'files': {rel: {'foreign': True}}}}
+    sqlite_mode = mode.startswith('sqlite')
+    if sqlite_mode or mode == 'json_residual_default':
+        store.use_sqlite = True
+        store._ensure_schema()
+        if mode == 'sqlite_partitioned':
+            store.state_payload_inline_limit_bytes = 128
+            store.state_payload_part_size_bytes = 64
+        written = payload if sqlite_mode else {project: {'files': {rel: {'poison_db': True}}}}
+        profile = store._save_payload_to_state_table('atlas', written)
+        if mode == 'sqlite_partitioned':
+            assert profile['state_payload_storage_mode'] == 'partitioned_json_v1'
+        with store.db_manager.get_read_only_connection() as conn:
+            row = conn.execute('SELECT payload, storage_mode, generation_id FROM state_payloads WHERE name=?', ('atlas',)).fetchone()
+            content = (b''.join(bytes(part[0]) for part in conn.execute(
+                'SELECT payload FROM state_payload_parts WHERE name=? AND generation_id=? ORDER BY part_index',
+                ('atlas', row['generation_id']))) if row['storage_mode'] == 'partitioned_json_v1' else row['payload'].encode('utf-8'))
+        assert json.loads(content) == written
+        identity = 'sqlite:' + hashlib.sha256(content).hexdigest()
+    if not sqlite_mode:
+        store.use_sqlite = False
+        content = ('\ufeff' + json.dumps(payload, ensure_ascii=False, indent=2).replace('\n', '\r\n') + ' \r\n').encode('utf-8')
+        identity = 'json:' + hashlib.sha256(content).hexdigest()
+    else:
+        content = json.dumps({project: {'files': {rel: {'poison_shadow': True}}}}).encode('utf-8')
+        if mode == 'sqlite_external_precedence':
+            store.use_sqlite = False
+    native(store._raw_dir / 'atlas.json').write_bytes(content)
+    if mode.endswith('default'):
+        monkeypatch.setattr(atlas_io, 'RAW_DIR', store._raw_dir)
+        monkeypatch.setattr(artifact_store, 'STORE', store)
+    else:
+        monkeypatch.setattr(artifact_store, 'ArtifactStore', lambda **_kw: store)
+    monkeypatch.setattr(artifact_store, '_record_atlas_primary_read_failure', lambda *_args: None)
+    return store, project, rel, metadata, payload, identity
+
+
+@pytest.mark.parametrize('mode', ['sqlite_inline', 'sqlite_partitioned', 'sqlite_default',
+    'sqlite_external_precedence', 'json_external', 'json_default', 'json_residual_default'])
+def test_selected_atlas_file_identity_primary_cases(tmp_path, monkeypatch, mode):
+    from tools.core import atlas_io
+
+    store, project, rel, metadata, payload, identity = _selected_identity_fixture(tmp_path, monkeypatch, mode)
+    opens = []
+    original_open = Path.open
+    def observed_open(path, *args, **kwargs):
+        if path.name == 'atlas.json':
+            opens.append(path)
+        return original_open(path, *args, **kwargs)
+    def forbidden(*_args, **_kwargs):
+        pytest.fail('Selected primary read must not materialize/recover/initialize another payload')
+    with monkeypatch.context() as phase:
+        phase.setattr(Path, 'open', observed_open)
+        phase.setattr(atlas_io, 'load_atlas_data_with_identity', forbidden)
+        phase.setattr(store, 'load_raw', forbidden)
+        phase.setattr(store, '_ensure_schema', forbidden)
+        phase.setattr(store, 'initialize_schema', forbidden)
+        result = atlas_io.load_atlas_file_metadata_with_identity(store._raw_dir, project, rel)
+    assert result.primary_verified and result.identity == identity
+    assert result.data == {project: {'files': {rel: metadata}}}
+    assert result.file_metadata(project, rel) == metadata
+    assert result.file_metadata(project, 'src/unselected.ts') is None
+    assert result.file_metadata('OTHER', rel) is None
+    assert len(opens) == (0 if mode.startswith('sqlite') else 1)
+    assert result.source == ('sqlite_primary' if mode.startswith('sqlite') else 'json_primary')
+    # The existing dict, full-Atlas and declaration siblings retain their contract.
+    assert atlas_io.load_atlas_file_metadata(store._raw_dir, project, rel) == metadata
+    full = atlas_io.load_atlas_data_with_identity(store._raw_dir)
+    assert full.primary_verified and full.data == payload and full.identity == identity
+    declaration = atlas_io.load_atlas_declaration_metadata(store._raw_dir, project)
+    assert declaration.identity == identity and declaration.data == {
+        project: {'declaration_contract_evidence': payload[project]['declaration_contract_evidence']}}
+    artifact = atlas_io.load_atlas_declared_artifact_metadata(store._raw_dir, project)
+    assert artifact.identity == identity and artifact.data == {
+        project: {'declared_artifact_observations': payload[project]['declared_artifact_observations']}}
+
+
+@pytest.mark.parametrize('damage', ['sqlite_missing', 'sqlite_legacy', 'sqlite_inline_corrupt',
+    'sqlite_partition_corrupt', 'sqlite_budget', 'sqlite_no_database', 'sqlite_non_object', 'json_missing', 'json_tail',
+    'json_duplicate', 'json_invalid_utf8', 'json_budget', 'wrong_project', 'wrong_file', 'non_object'])
+def test_selected_atlas_file_identity_refusals(tmp_path, monkeypatch, damage):
+    from tools.core import atlas_io
+    from tools.core.unmanaged_atomic_io import native_filesystem_path
+
+    mode = 'sqlite_partitioned' if damage == 'sqlite_partition_corrupt' else (
+        'sqlite_inline' if damage.startswith('sqlite') else 'json_residual_default')
+    store, project, rel, _metadata, payload, _identity = _selected_identity_fixture(tmp_path, monkeypatch, mode)
+    path = Path(native_filesystem_path(store._raw_dir / 'atlas.json'))
+    if damage == 'sqlite_no_database':
+        Path(native_filesystem_path(store.db_manager.db_path)).unlink()
+    elif damage == 'sqlite_non_object':
+        payload[project]['files'][rel] = []
+        store._save_payload_to_state_table('atlas', payload)
+    elif damage.startswith('sqlite'):
+        with store.db_manager.get_connection() as conn:
+            if damage == 'sqlite_missing':
+                conn.execute("DELETE FROM state_payloads WHERE name='atlas'")
+            elif damage == 'sqlite_legacy':
+                conn.execute("UPDATE state_payloads SET payload_sha=NULL WHERE name='atlas'")
+            elif damage == 'sqlite_inline_corrupt':
+                conn.execute("UPDATE state_payloads SET payload='{}' WHERE name='atlas'")
+            elif damage == 'sqlite_partition_corrupt':
+                conn.execute("UPDATE state_payload_parts SET payload=? WHERE name='atlas' AND part_index=0", (b'corrupt',))
+    elif damage == 'json_missing':
+        path.unlink()
+    elif damage == 'json_tail':
+        path.write_bytes(path.read_bytes() + b' trailing')
+    elif damage == 'json_duplicate':
+        duplicate = ('{' + json.dumps(project) + ':{"files":{' + json.dumps(rel)
+            + ':{"one":1},' + json.dumps(rel) + ':{"two":2}}}}').encode('utf-8')
+        path.write_bytes(duplicate)
+    elif damage == 'json_invalid_utf8':
+        path.write_bytes(b'{"bad":"\xff"}')
+    elif damage == 'wrong_project':
+        project += '_missing'
+    elif damage == 'wrong_file':
+        rel = 'src/missing.ts'
+    elif damage == 'non_object':
+        payload[project]['files'][rel] = []
+        path.write_bytes(json.dumps(payload).encode('utf-8'))
+    if damage.endswith('budget'):
+        monkeypatch.setattr(store, 'atlas_staging_file_aggregate_limit_bytes', 4)
+    def forbidden(*_args, **_kwargs):
+        pytest.fail('Refused primary cannot recover, initialize, or borrow a shadow')
+    monkeypatch.setattr(store, 'load_raw', forbidden)
+    monkeypatch.setattr(store, '_ensure_schema', forbidden)
+    monkeypatch.setattr(atlas_io, 'load_atlas_data', forbidden)
+    result = atlas_io.load_atlas_file_metadata_with_identity(store._raw_dir, project, rel)
+    assert result.source == 'unavailable' and result.data == {}
+    assert result.identity is None and not result.primary_verified
+    assert result.file_metadata(project, rel) is None
+
+
+@pytest.mark.parametrize('project,rel', [(None, 'x'), ('', 'x'), (42, 'x'),
+    ('MAIN', None), ('MAIN', ''), ('MAIN', True)])
+def test_selected_atlas_file_identity_invalid_selector(monkeypatch, project, rel):
+    from tools.core import atlas_io
+
+    monkeypatch.setattr(atlas_io, '_atlas_primary_store', lambda *_a: pytest.fail('No read for invalid selector'))
+    result = atlas_io.load_atlas_file_metadata_with_identity(Path('.'), project, rel)
+    assert result.source == 'unavailable' and result.identity is None and result.data == {}
+
+
+@pytest.mark.parametrize('backend', ['sqlite', 'json'])
+def test_selected_atlas_file_identity_read_lifecycle(tmp_path, monkeypatch, backend):
+    import copy
+    import hashlib
+    import io
+    from contextlib import contextmanager
+    from tools.core import atlas_io
+    from tools.core.unmanaged_atomic_io import native_filesystem_path
+
+    store, project, rel, metadata, payload, old_identity = _selected_identity_fixture(
+        tmp_path, monkeypatch, 'sqlite_inline' if backend == 'sqlite' else 'json_default')
+    replacement = copy.deepcopy(payload)
+    replacement['OTHER']['files'][rel] = {'different_context': True}
+    replacement_bytes = json.dumps(replacement, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+    new_identity = backend + ':' + hashlib.sha256(replacement_bytes).hexdigest()
+    if backend == 'sqlite':
+        original = store._verified_atlas_stream
+        @contextmanager
+        def concurrent_commit():
+            with original() as verified:
+                assert verified is not None
+                # A separate WAL writer commits while the verified read is held.
+                with sqlite3.connect(native_filesystem_path(store.db_manager.db_path)) as writer:
+                    writer.execute("UPDATE state_payloads SET payload=?, payload_sha=?, payload_bytes=? WHERE name='atlas'",
+                        (replacement_bytes.decode('utf-8'), new_identity.split(':', 1)[1], len(replacement_bytes)))
+                yield verified
+        with monkeypatch.context() as phase:
+            phase.setattr(store, '_verified_atlas_stream', concurrent_commit)
+            old = atlas_io.load_atlas_file_metadata_with_identity(store._raw_dir, project, rel)
+    else:
+        path = Path(native_filesystem_path(store._raw_dir / 'atlas.json'))
+        old_bytes, original_open = path.read_bytes(), Path.open
+        def held_read(path, *args, **kwargs):
+            if path.name == 'atlas.json':
+                with original_open(path, 'wb') as changed:
+                    changed.write(replacement_bytes)
+                return io.BytesIO(old_bytes)
+            return original_open(path, *args, **kwargs)
+        with monkeypatch.context() as phase:
+            phase.setattr(Path, 'open', held_read)
+            old = atlas_io.load_atlas_file_metadata_with_identity(store._raw_dir, project, rel)
+    current = atlas_io.load_atlas_file_metadata_with_identity(store._raw_dir, project, rel)
+    assert old.primary_verified and current.primary_verified
+    assert old.file_metadata(project, rel) == current.file_metadata(project, rel) == metadata
+    assert old.identity == old_identity and current.identity == new_identity and old_identity != new_identity
+    assert old.data == current.data == {project: {'files': {rel: metadata}}}
+
+
+
+# Additive current-context controls use authored storage only, never target source.
+def _project_file_context_fixture(tmp_path, monkeypatch, mode):
+    import hashlib
+    from tools.core.unmanaged_atomic_io import native_filesystem_path
+    store, project, rel, metadata, payload, _identity = _selected_identity_fixture(tmp_path, monkeypatch, mode)
+    project_metadata = {'name': 'Authored', 'root': '/synthetic/project', 'language': 'typescript'}
+    payload[project]['project'] = project_metadata
+    if mode.startswith('sqlite'):
+        store._save_payload_to_state_table('atlas', payload)
+        with store.db_manager.get_read_only_connection() as conn:
+            digest = conn.execute("SELECT payload_sha FROM state_payloads WHERE name='atlas'").fetchone()[0]
+        identity = 'sqlite:' + digest
+    else:
+        content = ('\ufeff' + json.dumps(payload, ensure_ascii=False, indent=2).replace('\n', '\r\n') + ' \r\n').encode('utf-8')
+        Path(native_filesystem_path(store._raw_dir / 'atlas.json')).write_bytes(content)
+        identity = 'json:' + hashlib.sha256(content).hexdigest()
+    return store, project, rel, metadata, project_metadata, payload, identity
+
+
+@pytest.mark.parametrize('scenario', ['valid', 'aggregate', 'duplicate_project', 'duplicate_field',
+                                    'tail', 'missing_null', 'roster_refused', 'unselected_duplicate'])
+def test_project_file_multi_selection(scenario):
+    import hashlib
+    import io
+    from tools.core.json_syntax import (select_json_object_paths_with_sha256,
+        JSONSelectionLimitError, DuplicateJSONKeyError)
+    paths = (('P', 'project'), ('P', 'files', 'f'))
+    project, file = {'root': '/synthetic', 'padding': 'x' * 64}, {'name': 'value-🌍'}
+    base = {'P': {'project': project, 'files': {'f': file}}, 'tail': 'x' * 4000}
+    compact = lambda v: json.dumps(v, ensure_ascii=False, separators=(',', ':'))
+    content = ('\ufeff' + compact(base) + ' \r\n').encode('utf-8')
+    if scenario == 'duplicate_project':
+        content = b'{"P":{"project":{}},"P":{"files":{}}}'
+    elif scenario == 'duplicate_field':
+        content = b'{"P":{"project":{},"project":{},"files":{"f":{}}}}'
+    elif scenario == 'tail':
+        content += b'trailing'
+    elif scenario == 'missing_null':
+        content = b'{"P":{"project":null,"files":{}}}'
+    elif scenario == 'unselected_duplicate':
+        content = ('{"OTHER":{"x":1,"x":2},' + compact(base)[1:]).encode('utf-8')
+    class Once(io.BytesIO):
+        delivered = 0
+        def readinto(self, buffer):
+            count = super().readinto(buffer); self.delivered += count
+            return count
+        def seek(self, *_args):
+            pytest.fail('Selection must not rewind or reread a separate body')
+    if scenario == 'roster_refused':
+        for roster in [(('P',), ('P', 'project')), (('P', 'project'), ('P', 'project')), (('P',), True)]:
+            stream = Once(content)
+            with pytest.raises(ValueError):
+                select_json_object_paths_with_sha256(stream, roster, chunk_size=4, max_value_bytes=4096)
+            assert stream.delivered == 0 and not stream.closed
+        return
+    stream = Once(content)
+    if scenario in {'duplicate_project', 'duplicate_field', 'tail'}:
+        with pytest.raises(DuplicateJSONKeyError if scenario.startswith('duplicate') else ValueError):
+            select_json_object_paths_with_sha256(stream, paths, chunk_size=7, max_value_bytes=4096)
+        assert not stream.closed
+        return
+    cap = len(compact(project).encode()) + len(compact(file).encode())
+    values, digest, selected = select_json_object_paths_with_sha256(stream, paths,
+        chunk_size=7, max_value_bytes=cap if scenario == 'aggregate' else 4096)
+    assert stream.delivered == len(content) and not stream.closed
+    assert digest == hashlib.sha256(content).hexdigest()
+    if scenario == 'missing_null':
+        assert paths[0] in values and values[paths[0]] is None and paths[1] not in values
+    else:
+        assert values == {paths[0]: project, paths[1]: file} and selected == cap
+    if scenario == 'aggregate':
+        with pytest.raises(JSONSelectionLimitError):
+            select_json_object_paths_with_sha256(io.BytesIO(content), paths, chunk_size=7, max_value_bytes=cap - 1)
+
+
+@pytest.mark.parametrize('mode', ['sqlite_inline', 'sqlite_partitioned', 'sqlite_default',
+    'sqlite_external_precedence', 'json_external', 'json_default', 'json_residual_default'])
+def test_project_file_context_primary_and_immutable(tmp_path, monkeypatch, mode, pytestconfig):
+    from contextlib import contextmanager
+    from dataclasses import FrozenInstanceError
+    from tools.core import atlas_io
+    store, project, rel, metadata, project_metadata, _payload, identity = _project_file_context_fixture(tmp_path, monkeypatch, mode)
+    opens, verified_calls = [], []
+    original_open, verified_stream = Path.open, store._verified_atlas_stream
+    def observed_open(path, *args, **kwargs):
+        if path.name == 'atlas.json': opens.append(path)
+        return original_open(path, *args, **kwargs)
+    @contextmanager
+    def observed_verified():
+        verified_calls.append(True)
+        with verified_stream() as value: yield value
+    def forbidden(*_args, **_kwargs):
+        pytest.fail('Context must not materialize/recover or perform a second selected read')
+    with monkeypatch.context() as phase:
+        phase.setattr(Path, 'open', observed_open)
+        phase.setattr(store, '_verified_atlas_stream', observed_verified)
+        phase.setattr(store, 'load_raw', forbidden)
+        phase.setattr(store, '_ensure_schema', forbidden)
+        phase.setattr(store, 'initialize_schema', forbidden)
+        phase.setattr(store, 'load_sqlite_atlas_file_metadata_with_identity', forbidden)
+        phase.setattr(store, 'load_sqlite_atlas_data_with_identity', forbidden)
+        phase.setattr(atlas_io, 'load_atlas_data_with_identity', forbidden)
+        result = atlas_io.load_atlas_file_context_with_identity(store._raw_dir, project, rel)
+    assert result.primary_verified and result.identity == identity
+    assert result.project_metadata(project) == project_metadata and result.file_metadata(project, rel) == metadata
+    assert result.source == ('sqlite_primary' if mode.startswith('sqlite') else 'json_primary')
+    assert len(result.primary_store_scope_sha256) == 64
+    scope = result.primary_store_scope_sha256
+    detached = json.loads(result.metadata_json)
+    detached['primary_store_scope_sha256'] = '0' * 64
+    assert result.primary_store_scope_sha256 == scope
+    assert 'primary_coordinate' not in result.metadata_json and 'raw_namespace' not in result.metadata_json
+    assert len(opens) == (0 if mode.startswith('sqlite') else 1)
+    assert len(verified_calls) == (1 if mode.startswith('sqlite') else 0)
+    assert 0 < result.logical_charge_bytes <= result.limit_bytes
+    assert result.logical_charge_bytes == max(result.selection_phase_bytes, result.handoff_phase_bytes)
+    wire = result.metadata_json
+    result.file_metadata(project, rel)['sentinel'] = 'mutated copy'
+    result.project_metadata(project)['root'] = '/mutated-copy'
+    assert result.metadata_json == wire and result.file_metadata(project, rel) == metadata
+    assert result.project_metadata(project) == project_metadata
+    assert result.file_metadata('OTHER', rel) is None and result.file_metadata(project, 'missing') is None
+    assert result.project_metadata('OTHER') is None and 'unselected.ts' not in wire
+    with pytest.raises(FrozenInstanceError):
+        result.metadata_json = '{}'
+    pytestconfig.pluginmanager.get_plugin('terminalreporter').write_line('atlas_context_observation=' + json.dumps({
+        'mode': mode, 'source': result.source, 'primary_verified': result.primary_verified,
+        'identity': result.identity, 'selection_phase_bytes': result.selection_phase_bytes,
+        'handoff_phase_bytes': result.handoff_phase_bytes, 'limit_bytes': result.limit_bytes,
+        'atlas_json_opens': len(opens), 'verified_snapshots': len(verified_calls)}, sort_keys=True))
+
+
+@pytest.mark.parametrize('damage', ['missing_project_meta', 'empty_root', 'missing_file', 'json_tail',
+    'json_duplicate', 'sqlite_corrupt', 'sqlite_partition_corrupt', 'wrong_project'])
+def test_project_file_context_refusals(tmp_path, monkeypatch, damage):
+    from tools.core import atlas_io
+    from tools.core.unmanaged_atomic_io import native_filesystem_path
+    mode = 'sqlite_partitioned' if damage == 'sqlite_partition_corrupt' else (
+        'sqlite_inline' if damage == 'sqlite_corrupt' else 'json_residual_default')
+    store, project, rel, _meta, _project_meta, payload, _identity = _project_file_context_fixture(tmp_path, monkeypatch, mode)
+    path = Path(native_filesystem_path(store._raw_dir / 'atlas.json'))
+    if damage == 'missing_project_meta':
+        payload[project].pop('project')
+    elif damage == 'empty_root':
+        payload[project]['project']['root'] = ' '
+    elif damage == 'missing_file':
+        payload[project]['files'].pop(rel)
+    elif damage == 'wrong_project':
+        project = 'FOREIGN_PROJECT'
+    if damage.startswith('sqlite'):
+        # A valid shadow must still never rescue an invalid selected SQLite primary.
+        path.write_bytes(json.dumps(payload, ensure_ascii=False).encode('utf-8'))
+        with store.db_manager.get_connection() as conn:
+            if damage == 'sqlite_corrupt':
+                conn.execute("UPDATE state_payloads SET payload='{}' WHERE name='atlas'")
+            else:
+                conn.execute("UPDATE state_payload_parts SET payload=? WHERE name='atlas' AND part_index=0", (b'corrupt',))
+    elif damage == 'json_tail':
+        path.write_bytes(path.read_bytes() + b'trailing')
+    elif damage == 'json_duplicate':
+        wire = '{' + json.dumps(project) + ':{"project":{"root":"/a"},"project":{"root":"/b"},"files":{' + json.dumps(rel) + ':{}}}}'
+        path.write_bytes(wire.encode('utf-8'))
+    else:
+        path.write_bytes(json.dumps(payload, ensure_ascii=False).encode('utf-8'))
+    def forbidden(*_args, **_kwargs):
+        pytest.fail('Refused context must not recover, initialize or materialize a second primary')
+    monkeypatch.setattr(store, 'load_raw', forbidden)
+    monkeypatch.setattr(store, '_ensure_schema', forbidden)
+    monkeypatch.setattr(atlas_io, 'load_atlas_data_with_identity', forbidden)
+    result = atlas_io.load_atlas_file_context_with_identity(store._raw_dir, project, rel)
+    assert result.source == 'unavailable' and result.identity is result.metadata_json is None
+    assert result.primary_store_scope_sha256 is None
+    assert not result.primary_verified and result.file_metadata(project, rel) is None
+    assert result.project_metadata(project) is None
+    assert result.logical_charge_bytes is result.selection_phase_bytes is result.handoff_phase_bytes is None
+
+
+@pytest.mark.parametrize('backend', ['sqlite', 'json'])
+def test_project_file_context_snapshot_lifetime(tmp_path, monkeypatch, backend):
+    import copy
+    import hashlib
+    import io
+    from contextlib import contextmanager, closing
+    from tools.core import atlas_io
+    from tools.core.unmanaged_atomic_io import native_filesystem_path
+    store, project, rel, meta, project_meta, payload, old_identity = _project_file_context_fixture(
+        tmp_path, monkeypatch, 'sqlite_inline' if backend == 'sqlite' else 'json_default')
+    replacement = copy.deepcopy(payload)
+    replacement[project]['project']['root'] = '/replacement'
+    replacement[project]['files'][rel]['sentinel'] = 'replacement'
+    content = json.dumps(replacement, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+    new_identity = backend + ':' + hashlib.sha256(content).hexdigest()
+    if backend == 'sqlite':
+        original = store._verified_atlas_stream
+        @contextmanager
+        def concurrent_commit():
+            with original() as verified:
+                assert verified is not None
+                with closing(sqlite3.connect(native_filesystem_path(store.db_manager.db_path))) as writer:
+                    with writer:
+                        writer.execute("UPDATE state_payloads SET payload=?, payload_sha=?, payload_bytes=? WHERE name='atlas'",
+                                       (content.decode(), new_identity.split(':', 1)[1], len(content)))
+                yield verified
+        with monkeypatch.context() as phase:
+            phase.setattr(store, '_verified_atlas_stream', concurrent_commit)
+            held = atlas_io.load_atlas_file_context_with_identity(store._raw_dir, project, rel)
+    else:
+        path = Path(native_filesystem_path(store._raw_dir / 'atlas.json'))
+        old_bytes, original_open = path.read_bytes(), Path.open
+        def held_read(path, *args, **kwargs):
+            if path.name == 'atlas.json':
+                with original_open(path, 'wb') as changed: changed.write(content)
+                return io.BytesIO(old_bytes)
+            return original_open(path, *args, **kwargs)
+        with monkeypatch.context() as phase:
+            phase.setattr(Path, 'open', held_read)
+            held = atlas_io.load_atlas_file_context_with_identity(store._raw_dir, project, rel)
+    current = atlas_io.load_atlas_file_context_with_identity(store._raw_dir, project, rel)
+    assert held.primary_verified and current.primary_verified
+    assert held.identity == old_identity and current.identity == new_identity
+    assert held.primary_store_scope_sha256 == current.primary_store_scope_sha256
+    assert held.project_metadata(project) == project_meta and held.file_metadata(project, rel) == meta
+    assert current.project_metadata(project)['root'] == '/replacement'
+    assert current.file_metadata(project, rel)['sentinel'] == 'replacement'
+
+
+def test_project_file_context_complete_cost_and_invalid_scope(tmp_path, monkeypatch):
+    from tools.core import atlas_io
+    store, project, rel, _meta, _project_meta, _payload, _identity = _project_file_context_fixture(tmp_path, monkeypatch, 'json_default')
+    # Fix only this fixture's tiny chunk; no environment or product limit changes.
+    monkeypatch.setattr(store, 'state_payload_part_size_bytes', 16)
+    initial = atlas_io.load_atlas_file_context_with_identity(store._raw_dir, project, rel)
+    assert initial.primary_verified
+    limit = initial.logical_charge_bytes
+    monkeypatch.setattr(store, 'atlas_staging_file_aggregate_limit_bytes', limit)
+    exact = atlas_io.load_atlas_file_context_with_identity(store._raw_dir, project, rel)
+    assert exact.primary_verified and exact.logical_charge_bytes == limit
+    monkeypatch.setattr(store, 'atlas_staging_file_aggregate_limit_bytes', limit - 1)
+    refused = atlas_io.load_atlas_file_context_with_identity(store._raw_dir, project, rel)
+    assert not refused.primary_verified and refused.logical_charge_bytes is None
+    with monkeypatch.context() as phase:
+        phase.setattr(atlas_io, '_atlas_primary_store', lambda *_a: pytest.fail('Invalid scope must not read'))
+        for a, b in [(None, rel), ('', rel), (42, rel), (project, None), (project, ''), (project, True)]:
+            invalid = atlas_io.load_atlas_file_context_with_identity(store._raw_dir, a, b)
+            assert not invalid.primary_verified and invalid.metadata_json is None
+            assert invalid.logical_charge_bytes is None
+
+
+@pytest.mark.parametrize('mode', ['json_default', 'sqlite_inline', 'sqlite_partitioned'])
+def test_project_file_context_store_scope_distinguishes_foreign_primary(tmp_path, monkeypatch, mode):
+    from tools.core import atlas_io
+    results = []
+    for name in ['one', 'two']:
+        with monkeypatch.context() as phase:
+            store, project, rel, meta, project_meta, _payload, _identity = _project_file_context_fixture(
+                tmp_path / name, phase, mode)
+            result = atlas_io.load_atlas_file_context_with_identity(store._raw_dir, project, rel)
+            assert result.primary_verified and result.primary_store_scope_sha256 is not None
+            assert result.file_metadata(project, rel) == meta and result.project_metadata(project) == project_meta
+            results.append(result)
+    first, second = results
+    assert first.identity == second.identity and first.source == second.source
+    assert first.project_key == second.project_key and first.file_key == second.file_key
+    assert first.primary_store_scope_sha256 != second.primary_store_scope_sha256
+
+
+def test_project_file_context_store_scope_follows_selected_database(tmp_path, monkeypatch):
+    from tools.core import atlas_io
+    stores = []
+    for name in ['original', 'relocated']:
+        with monkeypatch.context() as phase:
+            store, project, rel, _meta, _project_meta, _payload, _identity = _project_file_context_fixture(
+                tmp_path / name, phase, 'sqlite_inline')
+            stores.append(store)
+    original, relocated = stores
+    with monkeypatch.context() as phase:
+        phase.setattr(atlas_io, '_atlas_primary_store', lambda _raw: (original, True))
+        before = atlas_io.load_atlas_file_context_with_identity(original._raw_dir, project, rel)
+        phase.setattr(original, 'db_manager', relocated.db_manager)
+        after = atlas_io.load_atlas_file_context_with_identity(original._raw_dir, project, rel)
+    assert before.primary_verified and after.primary_verified
+    assert before.identity == after.identity and before.source == after.source == 'sqlite_primary'
+    assert before.primary_store_scope_sha256 != after.primary_store_scope_sha256
+
+
+def test_project_file_context_store_scope_legacy_and_invalid(tmp_path, monkeypatch):
+    from dataclasses import replace
+    from tools.core import atlas_io
+    store, project, rel, _meta, _project_meta, _payload, _identity = _project_file_context_fixture(
+        tmp_path, monkeypatch, 'json_default')
+    current = atlas_io.load_atlas_file_context_with_identity(store._raw_dir, project, rel)
+    assert current.primary_store_scope_sha256 is not None
+    legacy = json.loads(current.metadata_json)
+    legacy.pop('primary_store_scope_sha256')
+    assert replace(current, metadata_json=json.dumps(legacy)).primary_store_scope_sha256 is None
+    for invalid in [None, '', 'A' * 64, 'g' * 64, 'a' * 63, 'a' * 65, [], {}]:
+        body = dict(legacy, primary_store_scope_sha256=invalid)
+        assert replace(current, metadata_json=json.dumps(body)).primary_store_scope_sha256 is None
+    for wire in ['{', '[]', 'null']:
+        assert replace(current, metadata_json=wire).primary_store_scope_sha256 is None
+    assert replace(current, identity=None).primary_store_scope_sha256 is None
+    assert replace(current, source='unverified_orientation').primary_store_scope_sha256 is None
+    assert atlas_io.AtlasFileContextRead(None, None, 'unavailable').primary_store_scope_sha256 is None
+
+
+def test_project_file_context_store_scope_budget_precedes_primary_read(tmp_path, monkeypatch):
+    from tools.core import atlas_io
+    store, project, rel, _meta, _project_meta, _payload, _identity = _project_file_context_fixture(
+        tmp_path, monkeypatch, 'json_external')
+    monkeypatch.setattr(store, 'atlas_staging_file_aggregate_limit_bytes', 256)
+    oversized_namespace = store._raw_dir.joinpath(*(['n' * 200] * 6))
+    with monkeypatch.context() as phase:
+        phase.setattr(Path, 'open', lambda *_a, **_kw: pytest.fail('Over-budget scope must refuse before primary open'))
+        refused = atlas_io.load_atlas_file_context_with_identity(oversized_namespace, project, rel)
+    assert not refused.primary_verified and refused.primary_store_scope_sha256 is None
+    assert refused.logical_charge_bytes is None
+
+
+@pytest.mark.parametrize('case', ['query_fixture', 'corpus_fixture', 'unregistered_production',
+    'hot_direct', 'allowed_hot_direct'])
+def test_atlas_fixture_reference_registration_preserves_production_refusals(tmp_path, monkeypatch, case):
+    from tools import validate_atlas_sqlite_first_access as guard
+    # Exercise the actual scanner/verdict with the canonical policy tables.
+    # These tiny source fixtures are parsed only, never imported or executed.
+    api = sorted(guard.CENTRAL_APIS)[0]
+    baseline = 'from tools.core.atlas_io import ' + api + '\n'
+    for relative in guard.HOT_ATLAS_CONSUMERS | {guard.CENTRAL_ADAPTER}:
+        path = tmp_path / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('# ' + guard.SQLITE_FIRST_MARKER + '\n' + baseline, encoding='utf-8')
+    fixture_files = {
+        'query_fixture': 'tools/tests/test_agent_artifact_query_contract.py',
+        'corpus_fixture': 'tools/tests/test_react_corpus_precision_contracts.py',
+    }
+    if case in fixture_files:
+        relative = fixture_files[case]
+        assert relative in guard.ALLOWED_DIRECT_ATLAS_PATH_REFERENCES
+    elif case == 'unregistered_production':
+        relative = 'tools/engines/unregistered_fixture_policy_probe.py'
+        assert relative not in guard.HOT_ATLAS_CONSUMERS | guard.ALLOWED_DIRECT_ATLAS_PATH_REFERENCES.keys()
+    else:
+        relative = sorted(guard.HOT_ATLAS_CONSUMERS - {guard.CENTRAL_ADAPTER}
+                          - guard.ALLOWED_DIRECT_ATLAS_PATH_REFERENCES.keys())[0]
+        if case == 'allowed_hot_direct':
+            monkeypatch.setattr(guard, 'ALLOWED_DIRECT_ATLAS_PATH_REFERENCES',
+                dict(guard.ALLOWED_DIRECT_ATLAS_PATH_REFERENCES, **{relative: 'test-only allowed path probe'}))
+    path = tmp_path / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(baseline + "value = load_json_file(Path('atlas.json'), {})\n", encoding='utf-8')
+    monkeypatch.setattr(guard, 'ROOT', tmp_path)
+    result = guard.validate(preparation_only=True)
+    failed = {name for name, passed in result['checks'].items() if not passed}
+    if case in fixture_files:
+        assert result['status'] == 'PASS' and not failed
+    elif case == 'unregistered_production':
+        assert result['status'] == 'FAIL' and failed == {'atlas_path_references_are_policy_declared'}
+        assert [row['file'] for row in result['undeclared_references']] == [relative]
+    else:
+        assert result['status'] == 'FAIL'
+        assert failed == {'hot_agent_context_consumers_do_not_direct_load_atlas_json'}
+
+
+@pytest.mark.parametrize('mode', ['json_default', 'sqlite_partitioned'])
+def test_atlas_file_context_relation_matches_without_io(tmp_path, monkeypatch, mode):
+    from tools.core import atlas_io
+    store, project, rel, _meta, _project, _payload, _identity = _project_file_context_fixture(tmp_path, monkeypatch, mode)
+    current = atlas_io.load_atlas_file_context_with_identity(store._raw_dir, project, rel)
+    observed = atlas_io.load_atlas_file_context_with_identity(store._raw_dir, project, rel)
+    current.project_metadata(project)['root'] = '/mutated/accessor'
+    current.file_metadata(project, rel)['caller_only'] = True
+    parse = atlas_io.loads_json_strict
+    calls = []
+    def counted(value):
+        calls.append(value)
+        return parse(value)
+    with monkeypatch.context() as phase:
+        phase.setattr(Path, 'open', lambda *_a, **_k: pytest.fail('Pure relation must not open files'))
+        phase.setattr(atlas_io, '_atlas_primary_store', lambda *_a: pytest.fail('Pure relation must not select a store'))
+        phase.setattr(atlas_io, 'loads_json_strict', counted)
+        result = atlas_io.relate_atlas_file_contexts(current, observed)
+    assert result['status'] == 'PRIMARY_FILE_CONTEXT_CORRESPONDENCE' and result['reason'] is None
+    assert calls == [current.metadata_json, observed.metadata_json]
+    assert current.logical_charge_bytes + observed.logical_charge_bytes < result['logical_charge_bytes'] <= result['limit_bytes']
+    assert all(result[key] is False for key in ('origin_authenticated', 'production_admitted', 'semantic_admitted', 'publication_authority'))
+    result['status'] = 'caller_changed'
+    assert atlas_io.relate_atlas_file_contexts(current, current)['status'] == 'PRIMARY_FILE_CONTEXT_CORRESPONDENCE'
+
+
+@pytest.mark.parametrize('mode', ['json_default', 'sqlite_partitioned'])
+def test_atlas_file_context_relation_refuses_same_content_foreign_store(tmp_path, monkeypatch, mode):
+    from tools.core import atlas_io
+    held = []
+    for name in ('current', 'foreign'):
+        with monkeypatch.context() as phase:
+            store, project, rel, _meta, _project, _payload, _identity = _project_file_context_fixture(tmp_path / name, phase, mode)
+            held.append(atlas_io.load_atlas_file_context_with_identity(store._raw_dir, project, rel))
+    current, observed = held
+    assert current.identity == observed.identity and current.source == observed.source
+    assert current.project_key == observed.project_key and current.file_key == observed.file_key
+    assert current.primary_store_scope_sha256 != observed.primary_store_scope_sha256
+    result = atlas_io.relate_atlas_file_contexts(current, observed)
+    assert result['status'] == 'UNAVAILABLE' and result['reason'] == 'store_scope_mismatch'
+    assert result['logical_charge_bytes'] is None
+
+
+@pytest.mark.parametrize('case,reason', [
+    ('backend', 'backend_mismatch'), ('identity', 'primary_identity_mismatch'),
+    ('project', 'selection_mismatch'), ('file', 'selection_mismatch'),
+    ('project_metadata', 'metadata_mismatch'), ('file_metadata', 'metadata_mismatch'),
+    ('missing_scope', 'context_metadata_invalid'), ('malformed_wire', 'context_metadata_invalid'),
+    ('carrier_header', 'context_envelope_mismatch'),
+])
+def test_atlas_file_context_relation_refusals(tmp_path, monkeypatch, case, reason):
+    from dataclasses import replace
+    from tools.core import atlas_io
+    store, project, rel, _meta, _project, _payload, _identity = _project_file_context_fixture(tmp_path, monkeypatch, 'json_default')
+    current = atlas_io.load_atlas_file_context_with_identity(store._raw_dir, project, rel)
+    body = json.loads(current.metadata_json)
+    changes = {}
+    if case == 'backend':
+        changes = {'source': 'sqlite_primary', 'identity': 'sqlite:' + current.identity.split(':')[1]}
+        body.update(primary_source=changes['source'], primary_identity=changes['identity'])
+    elif case == 'identity':
+        changes['identity'] = 'json:' + ('b' if current.identity[-1] != 'b' else 'c') * 64
+        body['primary_identity'] = changes['identity']
+    elif case in ('project', 'file'):
+        key = 'project_key' if case == 'project' else 'file_key'
+        changes[key] = body[key] = body[key] + '_other'
+    elif case == 'project_metadata':
+        body['project_metadata']['root'] += '/other'
+    elif case == 'file_metadata':
+        body['file_metadata']['new_fact'] = True
+    elif case == 'missing_scope':
+        body.pop('primary_store_scope_sha256')
+    elif case == 'carrier_header':
+        changes['identity'] = 'json:' + 'a' * 64
+    wire = '{' if case == 'malformed_wire' else json.dumps(body, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
+    observed = replace(current, metadata_json=wire, **changes)
+    result = atlas_io.relate_atlas_file_contexts(current, observed)
+    assert result['status'] == 'UNAVAILABLE' and result['reason'] == reason
+    assert result['logical_charge_bytes'] is None and not result['production_admitted']
+
+
+@pytest.mark.parametrize('bad_cost', [None, -1, True])
+def test_atlas_file_context_relation_unknown_cost_precedes_decode(tmp_path, monkeypatch, bad_cost):
+    from dataclasses import replace
+    from tools.core import atlas_io
+    store, project, rel, _meta, _project, _payload, _identity = _project_file_context_fixture(tmp_path, monkeypatch, 'json_default')
+    current = atlas_io.load_atlas_file_context_with_identity(store._raw_dir, project, rel)
+    observed = replace(current, handoff_phase_bytes=bad_cost)
+    monkeypatch.setattr(atlas_io, 'loads_json_strict', lambda *_a: pytest.fail('Unknown cost must refuse before decode'))
+    result = atlas_io.relate_atlas_file_contexts(current, observed)
+    assert result['status'] == 'UNAVAILABLE' and result['reason'] == 'context_budget_unknown'
+
+
+def test_atlas_file_context_relation_underdeclared_cost_precedes_decode(tmp_path, monkeypatch):
+    from dataclasses import replace
+    from tools.core import atlas_io
+    store, project, rel, _meta, _project, _payload, _identity = _project_file_context_fixture(tmp_path, monkeypatch, 'json_default')
+    current = atlas_io.load_atlas_file_context_with_identity(store._raw_dir, project, rel)
+    observed = replace(current, selection_phase_bytes=1, handoff_phase_bytes=1)
+    monkeypatch.setattr(atlas_io, 'loads_json_strict', lambda *_a: pytest.fail('Underdeclared cost must refuse before decode'))
+    result = atlas_io.relate_atlas_file_contexts(current, observed)
+    assert result['status'] == 'UNAVAILABLE' and result['reason'] == 'context_cost_underdeclared'
+
+
+def test_atlas_file_context_relation_individual_fit_is_not_joint_fit(tmp_path, monkeypatch):
+    from dataclasses import replace
+    from tools.core import atlas_io
+    store, project, rel, _meta, _project, _payload, _identity = _project_file_context_fixture(tmp_path, monkeypatch, 'json_default')
+    current = atlas_io.load_atlas_file_context_with_identity(store._raw_dir, project, rel)
+    current = replace(current, limit_bytes=current.logical_charge_bytes)
+    assert current.logical_charge_bytes <= current.limit_bytes
+    monkeypatch.setattr(atlas_io, 'loads_json_strict', lambda *_a: pytest.fail('Joint overflow must refuse before decode'))
+    result = atlas_io.relate_atlas_file_contexts(current, current)
+    assert result['status'] == 'UNAVAILABLE' and result['reason'] == 'context_joint_budget_exceeded'
+
+
+def test_atlas_file_context_relation_exact_joint_budget(tmp_path, monkeypatch):
+    from dataclasses import replace
+    from tools.core import atlas_io
+    store, project, rel, _meta, _project, _payload, _identity = _project_file_context_fixture(tmp_path, monkeypatch, 'json_default')
+    current = atlas_io.load_atlas_file_context_with_identity(store._raw_dir, project, rel)
+    assert atlas_io.relate_atlas_file_contexts(current, current)['status'] == 'PRIMARY_FILE_CONTEXT_CORRESPONDENCE'
+    low, high = 1, current.limit_bytes
+    while low < high:
+        middle = (low + high) // 2
+        held = replace(current, limit_bytes=middle)
+        if atlas_io.relate_atlas_file_contexts(held, held)['status'] == 'PRIMARY_FILE_CONTEXT_CORRESPONDENCE':
+            high = middle
+        else:
+            low = middle + 1
+    exact = replace(current, limit_bytes=low)
+    matched = atlas_io.relate_atlas_file_contexts(exact, exact)
+    assert matched['status'] == 'PRIMARY_FILE_CONTEXT_CORRESPONDENCE'
+    assert matched['logical_charge_bytes'] == matched['limit_bytes'] == low
+    assert low > 2 * current.logical_charge_bytes
+    below = replace(current, limit_bytes=low - 1)
+    refused = atlas_io.relate_atlas_file_contexts(below, below)
+    assert refused['status'] == 'UNAVAILABLE' and refused['reason'] == 'context_joint_budget_exceeded'
+
+
+@pytest.mark.parametrize('case', ['wrong_type', 'unavailable'])
+def test_atlas_file_context_relation_requires_owner_context(tmp_path, monkeypatch, case):
+    from tools.core import atlas_io
+    store, project, rel, _meta, _project, _payload, _identity = _project_file_context_fixture(tmp_path, monkeypatch, 'json_default')
+    current = atlas_io.load_atlas_file_context_with_identity(store._raw_dir, project, rel)
+    observed = {} if case == 'wrong_type' else atlas_io.AtlasFileContextRead(None, None, 'unavailable')
+    result = atlas_io.relate_atlas_file_contexts(current, observed)
+    assert result['status'] == 'UNAVAILABLE' and result['reason'] == 'context_unavailable'
+
+# Focused brief fitting uses the complete emitted wire; facts stay unchanged.
+def _focused_brief_item(wire):
+    rows = [json.loads(line[4:]) for line in wire.splitlines() if line.startswith("  - {")]
+    return rows[0] if rows else None
+
+
+def _assert_focused_wire_meter(wire):
+    import re
+    from tools.core.agent_packet_budget import context_budget_profile
+    actual = context_budget_profile(wire, budget_tokens=server.DEFAULT_AGENT_PACKET_BUDGET_TOKENS)
+    reported = int(re.search(r"^  estimated_tokens: ([0-9]+)$", wire, re.M)[1])
+    status = json.loads(re.search(r"^  status: (.+)$", wire.split("context_budget:")[-1], re.M)[1])
+    assert reported == actual["estimated_tokens"] and status == actual["status"]
+    assert 'exact_tokenizer: false' in wire
+    return actual
+
+
+@pytest.mark.parametrize("size", [0, 330, 3500, 23900, 26000])
+def test_state_flow_focused_brief_meter_includes_manifest_heading_and_fences(size):
+    wire = server._focused_brief_wire("State Flow Brief", ["data: " + "x" * size])
+    _assert_focused_wire_meter(wire)
+    assert wire.startswith("# State Flow Brief\n\n```yaml\n") and wire.endswith("```\n")
+    assert len(wire) > size
+
+
+@pytest.mark.parametrize("status", ["selected", "invalid_selector", "incomplete_search", "unavailable", "not_found"])
+def test_state_flow_focused_brief_keeps_complete_facts_and_uncertainty(status):
+    from copy import deepcopy
+    row = {"status": status, "selector": {"project": "MAIN", "file": "src/şema.ts", "symbol": "İş"},
+           "source_binding": "unavailable" if status != "selected" else "snapshot_and_live_match",
+           "symbol_context": {"source_kind": "not_runtime", "unsupported": {"status": "unsupported_shape", "count": None}},
+           "source_result_relations": {"status": "observed", "records": [
+               {"record_index": 0, "span": {"start": 2, "end": 6}, "runtime_execution": "not_performed"}]},
+           "unknowns": {"absence_claim": "not_established"}, "omitted": 4}
+    original = deepcopy(row)
+    wire = server._render_supporting_context_brief("State Flow Brief",
+        {"analysis_root": "C:/repo", "surface": "state_flow", "mode": "focused_orientation",
+         "status": status, "items": [row]})
+    assert _assert_focused_wire_meter(wire)["status"] == "pass"
+    assert _focused_brief_item(wire) == original == row
+    assert server._state_flow_brief_policy()["focused_agent_rule"] in wire
+    assert server._state_flow_brief_policy()["agent_rule"] not in wire
+
+
+@pytest.mark.parametrize("rule", [None, "", "   ", [], {"text": "decoy"}, True])
+def test_state_flow_focused_brief_missing_policy_refuses_before_primary(monkeypatch, rule):
+    monkeypatch.setattr(server, "_agent_surface_contract", lambda:
+        {"state_flow_brief_policy": {"focused_agent_rule": rule, "agent_rule": "long_decoy" * 1000}})
+    monkeypatch.setattr(server, "_raw_dir_for_target", lambda _root: Path("."))
+    monkeypatch.setattr(server, "_analysis_root_display", lambda *_args: "C:/repo")
+    monkeypatch.setattr(server, "_atlas_read", lambda *_args: pytest.fail("No primary read is needed"))
+    wire = server.get_state_flow(file="src/şema.ts", symbol="İş")
+    assert _assert_focused_wire_meter(wire)["status"] == "pass"
+    assert 'reason: "focus_brief_policy_unavailable"' in wire
+    assert 'status: "unavailable"' in wire and 'context_omitted: true' in wire
+    assert 'absence_claim: "not_established"' in wire and "long_decoy" not in wire
+
+
+@pytest.mark.parametrize("oversized", ["base", "navigation", "policy"])
+def test_state_flow_focused_brief_oversized_context_is_wholly_unavailable(monkeypatch, oversized):
+    row = {"status": "selected", "selector": {"project": "MAIN", "file": "src/a.ts", "symbol": "f"}}
+    payload = {"analysis_root": "C:/repo", "surface": "state_flow",
+               "mode": "focused_orientation", "status": "selected", "items": [row]}
+    sentinel = "EXACT_WHOLE_VALUE_ş/" + "x" * 30000
+    if oversized == "base": row["symbol_context"] = {"identifier": sentinel}
+    elif oversized == "navigation":
+        row["selector"]["file"] = sentinel;payload["analysis_root"] = sentinel
+    else:
+        original = server._state_flow_brief_policy()
+        monkeypatch.setattr(server, "_state_flow_brief_policy", lambda: {**original, "focused_agent_rule": sentinel})
+    wire = server._render_supporting_context_brief("State Flow Brief", payload)
+    assert _assert_focused_wire_meter(wire)["status"] == "pass"
+    assert 'reason: "focus_brief_packet_budget_exhausted"' in wire
+    assert 'context_omitted: true' in wire and "EXACT_WHOLE_VALUE" not in wire
+    assert _focused_brief_item(wire) is None
+    if oversized == "navigation": assert "navigation_omitted: true" in wire
+
+
+@pytest.mark.parametrize("surface", ["blast_radius", "dead_code", "health_metrics"])
+def test_state_flow_focused_brief_does_not_change_other_rendering_paths(monkeypatch, surface):
+    monkeypatch.setattr(server, "_focused_brief_wire", lambda *_args: pytest.fail("Focused renderer is inapplicable"))
+    wire = server._render_supporting_context_brief("Other Context", {
+        "surface": surface, "analysis_root": "C:/repo", "items": [{"file": "src/a.ts", "status": "unknown"}]})
+    assert "context_budget:" in wire and 'state_flow_policy:' not in wire
+    assert '  - {"file": "src/a.ts", "status": "unknown"}' in wire
+
+
+DIRECT_COORDINATE_CASES = [(ext, form, flavor)
+    for ext in ("ts", "js") for form in ("function", "arrow")
+    for flavor in ("ascii", "bmp", "astral_crlf")]
+
+
+@pytest.fixture(scope="module")
+def direct_coordinate_captures(tmp_path_factory):
+    import copy
+    import hashlib
+    import shutil
+    from tools.engines.generate_atlas import _normalize_polyglot_symbols
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node is required for the native producer regression")
+    root = Path(__file__).resolve().parents[2]
+    base = tmp_path_factory.mktemp("direct-coordinate")
+    captures = {}
+    prefixes = {"ascii": "// plain\n", "bmp": "// \u03c0\n", "astral_crlf": "// \u03c0\U0001f600\r\n"}
+    for ext, form, flavor in DIRECT_COORDINATE_CASES:
+        prefix = prefixes[flavor]
+        declaration = ("export function target() {}" if form == "function"
+                       else "export const target = () => {};")
+        text = prefix + declaration + "\n" + (
+            "export function caller() { target(); target?.(); const alias = target; alias(); "
+            "{ const target = () => {}; target(); } const later = () => target(); return later; }\n"
+            "export function shadow(target) { target(); }\n")
+        path = base / f"direct-{ext}-{form}-{flavor}.{ext}"
+        path.write_bytes(text.encode("utf-8"))
+        result = subprocess.run([node, str(root / "tools/engines/ast_sequencer.cjs"), str(path)],
+            cwd=root, capture_output=True, text=True, encoding="utf-8", timeout=30)
+        assert result.returncode == 0, result.stderr
+        raw = json.loads(result.stdout)
+        before = copy.deepcopy(raw)
+        symbols = _normalize_polyglot_symbols(raw, text,
+            language="typescript" if ext == "ts" else "javascript")
+        assert raw == before
+        captures[(ext, form, flavor)] = {
+            "text": text, "raw": raw, "symbols": symbols, "prefix": prefix,
+            "rel": path.name, "hash": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+            "language": "typescript" if ext == "ts" else "javascript"}
+    return captures
+
+
+def _direct_coordinate_atlas(capture):
+    import copy
+    from tools.core.returned_callable_source_contract import normalize_returned_coverage
+    from tools.engines.generate_atlas import _callable_index_coverage
+    from tools.core.polyglot_imports import extract_module_root_import_call_evidence
+    from tools.core.atlas_ast_contract import AST_CONTRACT_VERSION
+    rel = capture["rel"]
+    record = {"workspace_rel": rel, "project_key": "MAIN", "atlas_rel_path": rel,
+        "repo_relative_path": rel, "target_ref": "MAIN::" + rel,
+        "hash": capture["hash"], "size": len(capture["text"].encode("utf-8")),
+        "loc": len(capture["text"].splitlines()), "language": capture["language"],
+        "ast_contract_version": AST_CONTRACT_VERSION,
+        "parser_evidence": {"reported_by_adapter": True, "status": "observed",
+                            "parser_kind": "typescript_compiler_api"},
+        "module_root_import_call_evidence": extract_module_root_import_call_evidence(capture["raw"]),
+        "callable_index_coverage": _callable_index_coverage(capture["raw"], capture["text"], capture["hash"]),
+        "returned_callable_coverage": normalize_returned_coverage(capture["raw"], capture["text"], capture["hash"]),
+        "symbols": copy.deepcopy(capture["symbols"]), "import_records": [], "features": []}
+    return {"MAIN": {"root_path": ".", "project_type": capture["language"],
+                     "dependencies": {}, "files": {rel: record}}}
+
+
+@pytest.mark.parametrize("case", DIRECT_COORDINATE_CASES)
+def test_same_file_direct_call_coordinates_survive_encoding_prefixes(direct_coordinate_captures, case):
+    from tools.core.artifact_validator import _validate
+    from tools.core.source_coordinates import same_file_direct_call_evidence_current
+    capture = direct_coordinate_captures[case]
+    atlas = _direct_coordinate_atlas(capture)
+    record = atlas["MAIN"]["files"][capture["rel"]]
+    selected = next(row for row in record["symbols"] if row["name"] == "target")
+    raw_target = next(row for row in capture["raw"] if row["name"] == "target")
+    raw_caller = next(row for row in capture["raw"] if row["name"] == "caller")
+    caller = next(row for row in record["symbols"] if row["name"] == "caller")
+    raw_lane = raw_caller["same_file_direct_call_evidence"]
+    lane = caller["same_file_direct_call_evidence"]
+    assert len(raw_lane["calls"]) == len(lane["calls"]) == 1
+    assert raw_lane["calls"][0]["target_start"] == raw_target["start"]
+    assert lane["calls"][0]["target_start"] == selected["start"]
+    if case[2] == "ascii":
+        assert raw_target["start"] == selected["start"]
+    else:
+        assert raw_target["start"] != selected["start"]
+    assert same_file_direct_call_evidence_current(lane, source_hash=capture["hash"],
+        file_size=record["size"], line_count=record["loc"])
+    schema = json.loads((Path(__file__).resolve().parents[2] / "config/schemas/atlas.schema.json").read_text(encoding="utf-8"))
+    errors = []
+    _validate(lane, schema["$defs"]["same_file_direct_call_evidence"], schema, ["direct_calls"], errors)
+    assert not errors, errors
+    focus = _state_focus(atlas, file=capture["rel"], symbol="target", max_items=8, scan_limit=300)
+    view = focus["same_file_direct_calls"]
+    assert view["status"] == "observed", view
+    assert [row["caller_symbol"] for row in view["items"]] == ["caller"]
+    assert view["items"][0]["runtime_execution"] == "not_established"
+    assert view["omitted"] == 0
+
+
+def test_same_file_direct_call_coordinates_use_one_batch(direct_coordinate_captures, monkeypatch):
+    import copy
+    from tools.engines import generate_atlas as engine
+    capture = direct_coordinate_captures[("ts", "function", "astral_crlf")]
+    calls = []
+    native = engine._utf16_offsets_to_utf8_byte_offsets
+    def counted(content, offsets):
+        offsets = list(offsets); calls.append(offsets)
+        return native(content, offsets)
+    monkeypatch.setattr(engine, "_utf16_offsets_to_utf8_byte_offsets", counted)
+    raw = copy.deepcopy(capture["raw"]); before = copy.deepcopy(raw)
+    normalized = engine._normalize_polyglot_symbols(raw, capture["text"], language="typescript")
+    assert len(calls) == 1
+    assert raw == before and normalized == capture["symbols"]
+    target = next(row for row in raw if row["name"] == "target")
+    assert target["start"] in calls[0]
+
+
+@pytest.mark.parametrize("mutation", [
+    "bool", "negative", "past_end", "at_end", "surrogate_split", "missing_calls",
+    "too_many", "empty_name", "zero_line", "reversed_lines", "wrong_omitted",
+    "canonical_input", "unsupported_producer", "unexpected_field", "malformed_status",
+])
+def test_same_file_direct_call_coordinate_ingress_refuses(direct_coordinate_captures, mutation):
+    import copy
+    from tools.core.source_coordinates import normalize_same_file_direct_calls, same_file_direct_call_evidence_current
+    capture = direct_coordinate_captures[("ts", "function", "astral_crlf")]
+    caller = next(row for row in capture["raw"] if row["name"] == "caller")
+    lane = copy.deepcopy(caller["same_file_direct_call_evidence"])
+    row = lane["calls"][0]
+    units = len(capture["text"].encode("utf-16-le")) // 2
+    if mutation == "bool": row["target_start"] = True
+    elif mutation == "negative": row["target_start"] = -1
+    elif mutation == "past_end": row["target_start"] = units + 1
+    elif mutation == "at_end": row["target_start"] = units
+    elif mutation == "surrogate_split":
+        row["target_start"] = len(capture["text"].split("\U0001f600")[0].encode("utf-16-le")) // 2 + 1
+    elif mutation == "missing_calls": lane.pop("calls")
+    elif mutation == "too_many": lane["calls"] *= 65
+    elif mutation == "empty_name": row["target_symbol"] = ""
+    elif mutation == "zero_line": row["line"] = 0
+    elif mutation == "reversed_lines": row["end_line"] = row["line"] - 1
+    elif mutation == "wrong_omitted": lane["omitted"] = 1
+    elif mutation == "canonical_input":
+        lane = copy.deepcopy(next(row for row in capture["symbols"] if row["name"] == "caller")["same_file_direct_call_evidence"])
+    elif mutation == "unexpected_field": lane["offset_unit"] = "utf16_code_units"
+    elif mutation == "malformed_status": lane["status"] = {}
+    before = copy.deepcopy(lane)
+    result = normalize_same_file_direct_calls(lane, capture["text"],
+        compiler_offsets=mutation != "unsupported_producer")
+    assert result["status"] == "unavailable" and not result["calls"], result
+    assert result["reason"] == "same_file_direct_call_coordinate_unavailable"
+    assert same_file_direct_call_evidence_current(result, source_hash=capture["hash"])
+    assert lane == before
+
+
+@pytest.mark.parametrize("mutation", [
+    "version", "unit", "hash", "ast", "partial", "legacy", "bool", "negative", "past_end",
+    "unknown_field", "incomplete_without_omission", "unavailable_with_calls",
+])
+def test_same_file_direct_call_coordinate_reader_refuses(direct_coordinate_captures, mutation):
+    from tools.core.source_coordinates import same_file_direct_call_evidence_current
+    capture = direct_coordinate_captures[("ts", "arrow", "astral_crlf")]
+    atlas = _direct_coordinate_atlas(capture); record = atlas["MAIN"]["files"][capture["rel"]]
+    caller = next(row for row in record["symbols"] if row["name"] == "caller")
+    lane = caller["same_file_direct_call_evidence"]
+    if mutation == "version": lane["version"] = "future"
+    elif mutation == "unit": lane["offset_unit"] = "utf16_code_units"
+    elif mutation == "hash": lane["source_hash"] = "0" * 64
+    elif mutation == "ast": lane["ast_contract_version"] = "old"
+    elif mutation == "partial": lane.pop("offset_unit")
+    elif mutation == "legacy":
+        for key in ("version", "offset_unit", "source_hash", "ast_contract_version"): lane.pop(key)
+    elif mutation == "bool": lane["calls"][0]["target_start"] = True
+    elif mutation == "negative": lane["calls"][0]["target_start"] = -1
+    elif mutation == "past_end": lane["calls"][0]["target_start"] = record["size"]
+    elif mutation == "unknown_field": lane["extra"] = 1
+    elif mutation == "incomplete_without_omission": lane["status"] = "incomplete_scan"
+    elif mutation == "unavailable_with_calls": lane["status"] = "unavailable"
+    assert not same_file_direct_call_evidence_current(lane, source_hash=capture["hash"], file_size=record["size"])
+    view = _state_focus(atlas, file=capture["rel"], symbol="target", max_items=8, scan_limit=300)["same_file_direct_calls"]
+    assert view["status"] == "unavailable" and not view["items"], view
+
+
+@pytest.mark.parametrize("variant, expected", [
+    ("current", True), ("empty", True), ("unavailable", True), ("not_applicable", True),
+    ("legacy", False), ("missing", False), ("corrupt", False),
+    ("unrelated_language", True), ("unrelated_parser", True),
+])
+def test_same_file_direct_call_coordinate_cache_is_feature_local(direct_coordinate_captures, variant, expected):
+    from tools.engines.generate_atlas import file_contract_is_current
+    from tools.core.source_direct_call_contract import KEY as DIRECT_CALL_KEY, ARGUMENT_KEY
+    capture = direct_coordinate_captures[("ts", "function", "bmp")]
+    record = _direct_coordinate_atlas(capture)["MAIN"]["files"][capture["rel"]]
+    caller = next(row for row in record["symbols"] if row["name"] == "caller")
+    lane = caller["same_file_direct_call_evidence"]
+    if variant in {"empty", "unavailable", "not_applicable"}:
+        lane.update(status="observed" if variant == "empty" else variant, calls=[], omitted=0)
+        # The legacy-parent scenario is isolated below from both new children.
+    elif variant == "legacy":
+        for key in ("version", "offset_unit", "source_hash", "ast_contract_version"): lane.pop(key)
+    elif variant == "missing": caller.pop("same_file_direct_call_evidence")
+    elif variant == "corrupt": lane["calls"][0]["target_start"] = True
+    elif variant == "unrelated_language":
+        record["language"] = "python"; caller.pop("same_file_direct_call_evidence")
+    elif variant == "unrelated_parser":
+        caller["parser_kind"] = "other_parser"; caller.pop("same_file_direct_call_evidence")
+    if variant in {"empty", "unavailable", "not_applicable",
+                   "unrelated_language", "unrelated_parser"}:
+        # A supplied child must remain bound to its unchanged parent, even when
+        # this test is otherwise checking an unrelated capability boundary.
+        assert ARGUMENT_KEY in caller
+        stale_reusable = file_contract_is_current(record)
+        if stale_reusable:
+            print("[cache-fixture-held-context] " + json.dumps({
+                "variant": variant, "stage": "stale_children",
+                "actual_reusable": stale_reusable, "expected_reusable": False}))
+        assert stale_reusable is False
+        caller.pop(ARGUMENT_KEY)
+        caller.pop(DIRECT_CALL_KEY, None)
+    actual = file_contract_is_current(record)
+    if actual is not expected:
+        print("[cache-fixture-held-context] " + json.dumps({
+            "variant": variant, "stage": "isolated_capability",
+            "actual_reusable": actual, "expected_reusable": expected,
+            "parent_present": "same_file_direct_call_evidence" in caller,
+            "direct_child_present": DIRECT_CALL_KEY in caller,
+            "argument_child_present": ARGUMENT_KEY in caller}))
+    assert actual is expected
+
+
+def test_same_file_direct_call_coordinate_scan_budget_stays_incomplete(direct_coordinate_captures):
+    from tools.core.state_flow import _focus_same_file_direct_calls
+    capture = direct_coordinate_captures[("ts", "function", "bmp")]
+    record = _direct_coordinate_atlas(capture)["MAIN"]["files"][capture["rel"]]
+    selected = next(row for row in record["symbols"] if row["name"] == "target")
+    result = _focus_same_file_direct_calls(record, selected, {"source_hash": capture["hash"]}, 1, 1)
+    assert result["status"] == "incomplete_scan" and result["omitted"] is None
+    assert result["items"] == []
+
+
+@pytest.mark.parametrize("partitioned", [False, True])
+def test_same_file_direct_call_coordinate_sqlite_mcp_current_and_drift(direct_coordinate_captures, tmp_path, monkeypatch, partitioned):
+    from tools.core.artifact_store import ArtifactStore
+    from tools.core.unmanaged_atomic_io import native_filesystem_path
+    capture = direct_coordinate_captures[("ts", "arrow", "astral_crlf")]
+    atlas = _direct_coordinate_atlas(capture)
+    target = tmp_path / "target"; target.mkdir()
+    path = target / capture["rel"]; path.write_bytes(capture["text"].encode("utf-8"))
+    atlas["MAIN"]["root_path"] = str(target)
+    raw = tmp_path / "analysis" / ".raw"
+    store = ArtifactStore(raw_dir=raw); store.use_sqlite, store.backend = True, "hybrid_sqlite"; store._ensure_schema()
+    if partitioned: store.state_payload_inline_limit_bytes, store.state_payload_part_size_bytes = 128, 64
+    store._save_payload_to_state_table("atlas", atlas); store._save_atlas_to_sqlite(atlas)
+    with sqlite3.connect(native_filesystem_path(raw / "codemaps.db")) as conn:
+        conn.execute("UPDATE projects SET path='.' WHERE project_key='MAIN'")
+    server._ATLAS_CACHE.clear()
+    monkeypatch.setattr(server, "_raw_dir_for_target", lambda root: raw)
+    monkeypatch.setattr(server, "_analysis_root_display", lambda root: str(target))
+    native = server._atlas_read; reads = []
+    def counted(*args, **kwargs):
+        result = native(*args, **kwargs); reads.append(result.identity); return result
+    monkeypatch.setattr(server, "_atlas_read", counted)
+    def query(fmt):
+        return server.get_state_flow(file=capture["rel"], symbol="target", target_root=str(target),
+                                     format=fmt, max_items=1)
+    output = json.loads(query("machine"))
+    assert len(reads) == 1
+    view = output["same_file_direct_calls"]
+    assert view["returned"] == 1 and view["items"][0]["caller_symbol"] == "caller"
+    assert view["items"][0]["endpoint_content_binding"] == "both_snapshot_and_live_match"
+    assert view["items"][0]["runtime_execution"] == "not_established"
+    assert server.context_budget_profile(json.dumps(output, ensure_ascii=False),
+        budget_tokens=server.DEFAULT_AGENT_PACKET_BUDGET_TOKENS)["status"] == "pass"
+    reads.clear(); brief = query("brief")
+    assert len(reads) == 1
+    assert _assert_focused_wire_meter(brief)["status"] == "pass"
+    item = _focused_brief_item(brief)
+    assert item is not None
+    if item.get("same_file_direct_calls", {}).get("items"):
+        assert item["same_file_direct_calls"]["items"] == view["items"]
+    path.write_bytes(b"// changed\n")
+    drift = json.loads(query("json"))["same_file_direct_calls"]
+    assert drift["items"][0]["endpoint_content_binding"] == "not_currently_bound"
+
+
+from tools.tests.test_source_import_call_witness import returned_source_samples, implicit_source_samples
+
+
+def _returned_route_evidence_prefix(tmp_path, label):
+    import os
+    from tools.core.distribution_test_execution import JOURNAL_ENV
+    from tools.core.unmanaged_atomic_io import native_filesystem_path
+    journal = os.environ.get(JOURNAL_ENV)
+    reports = (server.BASE_DIR / "output" / "reports").resolve()
+    root = Path(journal).resolve().parent if journal else tmp_path
+    if not root.is_relative_to(reports):
+        root = tmp_path
+    directory = root / "returned_callable"
+    Path(native_filesystem_path(directory)).mkdir(parents=True, exist_ok=True)
+    return directory / label
+
+
+def _returned_native_route_fixture(sample, suffix, target, *, partitioned):
+    """Authored synthetic pipeline metadata exercises native generation admission only."""
+    from copy import deepcopy
+    from tools.core.artifact_store import ArtifactStore
+    from tools.core.atlas_typescript_inputs import capture_auxiliary_inputs, auxiliary_context_identity
+    from tools.core.external_target_generation import (
+        begin_external_target_generation, finalize_external_target_generation, new_external_target_run_id,
+    )
+    from tools.core.unmanaged_atomic_io import native_filesystem_path
+    from tools.core.config import save_json_atomic
+    from tools.mcp import server
+    target.mkdir()
+    for rel,text in sample["texts"].items():(target/rel).write_bytes(text.encode("utf8"))
+    atlas=deepcopy(sample["atlas"]);project=atlas["MAIN"]
+    auxiliary=capture_auxiliary_inputs(target,[(str(target/rel),rel,
+        suffix if rel.endswith("."+suffix) else "json") for rel in sample["texts"]])
+    project.update(root_path=str(target),typescript_auxiliary_inputs=auxiliary)
+    project["project"]["root"]=str(target)
+    identity=auxiliary_context_identity(auxiliary);assert identity
+    for info in project["files"].values():info["auxiliary_input_identity"]=identity
+    namespace=server.BASE_DIR/"output"/"external_targets"/server._target_output_slug(str(target))
+    assert not Path(native_filesystem_path(namespace)).exists()
+    run_id=new_external_target_run_id(prefix="returned-fixture")
+    generation=begin_external_target_generation(namespace,run_id,target)
+    raw=generation/".raw"
+    store=ArtifactStore(raw_dir=raw);store.use_sqlite,store.backend=True,"hybrid_sqlite";store._ensure_schema()
+    if partitioned:store.state_payload_inline_limit_bytes,store.state_payload_part_size_bytes=128,64
+    store._save_payload_to_state_table("atlas",atlas);store._save_atlas_to_sqlite(atlas)
+    with store.db_manager.get_connection() as conn:
+        conn.execute("UPDATE projects SET path='.' WHERE project_key='MAIN'")
+    # Test fixture records are never reported as an executed production pipeline.
+    fixture={"fixture":"authored_synthetic_test_not_pipeline_proof"}
+    save_json_atomic(raw/"pipeline_run_receipt.json",{**fixture,"status":"PASS","run_id":run_id})
+    save_json_atomic(raw/"external_target_preflight.json",
+        {**fixture,"target":{"root":str(target),"output_dir":str(generation)}})
+    manifest=finalize_external_target_generation(namespace,run_id,exit_code=0,require_audit=False)
+    assert manifest["state"]=="VALIDATED",manifest
+    assert server._raw_dir_for_target(str(target))==raw
+    return atlas,raw,namespace
+
+
+@pytest.mark.parametrize("suffix",["ts","js"])
+@pytest.mark.parametrize("partitioned",[False,True])
+@pytest.mark.parametrize("form",["explicit","implicit"])
+def test_returned_callable_native_mcp_route(returned_source_samples,implicit_source_samples,tmp_path,monkeypatch,suffix,partitioned,form):
+    from tools.core.atlas_io import AtlasRead
+    from tools.core.source_returned_callable_relations import VIEW
+    from tools.mcp import server
+    sample=(implicit_source_samples if form=="implicit" else returned_source_samples)[suffix]
+    owner="ImplicitMake" if form=="implicit" else "Make"
+    target=tmp_path/"target"
+    _atlas,raw,_namespace=_returned_native_route_fixture(sample,suffix,target,partitioned=partitioned)
+    native=server._atlas_read;native_metadata=AtlasRead.file_metadata
+    reads=[];metadata=[]
+    def observed_read(*args,**kwargs):
+        result=native(*args,**kwargs);reads.append((result.source,result.identity));return result
+    def observed_metadata(self,project,rel):
+        metadata.append((project,rel));return native_metadata(self,project,rel)
+    monkeypatch.setattr(server,"_atlas_read",observed_read)
+    monkeypatch.setattr(AtlasRead,"file_metadata",observed_metadata)
+    def query(fmt="machine",**kwargs):
+        reads.clear();metadata.clear()
+        wire=server.get_state_flow(project="MAIN",file="target."+suffix,symbol="Goal",
+            target_root=str(target),max_items=1,format=fmt,**kwargs)
+        assert len(reads)==1 and reads[0][0]=="sqlite_primary"
+        assert server.context_budget_profile(wire,budget_tokens=server.DEFAULT_AGENT_PACKET_BUDGET_TOKENS)["status"]=="pass"
+        return (_focused_brief_item(wire) if fmt=="brief" else json.loads(wire)),wire
+    plain,plain_wire=query()
+    explicit,explicit_wire=query(source_depth=1)
+    assert plain_wire==explicit_wire and VIEW not in explicit
+    packet,machine_wire=query(source_depth=2)
+    view=packet.get(VIEW,{})
+    assert view.get("records"),packet
+    assert view["basis"]["primary_source"]=="sqlite_primary"
+    assert all(metadata.count(("MAIN",rel))==1 for rel in ["target."+suffix,"factory."+suffix])
+    row=view["records"][0]
+    assert row["outer_symbol"]==owner and row["target_symbol"]=="Goal"
+    relations={(r["kind"],r["from"],r["to"]) for r in row["relations"]}
+    assert ("implicitly_returns_callable" if form=="implicit" else "lexically_returns_callable","return_site","returned_callable") in relations
+    roles={n["id"]:n for n in row["nodes"]}
+    assert roles["return_site"]["kind"]==("arrow_expression_body" if form=="implicit" else "return_statement")
+    assert ("contains_call","returned_callable","call") in relations
+    assert ("contains_call","outer_callable","call") not in relations
+    assert not packet.get("source_impact_neighborhood",{}).get("records"),"No flattened ordinary call edge"
+    brief,brief_wire=query("brief",source_depth=2)
+    assert _assert_focused_wire_meter(brief_wire)["status"]=="pass"
+    from tools.core.config import save_json_atomic
+    from tools.core.unmanaged_atomic_io import native_filesystem_path
+    evidence_prefix=_returned_route_evidence_prefix(tmp_path,
+        "callee_"+form+"_"+suffix+"_"+("partitioned" if partitioned else "inline"))
+    for label,wire in [("machine",machine_wire),("brief",brief_wire)]:
+        Path(native_filesystem_path(str(evidence_prefix)+"_"+label+".txt")).write_bytes(wire.encode("utf8"))
+    save_json_atomic(Path(str(evidence_prefix)+".json"),{
+        "scope":"synthetic parser/Atlas/native generation/MCP only; not production pipeline proof",
+        "suffix":suffix,"form":form,"partitioned":partitioned,"primary":view["basis"],
+        "record":row,"wire_budget":server.context_budget_profile(machine_wire,budget_tokens=server.DEFAULT_AGENT_PACKET_BUDGET_TOKENS),
+        "brief_budget":server.context_budget_profile(brief_wire,budget_tokens=server.DEFAULT_AGENT_PACKET_BUDGET_TOKENS)})
+    assert brief.get(VIEW,{}).get("records"), "Positive brief must retain a whole witness inside its unchanged budget"
+    assert brief[VIEW]["records"][0]["outer_symbol"]==owner
+    path=target/("factory."+suffix)
+    path.write_bytes(path.read_bytes()+b"\\n// changed synthetic source")
+    drifted,_=query(source_depth=2)
+    assert not drifted.get(VIEW,{}).get("records")
+    assert server._raw_dir_for_target(str(target))==raw
+
+
+def _relation_brief_sample(view="source_returned_callable_relations"):
+    """Authored renderer transport only; never impersonates parser/Atlas proof."""
+    return {
+        "mode":"focused_orientation","status":"selected",
+        "selector":{"project":"MAIN","file":"src/consumer.ts","symbol":"Goal"},
+        "analysis_root":"C:/synthetic","source_binding":"snapshot_and_live_match",
+        "symbol_context":{"status":"observed","evidence_class":"static_index_observation",
+            "attribution":"selected_symbol_syntax_not_execution",
+            "signals":{"declared":["synthetic orientation"]},
+            "unknown_lane":{"status":"unavailable","reason":"legacy","items":[],"omitted":None},
+            "large_detail":"detail"*2200},
+        "source_grounding":{"source_snapshot_status":"ok","drift_check_status":"match"},
+        "unknowns":{"runtime_execution":"not_established","whole_graph_completeness":"not_established"},
+        view:{"status":"observed","records":[{"record_index":0,
+            "nodes":[{"id":"call","kind":"call_expression","span":{"start":2,"end":7,"line":1,"end_line":1}}],
+            "relations":[{"kind":"callee_token","from":"call","to":"callee"}],
+            "runtime_execution":"not_performed"}],
+            "basis":{"primary_source":"sqlite_primary","primary_identity":"sqlite:"+"1"*64},
+            "record_count":1,"shown":1,"omitted":0},
+    }
+
+
+def _relation_brief_context(depth=2):
+    return {"policy":server._state_flow_brief_policy(),"title":"State Flow Brief",
+        "actions":server._supporting_context_actions("state_flow"),"source_depth":depth,
+        "max_items":1,"target_root":"C:/synthetic"}
+
+
+@pytest.mark.parametrize("view",["source_returned_callable_relations","source_impact_neighborhood","source_result_relations"])
+def test_relation_brief_prioritizes_complete_evidence_and_defers_whole_context(view):
+    from copy import deepcopy
+    row=_relation_brief_sample(view);before=deepcopy(row);context=_relation_brief_context()
+    wire=server._render_state_flow_focus_brief(row,project="MAIN",file="src/consumer.ts",symbol="Goal",context=context)
+    item=_focused_brief_item(wire)
+    assert _assert_focused_wire_meter(wire)["status"]=="pass"
+    assert item[view]==before[view] and item["source_grounding"]==before["source_grounding"]
+    assert item["unknowns"]==before["unknowns"] and row==before
+    detail=item["symbol_context"]["deferred_details"]
+    assert detail["status"]=="deferred_not_absent"
+    assert detail["fields"]==["large_detail","signals","unknown_lane"] and detail["field_count"]==3
+    assert "large_detail" not in item["symbol_context"] and "unknown_lane" not in item["symbol_context"]
+    assert {k:item["symbol_context"][k] for k in ("status","evidence_class","attribution")}=={
+        k:row["symbol_context"][k] for k in ("status","evidence_class","attribution")}
+    follow=detail["followup"]
+    assert follow=={"tool":"get_state_flow","arguments":{"project":"MAIN","file":"src/consumer.ts",
+        "symbol":"Goal","format":"machine","source_depth":2,"max_items":1,"target_root":"C:/synthetic"}}
+    # The retained source/primary roles stay whole, even when detail was unavailable.
+    assert "legacy" not in json.dumps(item["symbol_context"])
+    assert "deferred" in detail["rule"].lower()
+
+
+@pytest.mark.parametrize("case",["depth_one","nonselected","no_context","header_only"])
+def test_relation_brief_projection_preserves_inapplicable_context(case):
+    from copy import deepcopy
+    row=_relation_brief_sample();row["symbol_context"].pop("large_detail")
+    context=_relation_brief_context(1 if case=="depth_one" else 2)
+    if case=="nonselected":row["status"]="unavailable";row["source_binding"]="unavailable"
+    elif case=="no_context":row.pop("symbol_context")
+    elif case=="header_only":
+        row["symbol_context"]={k:row["symbol_context"][k] for k in ("status","evidence_class","attribution")}
+    before=deepcopy(row)
+    wire=server._render_state_flow_focus_brief(row,project="MAIN",file="src/consumer.ts",symbol="Goal",context=context)
+    assert _focused_brief_item(wire)==before==row
+
+
+@pytest.mark.parametrize("damage",["missing","type","mode","extra","fields_empty","fields_type","fields_duplicate","fields_entry","rule","format","max_items_missing","max_items_empty","max_items_type"])
+def test_relation_brief_policy_refuses_before_primary(monkeypatch,damage):
+    from copy import deepcopy
+    contract=deepcopy(server._agent_surface_contract());policy=contract["state_flow_brief_policy"]
+    spec=policy["focused_relation_brief_projection"]
+    if damage=="missing":policy.pop("focused_relation_brief_projection")
+    elif damage=="type":policy["focused_relation_brief_projection"]=[]
+    elif damage=="mode":spec["mode"]="future"
+    elif damage=="extra":spec["extra"]=True
+    elif damage=="fields_empty":spec["retained_symbol_fields"]=[]
+    elif damage=="fields_type":spec["retained_symbol_fields"]="status"
+    elif damage=="fields_duplicate":spec["retained_symbol_fields"]=["status","status"]
+    elif damage=="fields_entry":spec["retained_symbol_fields"]=[False]
+    elif damage=="rule":spec["detail_rule"]=" "
+    elif damage=="format":spec["detail_format"]="full"
+    elif damage=="max_items_missing":spec.pop("max_items_semantics")
+    elif damage=="max_items_empty":spec["max_items_semantics"]=" "
+    elif damage=="max_items_type":spec["max_items_semantics"]=[]
+    monkeypatch.setattr(server,"_agent_surface_contract",lambda:contract)
+    monkeypatch.setattr(server,"_raw_dir_for_target",lambda _root:Path("."))
+    monkeypatch.setattr(server,"_analysis_root_display",lambda *_args:"C:/synthetic")
+    monkeypatch.setattr(server,"_atlas_read",lambda *_args:pytest.fail("Invalid policy must precede primary read"))
+    wire=server.get_state_flow(file="src/consumer.ts",symbol="Goal",source_depth=2)
+    assert _assert_focused_wire_meter(wire)["status"]=="pass"
+    assert 'reason: "focus_relation_brief_policy_unavailable"' in wire
+    assert "context_omitted: true" in wire and _focused_brief_item(wire) is None
+
+
+@pytest.mark.parametrize("format,full",[("machine",False),("json",False),("brief",True)])
+def test_relation_brief_machine_and_json_keep_the_full_context(monkeypatch,format,full):
+    from copy import deepcopy
+    row=_relation_brief_sample();before=deepcopy(row);calls=[]
+    def focus(*args,**kwargs):
+        calls.append(kwargs)
+        return row
+    monkeypatch.setattr(server,"_raw_dir_for_target",lambda _root:Path("."))
+    monkeypatch.setattr(server,"_focused_state_flow",focus)
+    monkeypatch.setattr(server,"_project_state_flow_relation_brief",lambda *_args:pytest.fail("No brief projection"))
+    wire=server.get_state_flow(file="src/consumer.ts",symbol="Goal",source_depth=2,format=format,full=full)
+    assert json.loads(wire)==before==row
+    assert "brief_context" not in calls[0]
+
+
+@pytest.mark.parametrize("oversized",["relation","navigation"])
+def test_relation_brief_still_refuses_oversized_whole_evidence(oversized):
+    from copy import deepcopy
+    row=_relation_brief_sample()
+    if oversized=="relation":
+        row["source_returned_callable_relations"]["records"][0]["whole_fact"]="w"*30000
+    else:row["selector"]["file"]="x"*30000
+    before=deepcopy(row)
+    wire=server._render_state_flow_focus_brief(row,project="MAIN",file=row["selector"]["file"],
+        symbol="Goal",context=_relation_brief_context())
+    assert _assert_focused_wire_meter(wire)["status"]=="pass"
+    assert "focus_brief_packet_budget_exhausted" in wire and _focused_brief_item(wire) is None
+    assert row==before and "context_omitted: true" in wire
+
+
+
+@pytest.mark.parametrize("suffix", ["ts", "js"])
+@pytest.mark.parametrize("partitioned", [False, True])
+@pytest.mark.parametrize("form", ["explicit", "implicit"])
+def test_outer_parameter_native_mcp_route(returned_source_samples, implicit_source_samples, tmp_path, monkeypatch, suffix, partitioned, form):
+    from tools.core.atlas_io import AtlasRead
+    from tools.core.source_returned_callable_relations import VIEW
+    from tools.core.config import save_json_atomic
+    from tools.core.unmanaged_atomic_io import native_filesystem_path
+    owner = "Make" if form == "explicit" else "ImplicitMake"
+    sample = (returned_source_samples if form == "explicit" else implicit_source_samples)[suffix]
+    target = tmp_path / "target"
+    _atlas, raw, _namespace = _returned_native_route_fixture(sample, suffix, target, partitioned=partitioned)
+    native = server._atlas_read; native_metadata = AtlasRead.file_metadata
+    reads = []; metadata = []
+    def held_read(*args, **kwargs):
+        value = native(*args, **kwargs); reads.append(value.identity); return value
+    def held_metadata(self, project, rel):
+        metadata.append((project, rel)); return native_metadata(self, project, rel)
+    monkeypatch.setattr(server, "_atlas_read", held_read)
+    monkeypatch.setattr(AtlasRead, "file_metadata", held_metadata)
+    def query(fmt="machine", **kwargs):
+        reads.clear(); metadata.clear()
+        wire = server.get_state_flow(project="MAIN", file="factory."+suffix, symbol=owner,
+            target_root=str(target), max_items=1, format=fmt, **kwargs)
+        assert len(reads) == 1
+        assert all(metadata.count(key) == 1 for key in set(metadata))
+        assert server.context_budget_profile(wire, budget_tokens=server.DEFAULT_AGENT_PACKET_BUDGET_TOKENS)["status"] == "pass"
+        return (_focused_brief_item(wire) if fmt == "brief" else json.loads(wire)), wire
+    plain, plain_wire = query()
+    explicit, explicit_wire = query(source_depth=1)
+    assert plain_wire == explicit_wire and VIEW not in explicit
+    packet, machine_wire = query(source_depth=2)
+    assert packet[VIEW]["records"], packet
+    row = packet[VIEW]["records"][0]
+    assert row["outer_symbol"] == owner and row["parameter_name"] == "p"
+    assert row["source_parameter_binding_index"] == 0 and row["query_role"] == "selected_outer_owner"
+    roles = {node["id"]:node for node in row["nodes"]}
+    assert "target_callable" not in roles and "target_symbol" not in row
+    assert row["target_family"] == "outer_parameter"
+    assert ("lexical_outer_parameter_binding", "callee", "parameter_binding") in {
+        (edge["kind"], edge["from"], edge["to"]) for edge in row["relations"]}
+    assert not packet.get("source_impact_neighborhood", {}).get("records")
+    brief, brief_wire = query("brief", source_depth=2)
+    from tools.core.source_relation_projection import expand_relation_source_bases
+    assert expand_relation_source_bases(brief[VIEW]["records"][0]) == row
+    assert _assert_focused_wire_meter(brief_wire)["status"] == "pass"
+    prefix = _returned_route_evidence_prefix(tmp_path, "parameter_"+form+"_"+suffix+"_"+("partitioned" if partitioned else "inline"))
+    for label, wire in [("machine",machine_wire), ("brief",brief_wire)]:
+        Path(native_filesystem_path(str(prefix)+"_"+label+".txt")).write_bytes(wire.encode())
+    save_json_atomic(Path(str(prefix)+".json"), {
+        "scope":"authored synthetic native parser/Atlas/MCP; not target runtime or production pipeline",
+        "form":form, "suffix":suffix, "partitioned":partitioned, "record":row,
+        "machine_budget":server.context_budget_profile(machine_wire,budget_tokens=server.DEFAULT_AGENT_PACKET_BUDGET_TOKENS),
+        "brief_budget":server.context_budget_profile(brief_wire,budget_tokens=server.DEFAULT_AGENT_PACKET_BUDGET_TOKENS)})
+    source = target / ("factory."+suffix)
+    source.write_bytes(source.read_bytes()+b"\n// changed held source\n")
+    drifted, _ = query(source_depth=2)
+    assert not drifted.get(VIEW, {}).get("records")
+    assert server._raw_dir_for_target(str(target)) == raw
+
+
+
+from tools.tests.test_source_direct_call_witness import argument_samples
+
+
+@pytest.fixture(scope="module")
+def compact_argument_samples(tmp_path_factory):
+    from tools.tests.test_source_import_call_witness import _returned_native_samples
+    # Keep a compact complete-positive sibling beside the dense wire boundary.
+    # Both use the same native capture, SQLite admission and query path.
+    factory = ("const handler=7; const alias=handler;\n"
+        "function Order(fn){return function(){fn();};}\n"
+        "function UseOrder(){return Order(alias);}\n")
+    return _returned_native_samples(tmp_path_factory,factory,tag="argument-parameter-compact")
+
+
+@pytest.mark.parametrize("fixture_kind",["compact","dense"])
+@pytest.mark.parametrize("suffix",["ts","js"])
+@pytest.mark.parametrize("partitioned",[False,True])
+def test_argument_parameter_native_mcp_route(request,tmp_path,monkeypatch,suffix,partitioned,fixture_kind):
+    from tools.core.source_direct_call_contract import ARGUMENT_VIEW
+    from tools.core.config import save_json_atomic
+    from tools.core.unmanaged_atomic_io import native_filesystem_path
+    samples=request.getfixturevalue("compact_argument_samples" if fixture_kind=="compact" else "argument_samples")
+    target=tmp_path/"target"
+    _atlas,raw,_namespace=_returned_native_route_fixture(samples[suffix],suffix,target,partitioned=partitioned)
+    native=server._atlas_read;reads=[]
+    def held(*args,**kwargs):
+        result=native(*args,**kwargs);reads.append(result.identity);return result
+    monkeypatch.setattr(server,"_atlas_read",held)
+    import hashlib
+    from tools.core import source_reverse_same_file_relations as companion_owner
+    from tools.core.unmanaged_atomic_io import native_filesystem_path
+    native_companion=companion_owner.project_argument_parameter_companion
+    observations=[]
+    def observed_companion(*args,**kwargs):
+        section=native_companion(*args,**kwargs)
+        observations.append({k:section.get(k) for k in
+            ["status","reason","record_count","shown","omitted","visited_records","withheld_reasons"]})
+        return section
+    monkeypatch.setattr(companion_owner,"project_argument_parameter_companion",observed_companion)
+    attempt_prefix=_returned_route_evidence_prefix(tmp_path,"argument_parameter_attempt_"+fixture_kind+"_"+suffix+"_"+("partitioned" if partitioned else "inline"))
+    query_sequence=0
+    def query(fmt="machine",depth=2):
+        nonlocal query_sequence
+        query_sequence+=1
+        observations.clear()
+        reads.clear()
+        wire=server.get_state_flow(project="MAIN",file="factory."+suffix,symbol="Order",
+            target_root=str(target),max_items=1,format=fmt,source_depth=depth)
+        # Preserve the returned wire and stage metadata before any assertion.
+        path=str(attempt_prefix)+"_"+str(query_sequence)+"_"+fmt+"_depth"+str(depth)
+        Path(native_filesystem_path(path+".txt")).write_bytes(wire.encode())
+        packet=_focused_brief_item(wire) if fmt=="brief" else json.loads(wire)
+        base=packet.get("source_same_file_upstream_relations",{}) if isinstance(packet,dict) else {}
+        save_json_atomic(Path(path+".json"),{"format":fmt,"source_depth":depth,"primary_reads":len(reads),
+            "wire_sha256":hashlib.sha256(wire.encode()).hexdigest(),
+            "budget":server.context_budget_profile(wire,budget_tokens=server.DEFAULT_AGENT_PACKET_BUDGET_TOKENS),
+            "base_view":{k:base.get(k) for k in ["status","reason","record_count","shown","omitted"]},
+            "companion_present":ARGUMENT_VIEW in base,"companion_projection":observations.copy(),
+            "scope":"authored synthetic observation, not real target proof"})
+        assert len(reads)==1
+        assert server.context_budget_profile(wire,budget_tokens=server.DEFAULT_AGENT_PACKET_BUDGET_TOKENS)["status"]=="pass"
+        return packet,wire
+    plain,_=query(depth=1)
+    assert ARGUMENT_VIEW not in plain.get("source_same_file_upstream_relations",{})
+    assert "deferred_details" not in plain["symbol_context"]
+    packet,machine_wire=query();base=packet.get("source_same_file_upstream_relations",{})
+    details=packet["symbol_context"]["deferred_details"]
+    assert details["status"]=="deferred_not_absent"
+    assert details["followup"]["arguments"]["format"]=="json"
+    assert details["followup"]["arguments"]["source_depth"]==1
+    companion=base.get(ARGUMENT_VIEW,{})
+    assert companion.get("records"),packet
+    row=companion["records"][0]
+    assert row["returned_parameter_binding_index"]==(1 if fixture_kind=="dense" else 0)
+    assert row["formal_parameter_index"]==0
+    assert row["parent_call"]["record_index"]==base["records"][0]["record_index"]
+    assert row["parameter_name"]=="fn" and row["argument_name"]=="alias"
+    assert row["argument_index"]==0 and companion["argument_value_transfer"]=="not_established"
+    assert base["basis"]["primary"]["primary_identity"]==reads[0]
+    brief,brief_wire=query("brief")
+    brief_base=brief["source_same_file_upstream_relations"]
+    brief_companion=brief_base[ARGUMENT_VIEW]
+    from tools.core.source_relation_projection import expand_relation_source_bases
+    assert [expand_relation_source_bases(record) for record in brief_base["records"]]==base["records"]
+    if fixture_kind=="dense" and brief_companion.get("status")=="unavailable":
+        # A dense witness may be omitted when the unchanged wire budget refuses
+        # it. When it fits, require the exact same source record as machine.
+        assert brief_companion=={"status":"unavailable","reason":"argument_parameter_wire_budget",
+            "record_count":1,"shown":0,"omitted":1}
+    else:
+        assert brief_companion["status"]=="observed"
+        assert brief_companion["record_count"]==brief_companion["shown"]==1
+        assert brief_companion["omitted"]==0
+        assert [expand_relation_source_bases(record)
+                for record in brief_companion["records"]]==[row]
+    assert _assert_focused_wire_meter(brief_wire)["status"]=="pass"
+    prefix=_returned_route_evidence_prefix(tmp_path,"argument_parameter_"+fixture_kind+"_"+suffix+"_"+("partitioned" if partitioned else "inline"))
+    for label,wire in [("machine",machine_wire),("brief",brief_wire)]:
+        Path(native_filesystem_path(str(prefix)+"_"+label+".txt")).write_bytes(wire.encode())
+    save_json_atomic(Path(str(prefix)+".json"),{"scope":"authored synthetic native parser/Atlas/MCP only",
+        "fixture_kind":fixture_kind,"brief_companion_status":brief_companion["status"],
+        "record":row,"machine_budget":server.context_budget_profile(machine_wire,budget_tokens=server.DEFAULT_AGENT_PACKET_BUDGET_TOKENS),
+        "brief_budget":server.context_budget_profile(brief_wire,budget_tokens=server.DEFAULT_AGENT_PACKET_BUDGET_TOKENS)})
+    source=target/("factory."+suffix);source.write_bytes(source.read_bytes()+b"\n// drift\n")
+    drift,_=query()
+    assert not drift.get("source_same_file_upstream_relations",{}).get(ARGUMENT_VIEW,{}).get("records")
+    assert server._raw_dir_for_target(str(target))==raw
+
+
+@pytest.mark.parametrize("suffix",["ts","js"])
+def test_argument_parameter_optional_wire_preserves_prior_base(argument_samples,tmp_path,monkeypatch,suffix):
+    from copy import deepcopy
+    from tools.core.source_direct_call_contract import ARGUMENT_VIEW
+    target=tmp_path/"target"
+    _returned_native_route_fixture(argument_samples[suffix],suffix,target,partitioned=False)
+    native=server._state_flow_brief_policy
+    enabled=deepcopy(native());disabled=deepcopy(enabled)
+    disabled["source_impact"]["same_file_argument_parameter_companion"]["agent_rule"]=""
+    monkeypatch.setattr(server,"_state_flow_brief_policy",lambda:disabled)
+    kwargs=dict(project="MAIN",file="factory."+suffix,symbol="Order",target_root=str(target),
+                max_items=1,format="machine",source_depth=2)
+    old_wire=server.get_state_flow(**kwargs);old=json.loads(old_wire)
+    assert old["source_same_file_upstream_relations"]["records"]
+    size=server.context_budget_profile(old_wire,budget_tokens=server.DEFAULT_AGENT_PACKET_BUDGET_TOKENS)["estimated_tokens"]
+    monkeypatch.setattr(server,"DEFAULT_AGENT_PACKET_BUDGET_TOKENS",size+4)
+    monkeypatch.setattr(server,"_state_flow_brief_policy",lambda:enabled)
+    packet=json.loads(server.get_state_flow(**kwargs))
+    assert packet["source_same_file_upstream_relations"]["records"]==old["source_same_file_upstream_relations"]["records"]
+    assert not packet["source_same_file_upstream_relations"].get(ARGUMENT_VIEW,{}).get("records")
+
+
+@pytest.mark.parametrize("suffix",["ts","js"])
+def test_argument_parameter_legacy_fact_absence_is_not_absence_proof(argument_samples,tmp_path,suffix):
+    from copy import deepcopy
+    from tools.core.source_direct_call_contract import ARGUMENT_KEY,ARGUMENT_VIEW
+    sample=deepcopy(argument_samples[suffix])
+    for record in sample["atlas"]["MAIN"]["files"].values():
+        for symbol in record["symbols"]:symbol.pop(ARGUMENT_KEY,None)
+    target=tmp_path/"target"
+    _returned_native_route_fixture(sample,suffix,target,partitioned=False)
+    wire=server.get_state_flow(project="MAIN",file="factory."+suffix,symbol="Order",
+        target_root=str(target),max_items=1,format="machine",source_depth=2)
+    base=json.loads(wire)["source_same_file_upstream_relations"]
+    assert base["records"]
+    companion=base.get(ARGUMENT_VIEW,{})
+    assert not companion.get("records") and companion.get("status")!="observed"
+
+
+from tools.tests.test_source_direct_call_witness import compact_scoped_samples,compact_caller_parameter_samples,caller_parameter_samples
+
+
+def _scoped_route_query(target,tmp_path,*,symbol="makeHandler",fmt="machine",depth=2,label="scoped"):
+    from tools.core.config import save_json_atomic
+    from tools.core.unmanaged_atomic_io import native_filesystem_path
+    wire=server.get_state_flow(project="MAIN",file="factory.ts",symbol=symbol,
+        target_root=str(target),max_items=1,format=fmt,source_depth=depth)
+    import hashlib
+    occurrence=hashlib.sha256(str(tmp_path).encode("utf-8")).hexdigest()[:12]
+    prefix=_returned_route_evidence_prefix(tmp_path,label+"_"+occurrence+"_"+fmt+"_depth"+str(depth))
+    Path(native_filesystem_path(str(prefix)+".txt")).write_bytes(wire.encode())
+    packet=_focused_brief_item(wire) if fmt=="brief" else json.loads(wire)
+    meter=server.context_budget_profile(wire,budget_tokens=server.DEFAULT_AGENT_PACKET_BUDGET_TOKENS)
+    save_json_atomic(Path(str(prefix)+".json"),{"format":fmt,"depth":depth,"budget":meter,
+        "scope":"authored synthetic native parser/SQLite/MCP only","packet":packet})
+    assert meter["status"]=="pass",str(prefix)
+    return packet
+
+
+@pytest.mark.parametrize("partitioned",[False,True])
+def test_scoped_method_native_mcp_route(compact_scoped_samples,tmp_path,monkeypatch,partitioned):
+    target=tmp_path/"target"
+    _atlas,raw,_namespace=_returned_native_route_fixture(compact_scoped_samples["ts"],"ts",target,partitioned=partitioned)
+    native=server._atlas_read;reads=[]
+    def held(*args,**kwargs):
+        row=native(*args,**kwargs);reads.append((row.source,row.identity));return row
+    monkeypatch.setattr(server,"_atlas_read",held)
+    plain=_scoped_route_query(target,tmp_path,depth=1)
+    assert "scoped_method_calls" not in plain.get("source_returned_callable_relations",{})
+    for fmt in ["machine","brief"]:
+        reads.clear()
+        packet=_scoped_route_query(target,tmp_path,fmt=fmt)
+        assert len(reads)==1 and reads[0][0]=="sqlite_primary"
+        parent=packet.get("source_returned_callable_relations",{})
+        scoped=parent.get("scoped_method_calls",{})
+        assert scoped.get("records"),{"parent_status":parent.get("status"),"scoped":scoped}
+        record=scoped["records"][0]
+        assert record["argument_binding"]["status"]=="observed"
+        assert scoped["basis"]["primary_identity"]==reads[0][1]
+        for row in scoped["records"]:
+            ids={node["id"] for node in row["nodes"]}
+            assert all(edge["from"] in ids and edge["to"] in ids for edge in row["relations"])
+    source=target/"factory.ts";source.write_bytes(source.read_bytes()+b"\n// drift\n")
+    drift=_scoped_route_query(target,tmp_path,label="scoped_drift")
+    assert not drift.get("source_returned_callable_relations",{}).get("scoped_method_calls",{}).get("records")
+    assert server._raw_dir_for_target(str(target))==raw
+
+
+def test_scoped_method_dense_wire_is_honest(caller_parameter_samples,tmp_path):
+    target=tmp_path/"target"
+    _returned_native_route_fixture(caller_parameter_samples["ts"],"ts",target,partitioned=False)
+    packet=_scoped_route_query(target,tmp_path,symbol="Make",fmt="brief",label="scoped_dense")
+    parent=packet.get("source_returned_callable_relations",{})
+    scoped=parent.get("scoped_method_calls")
+    if scoped is not None:
+        assert scoped["status"] in ("partial","unavailable","observed")
+        for row in scoped.get("records",[]):
+            ids={node["id"] for node in row["nodes"]}
+            assert all(edge["from"] in ids and edge["to"] in ids for edge in row["relations"])
+        if not scoped.get("records"):
+            assert scoped.get("reason") and "omitted" in scoped
+    else:
+        assert "scoped" in json.dumps(packet.get("next_action",{})).lower() or parent.get("status")=="unavailable"
+
+
+def test_caller_parameter_native_mcp_route(compact_caller_parameter_samples,tmp_path):
+    from tools.core.source_direct_call_contract import ARGUMENT_VIEW
+    target=tmp_path/"target"
+    _returned_native_route_fixture(compact_caller_parameter_samples["ts"],"ts",target,partitioned=False)
+    for fmt in ["machine","brief"]:
+        packet=_scoped_route_query(target,tmp_path,fmt=fmt,label="caller_parameter")
+        view=packet.get("source_same_file_upstream_relations",{}).get(ARGUMENT_VIEW,{})
+        assert view.get("records"),{"argument_view":view}
+        row=view["records"][0];nodes={n["id"]:n for n in row["nodes"]}
+        assert nodes["argument_declaration"]["kind"]=="parameter_declaration"
+        assert view["argument_value_transfer"]=="not_established"
+
+
+def _qualified_basis_brief_record():
+    from tools.core.source_relation_projection import source_relation_record
+    nodes = {f"role{i}":("identifier_reference",{"start":10+i*2,"end":11+i*2,"line":2,"end_line":2})
+             for i in range(14)}
+    basis = {"target_ref":"MAIN::src/feature_with_long_descriptive_name.ts",
+             "source_hash":"a"*64,"ast_contract_version":"ast-source-v1"}
+    record = source_relation_record(3,nodes,[("associated_source",f"role{i}",f"role{i+1}") for i in range(13)],
+                                    endpoint_basis={key:basis for key in nodes})
+    record.update(argument_binding={"status":"observed","argument_index":0,"formal_parameter_index":0,
+                  "returned_parameter_binding_index":3},source_method_ordinal=7)
+    return record
+
+
+def _basis_brief_sample(path):
+    from copy import deepcopy
+    row = _relation_brief_sample()
+    row.pop("source_returned_callable_relations")
+    parent = row
+    for key in path[:-1]: parent = parent.setdefault(key,{})
+    parent[path[-1]] = {"status":"partial","record_count":2,"shown":1,"omitted":1,
+        "records":[_qualified_basis_brief_record()],
+        "basis":{"primary_identity":"sqlite:"+"c"*64,"primary_source":"sqlite_primary"},
+        "unknowns":{"invocation":"not_established"}}
+    return row
+
+
+BASIS_BRIEF_PATHS = server._state_flow_brief_policy()["focused_relation_source_basis_projection"]["view_paths"]
+
+
+@pytest.mark.parametrize("path",BASIS_BRIEF_PATHS)
+def test_source_basis_brief_declared_views_preserve_complete_paths(path):
+    from copy import deepcopy
+    from tools.core.source_relation_projection import expand_relation_source_bases
+    row = _basis_brief_sample(path);before = deepcopy(row)
+    wire = server._render_state_flow_focus_brief(row,project="MAIN",file="src/consumer.ts",
+        symbol="Goal",context=_relation_brief_context())
+    item = _focused_brief_item(wire)
+    assert _assert_focused_wire_meter(wire)["status"] == "pass"
+    leaf, original = item, before
+    for key in path: leaf, original = leaf[key], original[key]
+    assert leaf["records"][0]["basis_format"] == "record_local_source_bases_v1"
+    assert expand_relation_source_bases(leaf["records"][0]) == original["records"][0]
+    assert {k:v for k,v in leaf.items() if k!="records"} == {k:v for k,v in original.items() if k!="records"}
+    assert "relation_basis_rule:" in wire and row == before
+
+
+@pytest.mark.parametrize("damage",["missing","type","mode","scope","empty","duplicate","path_type","segment","rule","extra"])
+def test_source_basis_brief_policy_refuses_before_primary(monkeypatch,damage):
+    from copy import deepcopy
+    contract = deepcopy(server._agent_surface_contract())
+    policy = contract["state_flow_brief_policy"]
+    spec = policy["focused_relation_source_basis_projection"]
+    if damage == "missing": policy.pop("focused_relation_source_basis_projection")
+    elif damage == "type": policy["focused_relation_source_basis_projection"] = []
+    elif damage == "mode": spec["mode"] = "future"
+    elif damage == "scope": spec["scope"] = "all_formats"
+    elif damage == "empty": spec["view_paths"] = []
+    elif damage == "duplicate": spec["view_paths"].append(spec["view_paths"][0])
+    elif damage == "path_type": spec["view_paths"] = ["source_returned_callable_relations"]
+    elif damage == "segment": spec["view_paths"] = [["../not_a_key"]]
+    elif damage == "rule": spec["reference_rule"] = " "
+    else: spec["extra"] = True
+    monkeypatch.setattr(server,"_agent_surface_contract",lambda:contract)
+    monkeypatch.setattr(server,"_raw_dir_for_target",lambda _root:Path("."))
+    monkeypatch.setattr(server,"_analysis_root_display",lambda *_args:"C:/synthetic")
+    monkeypatch.setattr(server,"_atlas_read",lambda *_args:pytest.fail("Invalid new policy must precede primary"))
+    wire = server.get_state_flow(file="src/consumer.ts",symbol="Goal",source_depth=2,format="brief")
+    assert _assert_focused_wire_meter(wire)["status"] == "pass"
+    assert "focus_source_basis_brief_policy_unavailable" in wire and _focused_brief_item(wire) is None
+
+
+@pytest.mark.parametrize("format,depth", [("machine",2),("json",2),("machine",1),("brief",1)])
+def test_source_basis_brief_keeps_other_query_formats_inline(monkeypatch,format,depth):
+    from copy import deepcopy
+    row = _basis_brief_sample(["source_returned_callable_relations"])
+    row["symbol_context"].pop("large_detail");before = deepcopy(row)
+    monkeypatch.setattr(server,"_raw_dir_for_target",lambda _root:Path("."))
+    monkeypatch.setattr(server,"_focused_state_flow",lambda *_args,**_kwargs:row)
+    monkeypatch.setattr(server,"_focused_relation_source_basis_policy",
+                        lambda *_args:pytest.fail("No source-basis brief policy in other paths"))
+    wire = server.get_state_flow(file="src/consumer.ts",symbol="Goal",source_depth=depth,format=format)
+    item = _focused_brief_item(wire) if format=="brief" else json.loads(wire)
+    assert item == before == row
+
+
+@pytest.mark.parametrize("case",["invalid_record","dense_record","work_limit"])
+def test_source_basis_brief_unavailable_is_whole_and_truthful(case):
+    from copy import deepcopy
+    row = _basis_brief_sample(["source_returned_callable_relations"])
+    context = _relation_brief_context()
+    record = row["source_returned_callable_relations"]["records"][0]
+    if case=="invalid_record": record["nodes"][0]["basis"]["source_hash"]="bad"
+    elif case=="dense_record": record["unknown_whole_metadata"]="x"*30000
+    else: context["policy"]["focus_scan_limit"]=1
+    before=deepcopy(row)
+    wire=server._render_state_flow_focus_brief(row,project="MAIN",file="src/consumer.ts",symbol="Goal",context=context)
+    assert _assert_focused_wire_meter(wire)["status"]=="pass"
+    assert "context_omitted: true" in wire and _focused_brief_item(wire) is None and row==before
+
+
+def test_source_basis_brief_probe_and_final_share_captured_projection_without_io(monkeypatch):
+    from copy import deepcopy
+    row=_basis_brief_sample(["source_returned_callable_relations"]);before=deepcopy(row)
+    context=_relation_brief_context()
+    context["source_basis_projection"]=server._focused_relation_source_basis_policy(context["policy"])
+    monkeypatch.setattr(server,"_focused_relation_source_basis_policy",lambda *_args:pytest.fail("No policy reload"))
+    monkeypatch.setattr(server,"_atlas_read",lambda *_args:pytest.fail("No primary reacquisition"))
+    probe=server._render_state_flow_focus_brief(row,project="MAIN",file="src/consumer.ts",symbol="Goal",context=context,fit=False)
+    final=server._render_state_flow_focus_brief(row,project="MAIN",file="src/consumer.ts",symbol="Goal",context=context)
+    assert probe==final and row==before
+    assert _assert_focused_wire_meter(final)["status"]=="pass"
+
+
+def _parameter_use_brief_sample():
+    from tools.tests.test_source_call_relation_projection import parameter_use_frame,parameter_use_project
+    f=parameter_use_frame(limit=1)
+    view=parameter_use_project(f)
+    assert view["shown"]==1,view
+    row=_relation_brief_sample()
+    row["source_returned_callable_relations"]=f["returned"]
+    f["returned"]["parameter_use_paths"]=view
+    return row
+
+
+@pytest.mark.parametrize("field",["scoped_method_calls","parameter_use_paths"])
+@pytest.mark.parametrize("damage",["valid","missing","impact_type","companion_type","type","extra",
+    "field","scope","row","work","rule","rule_type"])
+def test_parameter_use_optional_companion_policy_is_exact_and_shared(field,damage):
+    from copy import deepcopy
+    policy=deepcopy(server._state_flow_brief_policy())
+    companion=policy["source_impact"]["returned_callable_companion"];spec=companion[field]
+    if damage=="missing":companion.pop(field)
+    elif damage=="impact_type":policy["source_impact"]=["invalid"]
+    elif damage=="companion_type":policy["source_impact"]["returned_callable_companion"]=["invalid"]
+    elif damage=="type":companion[field]=[]
+    elif damage=="extra":spec["extra"]=True
+    elif damage=="field":spec["field"]="other"
+    elif damage=="scope":spec["query_scope"]="overview"
+    elif damage=="row":spec["row_limit_source"]="new_limit"
+    elif damage=="work":spec["work_budget_source"]="separate_budget"
+    elif damage=="rule":spec["agent_rule"]=" "
+    elif damage=="rule_type":spec["agent_rule"]=True
+    actual=server._focused_returned_companion_policy(policy,field)
+    assert (actual==spec) if damage=="valid" else actual is None
+
+
+@pytest.mark.parametrize("depth",[1,2])
+def test_parameter_use_brief_reference_closure_and_independent_kinds(depth):
+    from copy import deepcopy
+    from tools.core.source_relation_projection import expand_relation_source_bases
+    row=_parameter_use_brief_sample();row["symbol_context"].pop("large_detail");before=deepcopy(row)
+    wire=server._render_state_flow_focus_brief(row,project="MAIN",file="factory.ts",symbol="make",
+        context=_relation_brief_context(depth))
+    assert _assert_focused_wire_meter(wire)["status"]=="pass"
+    item=_focused_brief_item(wire);returned=item["source_returned_callable_relations"]
+    links=returned["parameter_use_paths"]["records"]
+    for link in links:
+        supplied=expand_relation_source_bases(returned["scoped_method_calls"]["records"][link["supplied"]["record_index"]])
+        use=expand_relation_source_bases(returned["records"][link["use"]["record_index"]])
+        a={n["id"]:n for n in use["nodes"]};b={n["id"]:n for n in supplied["nodes"]}
+        assert a[link["use"]["formal_node"]]==b[link["supplied"]["formal_node"]]
+        assert a["parameter_binding"]["kind"]=="declaration_binding"
+        assert b["parameter_binding"]["kind"]=="parameter_binding"
+        assert supplied==before["source_returned_callable_relations"]["scoped_method_calls"]["records"][0]
+        assert use==before["source_returned_callable_relations"]["records"][0]
+    assert row==before
+
+
+@pytest.mark.parametrize("format,depth",[("machine",2),("json",2),("machine",1),("brief",1)])
+def test_parameter_use_transport_preserves_held_value_without_new_reads(monkeypatch,format,depth):
+    from copy import deepcopy
+    row=_parameter_use_brief_sample();row["symbol_context"].pop("large_detail");before=deepcopy(row)
+    monkeypatch.setattr(server,"_raw_dir_for_target",lambda _root:Path("."))
+    monkeypatch.setattr(server,"_focused_state_flow",lambda *_a,**_k:row)
+    monkeypatch.setattr(server,"_atlas_read",lambda *_a:pytest.fail("No extra primary read in transport"))
+    wire=server.get_state_flow(file="factory.ts",symbol="make",source_depth=depth,format=format)
+    item=_focused_brief_item(wire) if format=="brief" else json.loads(wire)
+    assert item==before==row
+
+
+def test_parameter_use_dense_wire_retains_no_dangling_reference():
+    from copy import deepcopy
+    row=_parameter_use_brief_sample()
+    row["source_returned_callable_relations"]["parameter_use_paths"]["records"][0]["large_detail"]="x"*30000
+    before=deepcopy(row)
+    wire=server._render_state_flow_focus_brief(row,project="MAIN",file="factory.ts",symbol="make",
+        context=_relation_brief_context())
+    assert _assert_focused_wire_meter(wire)["status"]=="pass"
+    assert _focused_brief_item(wire) is None and "context_omitted: true" in wire
+    assert row==before
+
+
+@pytest.mark.parametrize("damage",["valid","missing","empty","type","duplicate","reverse","unknown","path","extra","id_type","row_type"])
+def test_parameter_providers_closed_central_descriptor(damage):
+    from copy import deepcopy
+    policy=deepcopy(server._state_flow_brief_policy())
+    spec=policy["source_impact"]["returned_callable_companion"]["parameter_use_paths"]
+    providers=spec["supply_providers"]
+    if damage=="missing":spec.pop("supply_providers")
+    elif damage=="empty":spec["supply_providers"]=[]
+    elif damage=="type":spec["supply_providers"]="ordinary_same_file"
+    elif damage=="duplicate":providers[1]=deepcopy(providers[0])
+    elif damage=="reverse":providers.reverse()
+    elif damage=="unknown":providers[1]["id"]="target_injected"
+    elif damage=="path":providers[1]["view_path"]=["source_returned_callable_relations"]
+    elif damage=="extra":providers[1]["callable"]="untrusted_code"
+    elif damage=="id_type":providers[1]["id"]=[]
+    elif damage=="row_type":providers[1]=[]
+    result=server._focused_returned_companion_policy(policy,"parameter_use_paths")
+    assert result is spec if damage=="valid" else result is None
+
+
+@pytest.mark.parametrize("dense",[False,True])
+def test_parameter_providers_brief_keeps_transitive_ordinary_parent_closure(dense):
+    from copy import deepcopy
+    from tools.tests.test_source_call_relation_projection import ordinary_parameter_use_frame,ordinary_parameter_use_project
+    from tools.core.source_relation_projection import expand_relation_source_bases
+    f=ordinary_parameter_use_frame(limit=2);paths=ordinary_parameter_use_project(f,providers=("ordinary_same_file",))
+    assert paths["shown"]==1,paths
+    f["returned"]["parameter_use_paths"]=paths
+    row=_relation_brief_sample();row["symbol_context"].pop("large_detail");row.update(f["focus"])
+    if dense:paths["records"][0]["large_detail"]="x"*30000
+    before=deepcopy(row)
+    wire=server._render_state_flow_focus_brief(row,project="MAIN",file="factory.ts",symbol="make",context=_relation_brief_context())
+    assert _assert_focused_wire_meter(wire)["status"]=="pass"
+    item=_focused_brief_item(wire)
+    if dense:assert item is None
+    else:
+        returned=item["source_returned_callable_relations"];path=returned["parameter_use_paths"]["records"][0]
+        supply=item
+        for key in path["supplied"]["view"].split("."):supply=supply[key]
+        supply=expand_relation_source_bases(supply["records"][path["supplied"]["record_index"]])
+        base=item["source_same_file_upstream_relations"]["records"][supply["parent_call"]["record_index"]]
+        use=expand_relation_source_bases(returned["records"][path["use"]["record_index"]])
+        assert base["record_index"]==supply["parent_call"]["record_index"]
+        assert next(n for n in supply["nodes"] if n["id"]=="parameter_declaration")==next(n for n in use["nodes"] if n["id"]=="parameter_declaration")
+    assert row==before
+
+
+@pytest.mark.parametrize("format,depth",[("machine",2),("json",2),("machine",1),("brief",1)])
+def test_parameter_providers_ordinary_transport_keeps_canonical_value(monkeypatch,format,depth):
+    from tools.tests.test_source_call_relation_projection import ordinary_parameter_use_frame,ordinary_parameter_use_project
+    f=ordinary_parameter_use_frame(limit=1)
+    f["returned"]["parameter_use_paths"]=ordinary_parameter_use_project(f,providers=("ordinary_same_file",))
+    row=_relation_brief_sample();row["symbol_context"].pop("large_detail");row.update(f["focus"])
+    monkeypatch.setattr(server,"_raw_dir_for_target",lambda _root:Path("."))
+    monkeypatch.setattr(server,"_focused_state_flow",lambda *_a,**_k:row)
+    monkeypatch.setattr(server,"_atlas_read",lambda *_a:pytest.fail("No new primary read in transport"))
+    wire=server.get_state_flow(file="factory.ts",symbol="make",source_depth=depth,format=format)
+    item=_focused_brief_item(wire) if format=="brief" else json.loads(wire)
+    assert item==row
+
+
+
+@pytest.mark.parametrize("damage",["valid","missing","extra","scope","field","rule"])
+def test_import_argument_descriptor_is_closed_and_executable(damage):
+    from copy import deepcopy
+    policy=deepcopy(server._state_flow_brief_policy())
+    impact=policy["source_impact"];spec=impact["imported_argument_parameter_companion"]
+    if damage=="missing":impact.pop("imported_argument_parameter_companion")
+    elif damage=="extra":spec["callable"]="untrusted"
+    elif damage=="scope":spec["query_scope"]="all"
+    elif damage=="field":spec["field"]="arbitrary"
+    elif damage=="rule":spec["agent_rule"]=""
+    assert (server._focused_import_argument_policy(policy) is spec) if damage=="valid" else server._focused_import_argument_policy(policy) is None
+
+
+@pytest.mark.parametrize("damage",["none","missing","reordered","wrong_path"])
+def test_workspace_parameter_provider_is_registered_last_without_relabeling_legacy(damage):
+    from copy import deepcopy
+    from tools.mcp import server
+    policy=deepcopy(server._state_flow_brief_policy())
+    spec=policy["source_impact"]["returned_callable_companion"]["parameter_use_paths"]
+    providers=spec["supply_providers"]
+    assert providers[-1]["id"]=="workspace_imported_inline_arrow"
+    assert [r["id"] for r in providers[:-1]]==["scoped_returned_method","ordinary_same_file","imported_inline_arrow"]
+    if damage=="missing":providers[-1].pop("view_path")
+    elif damage=="reordered":providers[-2],providers[-1]=providers[-1],providers[-2]
+    elif damage=="wrong_path":providers[-1]["view_path"]=["source_upstream_relations","argument_parameter_companion"]
+    assert (server._focused_returned_companion_policy(policy,"parameter_use_paths") is not None)==(damage=="none")
+
+
+@pytest.mark.parametrize("case", ["compact","stable","changed","work","shape","missing_policy","wrong_scope","same_node_ids"])
+def test_exact_caller_machine_presentation(case):
+    from copy import deepcopy
+    from tools.core.source_relation_projection import expand_relation_source_bases
+    policy=deepcopy(server._state_flow_brief_policy())
+    packet=_basis_brief_sample(["source_returned_callable_relations"])
+    packet["visited_records"]=0
+    context={"policy":policy,"source_depth":1,"max_items":1}
+    projection=server._focused_relation_brief_projection_policy(policy)
+    if case=="work":policy["focus_scan_limit"]=0
+    if case=="shape":packet["source_returned_callable_relations"]["records"][0]["nodes"][0]["basis"]["source_hash"]="bad"
+    if case=="missing_policy":policy.pop("focused_relation_source_basis_projection")
+    if case=="wrong_scope":
+        policy["focused_relation_source_basis_projection"]["scope"]="unknown"
+    if case=="same_node_ids":
+        packet["source_returned_callable_relations"]["records"]*=2
+    before=deepcopy(packet)
+    owner=server._FocusedRelationMachinePresentation(policy,context,projection)
+    value=owner.render(packet)
+    if case in {"work","shape","missing_policy","wrong_scope"}:
+        assert value is None and owner.reason
+        assert packet["visited_records"]<=policy["focus_scan_limit"]
+        return
+    records=value["source_returned_callable_relations"]["records"]
+    assert all(expand_relation_source_bases(r)==old for r,old in zip(records,before["source_returned_callable_relations"]["records"]))
+    after=deepcopy(packet);cost=owner.work_charged
+    if case=="stable":
+        assert owner.render(packet) is value and owner.work_charged==cost
+    if case=="changed":
+        packet["next_action"]="Changed held packet"
+        value=owner.render(packet)
+        assert value["next_action"]==packet["next_action"] and owner.work_charged>cost
+    if case=="compact":
+        assert records[0]["basis_format"]=="record_local_source_bases_v1"
+    before["visited_records"]=after["visited_records"]
+    assert after==before
+
+
+@pytest.mark.parametrize("damage", ["missing","extra","version","provider","field","projection"])
+def test_exact_caller_output_policy(damage):
+    from copy import deepcopy
+    policy=deepcopy(server._state_flow_brief_policy())
+    spec=policy["source_impact"]["exact_caller_output"]
+    assert server._focused_exact_caller_output_policy(policy)
+    if damage=="missing":policy["source_impact"].pop("exact_caller_output")
+    elif damage=="extra":spec["extra"]=True
+    elif damage=="projection":spec["projection_policy"]="other"
+    else:spec[damage]="other"
+    assert server._focused_exact_caller_output_policy(policy) is None
+
+
+@pytest.mark.parametrize("damage",["missing","version","query_scope"])
+def test_source_paths_policy_uses_exact_central_descriptor(damage):
+    from copy import deepcopy
+    policy=deepcopy(server._state_flow_brief_policy())
+    assert server._focused_source_paths_policy(policy)
+    if damage=="missing":policy["source_impact"].pop("source_paths")
+    else:policy["source_impact"]["source_paths"][damage]="other"
+    assert server._focused_source_paths_policy(policy) is None
+
+
+@pytest.mark.parametrize("case",["telemetry","wire_rollback","work_rollback"])
+def test_machine_optional_projection_preserves_older_value(case):
+    from copy import deepcopy
+    policy=deepcopy(server._state_flow_brief_policy())
+    packet=_basis_brief_sample(["source_returned_callable_relations"])
+    packet["visited_records"]=0
+    owner=server._FocusedRelationMachinePresentation(policy,{"policy":policy,"source_depth":1,"max_items":1},
+        server._focused_relation_brief_projection_policy(policy))
+    base=deepcopy(owner.render(packet));cost=owner.work_charged
+    if case=="telemetry":
+        packet["visited_records"]+=3
+        value=owner.render(packet)
+        assert owner.work_charged==cost
+    else:
+        packet["optional_source_navigation"]={"reason":"x"*40000}
+        if case=="work_rollback":policy["focus_scan_limit"]=packet["visited_records"]
+        trial=owner.render(packet,optional=True)
+        assert trial is None if case=="work_rollback" else trial["optional_source_navigation"]
+        packet.pop("optional_source_navigation")
+        value=owner.render(packet)
+        assert owner.reason is None
+    base["visited_records"]=packet["visited_records"]
+    assert value==base
+
+
+@pytest.mark.parametrize("damage",["missing","version","view"])
+def test_outgoing_source_paths_exact_policy_descriptor(damage):
+    from copy import deepcopy
+    policy=deepcopy(server._state_flow_brief_policy())
+    assert server._focused_outgoing_paths_policy(policy)
+    if damage=="missing":policy["source_impact"].pop("outgoing_source_paths")
+    else:policy["source_impact"]["outgoing_source_paths"][damage]="other"
+    assert server._focused_outgoing_paths_policy(policy) is None
+
+
+@pytest.mark.parametrize("case",["second_wire","second_work"])
+def test_optional_second_family_keeps_current_safe_parameter_map(case):
+    from copy import deepcopy
+    policy=deepcopy(server._state_flow_brief_policy())
+    packet=_basis_brief_sample(["source_returned_callable_relations"]);packet["visited_records"]=0
+    owner=server._FocusedRelationMachinePresentation(policy,{"policy":policy,"source_depth":1,"max_items":1},
+        server._focused_relation_brief_projection_policy(policy))
+    owner.render(packet);assert owner.begin_optional(packet)
+    packet["source_impact_neighborhood"]={"source_paths":{"version":"qualified_source_impact_paths_v1",
+        "records":[{"path_ref":{"view":"source_returned_callable_relations.parameter_use_paths","record_index":0}}]}}
+    first=deepcopy(owner.render(packet,optional=True))
+    assert owner.begin_optional(packet)
+    packet["source_impact_neighborhood"]["outgoing_source_paths"]={"reason":"x"*40000}
+    if case=="second_work":policy["focus_scan_limit"]=packet["visited_records"]
+    trial=owner.render(packet,optional=True)
+    if case=="second_work":assert trial is None and owner.reason is None
+    else:assert trial["source_impact_neighborhood"]["outgoing_source_paths"]
+    packet["source_impact_neighborhood"].pop("outgoing_source_paths")
+    restored=owner.render(packet)
+    first["visited_records"]=packet["visited_records"]
+    assert restored==first and restored["source_impact_neighborhood"]["source_paths"]["records"]
+
+
+def _selected_dependency_atlas(route):
+    from copy import deepcopy
+    atlas = _local_arrow_focus_atlas()
+    files = atlas["MAIN"]["files"]
+    caller = files["caller.ts"]
+    root = caller["symbols"][0]
+    reference = deepcopy(root["dependency_imports"][0])
+    noise = {"source": "./unrelated", "localName": "noise", "importedName": "noise", "kind": "named"}
+    root["dependency_imports"].insert(0, noise)
+    caller["import_records"].insert(0, {"raw_source": "./unrelated", "source": "not-indexed.ts",
+        "name": "noise", "kind": "named", "scope": "top_level"})
+    if route != "local":
+        root["local_arrow_import_call_evidence"]["records"] = []
+        root["import_call_evidence"]["calls"] = [
+            {**reference, "member": None, "optional": False, "line": 5, "end_line": 5}]
+    if route == "second":
+        target = files["adapter.ts"]
+        symbol = target["symbols"][0]
+        next_ref = {"source": "./next", "localName": "nextCall", "importedName": "nextCall", "kind": "named"}
+        target["import_records"] = [deepcopy(caller["import_records"][0]),
+            {"raw_source": "./next", "source": "next.ts", "name": "nextCall", "kind": "named", "scope": "top_level"}]
+        symbol["dependency_imports"] = [noise, next_ref]
+        symbol["import_call_evidence"] = {**deepcopy(root["import_call_evidence"]),
+            "calls": [{**next_ref, "member": None, "optional": False, "line": 1, "end_line": 1}]}
+        files["next.ts"] = {"hash": "c" * 64, "symbols": [{"name": "nextCall", "type": "Function",
+            "exported": True, "export_kind": "named", "start": 1, "end": 8, "line": 1, "end_line": 1}]}
+    return atlas
+
+
+@pytest.mark.parametrize("route", ["direct", "local", "second"])
+@pytest.mark.parametrize("damage", ["none", "reverse_noise", "missing_module", "duplicate_module",
+    "type_only", "wrong_target", "duplicate_export", "reexport", "not_exported", "duplicate_call",
+    "namespace", "small_budget"])
+def test_selected_call_dependencies_ignore_only_display_prefix(route, damage):
+    from copy import deepcopy
+    atlas = _selected_dependency_atlas(route)
+    files = atlas["MAIN"]["files"];record = files["caller.ts"];root = record["symbols"][0]
+    module = record["import_records"][1]
+    if damage == "reverse_noise": root["dependency_imports"].reverse()
+    elif damage == "missing_module": record["import_records"].pop()
+    elif damage == "duplicate_module": record["import_records"].append(deepcopy(module))
+    elif damage == "type_only": module["kind"] = "type"
+    elif damage == "wrong_target": module["source"] = "missing.ts"
+    elif damage == "duplicate_export": files["adapter.ts"]["symbols"] *= 2
+    elif damage == "reexport": files["adapter.ts"]["symbols"][0]["type"] = "ReExportedSymbol"
+    elif damage == "not_exported": files["adapter.ts"]["symbols"][0]["exported"] = False
+    elif damage == "duplicate_call":
+        if route == "local":
+            call = deepcopy(root["local_arrow_import_call_evidence"]["records"][0])
+            for role in ["call", "callee"]:
+                call["spans"][role]["start"] += 10;call["spans"][role]["end"] += 10
+            root["local_arrow_import_call_evidence"]["records"].append(call)
+        else:root["import_call_evidence"]["calls"] *= 2
+    elif damage == "namespace":
+        if route == "local":
+            root["local_arrow_import_call_evidence"]["records"][0]["kind"] = "namespace"
+        else:
+            call=root["import_call_evidence"]["calls"][0]
+            call.update(kind="namespace", importedName="*", member="load")
+            module.update(kind="namespace", name="read")
+    result = _state_focus(atlas, file="caller.ts", symbol="Outer",
+                          max_items=2 if damage == "duplicate_call" else 1,
+                          scan_limit=8 if damage == "small_budget" else 2000)
+    lane = result.get("local_arrow_import_callees" if route == "local" else "direct_callees", {})
+    positive = damage in {"none", "reverse_noise", "duplicate_call"} or (damage == "namespace" and route != "local")
+    candidates=[x for x in lane.get("items", []) if x.get("status") == "target_candidate"]
+    if positive:
+        assert len(candidates) == (2 if damage == "duplicate_call" else 1), result
+        assert all(x["target"]["atlas_ref"] == "MAIN::adapter.ts" for x in candidates)
+        if damage != "reverse_noise":assert result["import_candidates"]["items"][0]["source"] == "./unrelated"
+        if route == "local":
+            assert all(x["lexical_owner"] == "handleTable" and x["outer_callable_execution"] == "not_established" for x in candidates)
+        if route == "second":
+            context=lane["target_symbol_contexts"][0]
+            assert context["outbound_calls"]["items"][0]["target"]["atlas_ref"] == "MAIN::next.ts"
+    else:assert not candidates, result
+    assert result["visited_records"] <= (8 if damage == "small_budget" else 2000)
+
+
+@pytest.mark.parametrize("budget", [0, 1, 2, 3, 4, 5])
+def test_selected_dependency_incomplete_group_never_promotes_prefix(budget):
+    from tools.core.state_flow import _focus_selected_import_candidates
+    record = {"import_records": [
+        {"raw_source": "./one", "source": "one.ts", "name": "one", "kind": "named", "scope": "top_level"},
+        {"raw_source": "./two", "source": "two.ts", "name": "two", "kind": "named", "scope": "top_level"}]}
+    refs=[{"source":"./"+name,"localName":name,"importedName":name,"kind":"named"} for name in ["one","two"]]
+    result=_focus_selected_import_candidates(record,refs,{"one.ts":[{}],"two.ts":[{}]},budget)
+    assert result["status"] != "observed" and not result["items"]
+    assert result["visited_records"] <= budget
+
+
+@pytest.mark.parametrize("case", ["one","two","prior","compact","duplicate","unicode","empty","short",
+    "missing","bad_key","bad_labels","empty_keys"])
+def test_navigation_notice_uses_actual_inventory_and_nonexpanding_slot(case):
+    from copy import deepcopy
+    previous="Inspect bounded native source evidence before any edit. " * 3
+    labels=[];keys=["outgoing_source_paths"]
+    if case=="two":keys.insert(0,"source_paths")
+    elif case=="prior":labels=["param","context"]
+    elif case=="compact":
+        labels=["param"];previous="Omit param; no absence."
+    elif case=="duplicate":labels=["param","param"];keys*=2
+    elif case=="unicode":previous="ş"*100
+    elif case=="empty":previous=""
+    elif case=="short":previous="x"
+    elif case=="missing":previous=None
+    elif case=="bad_key":keys=["bad key"]
+    elif case=="bad_labels":labels=[None]
+    elif case=="empty_keys":keys=[]
+    before=(deepcopy(previous),deepcopy(labels),deepcopy(keys))
+    action=server._navigation_wire_action(previous,labels,keys)
+    if case in {"empty","short","missing","bad_key","bad_labels","empty_keys"}:
+        assert action is None
+    else:
+        assert len(json.dumps(action,ensure_ascii=False))<=len(json.dumps(previous,ensure_ascii=False))
+        assert "wire" in action
+        if case in {"prior","compact","duplicate"}:assert action.count("param")==1
+        if case=="prior":assert "context" in action
+        if case=="two":assert "source_paths:wire" in action and "outgoing_source_paths:wire" in action
+    assert (previous,labels,keys)==before
+
+
+@pytest.mark.parametrize("case", ["none","valid","longer","missing","unicode","source_equal"])
+def test_navigation_notice_overlay_cannot_change_source_evidence(case):
+    from copy import deepcopy
+    view={"status":"selected","next_action":"A"*120,"source_call_relations":{"records":[{"record_index":0}]},
+          "source_impact_neighborhood":{"root":0,"nodes":[{"id":0}]},"unknowns":{"absence_claim":"not_established"}}
+    if case=="missing":view.pop("next_action")
+    if case=="unicode":view["next_action"]="ş"*100
+    before=deepcopy(view)
+    action=None if case=="none" else "Omit nav:wire; no absence."
+    if case=="longer":action="x"*200
+    result=server._navigation_wire_view(view,action)
+    if case in {"missing","longer"}:assert result is None
+    elif case=="none":assert result is view
+    else:
+        assert result["next_action"]==action
+        restored={**result,"next_action":before["next_action"]}
+        assert restored==before
+        assert result["source_call_relations"] is view["source_call_relations"]
+    assert view==before
+
+
+@pytest.mark.parametrize("case", ["baseline","notice","unsupported"])
+def test_brief_navigation_metadata_trial_reuses_derived_payload(monkeypatch,case):
+    from copy import deepcopy
+    from tools.core import source_relation_projection as bases
+    focus=_state_focus(_local_arrow_focus_atlas(),file="caller.ts",symbol="Outer",scan_limit=2000)
+    focus["analysis_root"]="C:/synthetic"
+    focus["next_action"]="Inspect bounded native source evidence before any edit. " * 3
+    before=deepcopy(focus)
+    policy=server._state_flow_brief_policy()
+    context={"policy":policy,"source_depth":2,"max_items":1,"target_root":"C:/synthetic",
+             "title":server._supporting_context_title("state_flow","State Flow Brief"),
+             "actions":server._supporting_context_actions("state_flow")}
+    if case=="notice":context["navigation_omission_action"]="Omit nav:wire; no absence."
+    if case=="unsupported":context["navigation_omission_action"]="x"*1000
+    calls=[];original=bases.project_relation_view_source_bases
+    def counted(*args,**kw):
+        calls.append(1);return original(*args,**kw)
+    monkeypatch.setattr(bases,"project_relation_view_source_bases",counted)
+    captured=[]
+    wire=server._render_state_flow_focus_brief(focus,project="MAIN",file="caller.ts",symbol="Outer",
+        context=context,fit=False,_capture=lambda payload,ctx:captured.append((payload,ctx)))
+    assert len(calls)==len(captured)==1
+    item=next(json.loads(line[4:]) for line in wire.splitlines() if line.startswith("  - {"))
+    assert item["next_action"]==("Omit nav:wire; no absence." if case=="notice" else focus["next_action"])
+    payload,ctx=captured[0]
+    action=server._navigation_wire_action(payload["items"][0]["next_action"],[],["outgoing_source_paths"])
+    changed=server._navigation_wire_view(payload["items"][0],action)
+    trial=server._render_supporting_context_brief("State Flow Brief",{**payload,"items":[changed]},
+        _focused_context=ctx,_fit_focused=False)
+    assert len(calls)==1 and "wire" in trial
+    assert focus==before
+
+
+@pytest.mark.parametrize("case", ["precise", "generic", "minimal", "reject_all", "invalid_callback", "counter_growth"])
+def test_navigation_notice_uses_complete_current_packet_budget(case):
+    from copy import deepcopy
+    precise = "Omit source_paths:wire/outgoing_source_paths:wire; no absence."
+    generic = "Omit nav:wire; no absence."
+    minimal = "Omit nav:wire."
+    expected = {"precise": precise, "generic": generic, "minimal": minimal,
+                "counter_growth": generic}.get(case)
+    view = {"next_action": "Inspect immutable source evidence before editing. " * 4,
+            "visited_records": 1000 if case == "counter_growth" else 100,
+            "source_records": [{"file": "MAIN::module.ts", "source_hash": "a" * 64, "record_index": 0}],
+            "unknowns": {"absence_claim": "not_established"}}
+    encode = lambda action: json.dumps({**view, "next_action": action}, ensure_ascii=False, separators=(",", ":"))
+    view["padding"] = ""
+    view["padding"] = "x" * (24000 - len(encode(expected or "")) + (1 if case == "reject_all" else 0))
+    before = deepcopy(view)
+    seen = []
+    def accept_notice(action):
+        seen.append(action)
+        return server.context_budget_profile(encode(action), budget_tokens=6000)["status"] == "pass"
+    chosen = server._navigation_wire_action(view["next_action"], [], ["source_paths", "outgoing_source_paths"],
+        accept_notice="invalid" if case == "invalid_callback" else accept_notice)
+    assert chosen == expected
+    assert view == before
+    if chosen is not None:
+        assert server.context_budget_profile(encode(chosen), budget_tokens=6000)["status"] == "pass"
+        assert view["visited_records"] == (1000 if case == "counter_growth" else 100)
+    if case in {"generic", "counter_growth"}:
+        assert seen[:2] == [precise, generic]
+    if case == "minimal":
+        assert seen == [precise, generic, minimal]
+    if case == "invalid_callback":
+        assert not seen
+
+
+@pytest.mark.parametrize("case", ["final_unsettled", "trial_unsettled", "final_settled"])
+def test_navigation_notice_refusal_is_final_only_and_preserves_source(case):
+    from copy import deepcopy
+    focus = _state_focus(_local_arrow_focus_atlas(), file="caller.ts", symbol="Outer", scan_limit=2000)
+    focus["analysis_root"] = "C:/synthetic"
+    focus["next_action"] = "Inspect immutable source evidence before any edit. " * 3
+    before = deepcopy(focus)
+    policy = server._state_flow_brief_policy()
+    context = {"policy": policy, "source_depth": 2, "max_items": 1, "target_root": "C:/synthetic",
+               "title": server._supporting_context_title("state_flow", "State Flow Brief"),
+               "actions": server._supporting_context_actions("state_flow"),
+               "navigation_notice_unsettled": case != "final_settled"}
+    wire = server._render_state_flow_focus_brief(focus, project="MAIN", file="caller.ts", symbol="Outer",
+        context=context, fit=case != "trial_unsettled")
+    item = _focused_brief_item(wire)
+    if case == "final_unsettled":
+        assert item is None
+        assert 'reason: "focus_brief_packet_budget_exhausted"' in wire
+        assert "context_omitted: true" in wire and 'absence_claim: "not_established"' in wire
+    else:
+        assert isinstance(item, dict)
+    assert _assert_focused_wire_meter(wire)["status"] == "pass"
+    assert focus == before
+
+@pytest.mark.parametrize("damage",["unknown","type","machine","json","depth","bool_depth","file","symbol","full","full_type","caller","blank"])
+def test_explicit_outgoing_view_rejects_bad_request_before_primary(monkeypatch,damage):
+    kwargs={"file":"caller.ts","symbol":"Outer","source_depth":2,"source_view":"outgoing_navigation"}
+    if damage=="unknown":kwargs["source_view"]="unknown"
+    elif damage=="type":kwargs["source_view"]=True
+    elif damage in ("machine","json"):kwargs["format"]=damage
+    elif damage=="depth":kwargs["source_depth"]=1
+    elif damage=="bool_depth":kwargs["source_depth"]=True
+    elif damage=="file":kwargs["file"]=""
+    elif damage=="symbol":kwargs["symbol"]=""
+    elif damage=="full":kwargs["full"]=True
+    elif damage=="full_type":kwargs["full"]=None
+    elif damage=="caller":kwargs["source_caller"]="MAIN::caller.ts"
+    else:kwargs["file"]=" "
+    monkeypatch.setattr(server,"_raw_dir_for_target",lambda *a:pytest.fail("Invalid view must not acquire target/primary"))
+    value=json.loads(server.get_state_flow(**kwargs))
+    assert value["status"]=="invalid_request",value
+
+
+@pytest.mark.parametrize("damage",["missing","mode","projection","scope","parent","nav","basis_paths","fields","deferred","extra"])
+def test_explicit_outgoing_view_policy_refuses_before_primary(monkeypatch,damage):
+    from copy import deepcopy
+    policy=deepcopy(server._state_flow_brief_policy());spec=policy["focused_source_views"]["outgoing_navigation"]
+    if damage=="missing":policy.pop("focused_source_views")
+    elif damage=="mode":spec["mode"]="unknown"
+    elif damage=="projection":spec["projection"]="unknown"
+    elif damage=="scope":spec["query_scope"]="broad"
+    elif damage=="parent":spec["parent_view"]="other"
+    elif damage=="nav":spec["navigation_field"]="other"
+    elif damage=="basis_paths":spec["source_basis_view_paths"]=[]
+    elif damage=="fields":spec["retained_fields"].remove("source_grounding")
+    elif damage=="deferred":spec["deferred_views"].append("source_call_relations")
+    else:spec["extra"]=True
+    monkeypatch.setattr(server,"_state_flow_brief_policy",lambda:policy)
+    monkeypatch.setattr(server,"_raw_dir_for_target",lambda *a:pytest.fail("Missing policy must not acquire primary"))
+    value=json.loads(server.get_state_flow(file="caller.ts",symbol="Outer",source_depth=2,source_view="outgoing_navigation"))
+    assert value=={"status":"unavailable","reason":"source_view_policy_unavailable"}
+
+
+def test_explicit_outgoing_view_probe_final_share_work_and_projection(monkeypatch):
+    from tools.tests.test_source_call_relation_projection import _explicit_outgoing_view_sample
+    from tools.core import source_relation_projection as module
+    focus=_explicit_outgoing_view_sample();context=_relation_brief_context()
+    context["source_view_descriptor"]=module.outgoing_navigation_policy(context["policy"])
+    context["source_view_followup"]={"tool":"get_state_flow","arguments":{"file":"caller.ts","symbol":"Outer"}}
+    original=module.project_outgoing_navigation_view;calls=[]
+    def capture(*a,**kw):
+        calls.append(kw["work_limit"]);return original(*a,**kw)
+    monkeypatch.setattr(module,"project_outgoing_navigation_view",capture)
+    monkeypatch.setattr(server,"_atlas_read",lambda *a,**kw:pytest.fail("No source reacquisition"))
+    probe=server._render_state_flow_focus_brief(focus,project="MAIN",file="caller.ts",symbol="Outer",context=context,fit=False)
+    work=focus["visited_records"]
+    final=server._render_state_flow_focus_brief(focus,project="MAIN",file="caller.ts",symbol="Outer",context=context)
+    assert probe==final and len(calls)==1 and focus["visited_records"]==work
+    assert _assert_focused_wire_meter(final)["status"]=="pass"
+    item=_focused_brief_item(final)
+    assert item["source_impact_neighborhood"]["outgoing_source_paths"]["shown"]==1
+    assert "source_view" not in item["requested_source_view"]["followup"]["arguments"]
+
+
+@pytest.mark.parametrize("field", ["file_context", "import_candidates", "direct_callees",
+    "local_arrow_import_callees", "same_file_direct_calls", "upstream_direct_import_calls"])
+def test_relation_brief_defers_orientation_without_erasing_source_chain(field):
+    from copy import deepcopy
+    row = _relation_brief_sample("source_result_relations")
+    row[field] = {"status": "observed", "items": [{"detail": "orientation " * 5000}]}
+    row["source_result_relations"]["child"] = {"status": "observed", "records": [{"parent_index": 0}]}
+    before = deepcopy(row)
+    wire = server._render_state_flow_focus_brief(row, project="MAIN", file="src/consumer.ts",
+        symbol="Goal", context=_relation_brief_context())
+    item = _focused_brief_item(wire)
+    assert _assert_focused_wire_meter(wire)["status"] == "pass"
+    assert row == before and item["source_result_relations"] == before["source_result_relations"]
+    assert item["source_grounding"] == before["source_grounding"] and item["unknowns"] == before["unknowns"]
+    assert field not in item
+    detail = item["deferred_context"]
+    assert detail["status"] == "deferred_not_absent" and detail["fields"] == [field]
+    assert detail["followup"]["arguments"]["file"] == row["selector"]["file"]
+    assert detail["followup"]["arguments"]["source_depth"] == 2
+
+
+@pytest.mark.parametrize("damage", ["missing", "empty", "wrong_type", "duplicate", "identity", "graph", "unknown", "rule"])
+def test_relation_orientation_policy_refuses_unsafe_deferral(damage):
+    from copy import deepcopy
+    policy = deepcopy(server._state_flow_brief_policy())
+    spec = policy["focused_relation_brief_projection"]
+    if damage == "missing": spec.pop("deferred_focus_fields")
+    elif damage == "empty": spec["deferred_focus_fields"] = []
+    elif damage == "wrong_type": spec["deferred_focus_fields"] = "file_context"
+    elif damage == "duplicate": spec["deferred_focus_fields"] = ["file_context", "file_context"]
+    elif damage == "identity": spec["deferred_focus_fields"] = ["source_binding"]
+    elif damage == "graph": spec["deferred_focus_fields"] = ["source_result_relations"]
+    elif damage == "unknown": spec["deferred_focus_fields"] = ["unknowns"]
+    elif damage == "rule": spec["focus_detail_rule"] = " "
+    assert server._focused_relation_brief_projection_policy(policy) is None
+
+
+def test_relation_orientation_v1_keeps_its_original_wire_scope():
+    from copy import deepcopy
+    policy = deepcopy(server._state_flow_brief_policy())
+    spec = policy["focused_relation_brief_projection"]
+    spec.update(mode="selected_symbol_context_summary_v1")
+    spec.pop("deferred_focus_fields"); spec.pop("focus_detail_rule")
+    assert server._focused_relation_brief_projection_policy(policy) == spec
+    row = _relation_brief_sample(); row["file_context"] = {"status": "observed"}
+    before = deepcopy(row); context = {**_relation_brief_context(), "policy": policy}
+    projected = server._project_state_flow_relation_brief(row, context, spec)
+    assert projected["file_context"] == before["file_context"]
+    assert "deferred_context" not in projected and row == before

@@ -31,6 +31,8 @@ def test_empty_contextos_projection_is_visible_without_inventing_a_target() -> N
                 output_format=output_format,
                 resolve_absolute_path=lambda path, project: ROOT / path,
             )
+            if output_format == "json":
+                assert json.loads(body)["change_scope"]["binding_status"] == "not_git_observation"
             assert target_visibility_status({"body": body}, "", policy) == "fail_closed_or_clean_no_direct_target"
             assert target_visibility_status({"body": body}, "src/example.ts", policy) == "review_target_available"
 

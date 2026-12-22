@@ -1,4 +1,5 @@
 import ast
+import pytest
 import unittest
 import json
 import os
@@ -32,6 +33,7 @@ from tools.core.config import (
 )
 from tools.core.evidence_status import evidence_failed_checks, normalize_evidence_status
 from tools.core.language_registry import is_config_or_manifest_file, language_extensions
+from tools.core import target_inventory
 from tools.core.target_inventory import repository_and_selected_project_inventory
 from tools.core import config as core_config
 from tools.core import artifact_store
@@ -2946,18 +2948,11 @@ class TargetRootOverrideContractTests(unittest.TestCase):
                 json.dumps({"devDependencies": {"typescript": "5.7.0"}}),
                 encoding="utf-8",
             )
-            original_rglob = Path.rglob
-            inventory_walks = []
-
-            def counted_rglob(path, pattern):
-                if path.resolve() == root.resolve() and pattern == "*":
-                    inventory_walks.append(path.resolve())
-                return original_rglob(path, pattern)
-
-            with patch.object(Path, "rglob", counted_rglob):
+            with patch.object(target_inventory, "_inventory_entries", wraps=target_inventory._inventory_entries) as walk:
                 payload = build_preflight(root)
 
-        self.assertEqual(inventory_walks, [root.resolve()])
+        self.assertEqual(walk.call_count, 1)
+        self.assertEqual(walk.call_args.args[0], root.resolve())
         self.assertEqual(payload["summary"]["inventory_file_count"], 2)
         self.assertEqual(payload["summary"]["analysis_scope"]["project_file_counts"], {"MAIN": 1})
         self.assertEqual(payload["summary"]["target_observation_identity"]["status"], "complete")
@@ -3092,15 +3087,7 @@ class TargetRootOverrideContractTests(unittest.TestCase):
                     "react": {"source_extensions": [".ts", ".tsx"], "excluded_path_segments": []}
                 },
             }
-            original_rglob = Path.rglob
-            inventory_walks = []
-
-            def counted_rglob(path, pattern):
-                if path.resolve() == root.resolve() and pattern == "*":
-                    inventory_walks.append(path.resolve())
-                return original_rglob(path, pattern)
-
-            with patch.object(Path, "rglob", counted_rglob):
+            with patch.object(target_inventory, "_inventory_entries", wraps=target_inventory._inventory_entries) as walk:
                 repository, selected = repository_and_selected_project_inventory(
                     root,
                     topology,
@@ -3110,7 +3097,8 @@ class TargetRootOverrideContractTests(unittest.TestCase):
                     {},
                 )
 
-        self.assertEqual(inventory_walks, [root.resolve()])
+        self.assertEqual(walk.call_count, 1)
+        self.assertEqual(walk.call_args.args[0], root.resolve())
         self.assertEqual(repository[0], 1)
         self.assertTrue(repository[1])
         self.assertEqual(selected[0], 1)
@@ -3794,6 +3782,193 @@ class TargetRootOverrideContractTests(unittest.TestCase):
         self.assertTrue(_under_folder(row, "src/lifecycle-modules/03-writing"))
         self.assertFalse(_under_folder(row, "src/lifecycle-modules/04-translation"))
         self.assertTrue(_safe_name("file", "src/Foo Bar.tsx").startswith("file_src_foo_bar_tsx"))
+
+
+def _oracle_native_outcome_report(*, code=0, output="", error=None, include=None,
+                                  binding=True, static_errors=None):
+    """Use the real Oracle/report path with a synthetic owned-compiler response."""
+    from contextlib import ExitStack
+    from tools.engines import validation_oracle as module
+    with tempfile.TemporaryDirectory() as temp, ExitStack() as stack:
+        root = Path(temp) / "VARIANT"
+        (root / "src").mkdir(parents=True)
+        (root / "src/index.ts").write_text("export const ok = true;", encoding="utf-8")
+        oracle = module.ValidationOracle(str(root), analysis_binding=(
+            {"snapshot_id": "fixture-snapshot", "scope_authority_id": "fixture-scope"}
+            if binding else {}))
+        oracle.sanctuary_root = Path(temp)
+        stack.enter_context(patch.object(oracle, "_source_root_for_project", return_value=root))
+        stack.enter_context(patch.object(oracle, "_resolve_node_modules_root", return_value=root))
+        stack.enter_context(patch.object(oracle, "_resolve_tsc_command", return_value=["node", "owned-tsc-fixture"]))
+        stack.enter_context(patch.object(oracle, "_hydrate_sanctuary_from_variation", return_value={"added_files": 0}))
+        stack.enter_context(patch.object(oracle, "_scan_for_broken_imports", return_value=list(static_errors or [])))
+        stack.enter_context(patch.object(oracle, "_save_report"))
+        if include is not None:
+            stack.enter_context(patch.object(oracle, "_build_sanctuary_tsconfig", return_value={"include": include}))
+        run = stack.enter_context(patch.object(module, "run_observed_subprocess",
+            return_value=(subprocess.CompletedProcess([], code, output, ""), 0.01),
+            side_effect=error))
+        report = oracle.validate_project("VARIANT")
+        assert not (root / "tsconfig.sanctuary.json").exists()
+        return report, run.call_args_list
+
+
+@pytest.mark.parametrize("code,output,error,status,outcome", [
+    (0, "", None, "PASS", "PASSED"),
+    (2, "unparsed native failure", None, "FAIL", "NONZERO"),
+    (124, "", None, "INCOMPLETE_EVIDENCE", "TIMED_OUT"),
+    (None, "", OSError("synthetic launch failure"), "INCOMPLETE_EVIDENCE", "EXECUTION_ERROR"),
+    (2, "src/index.ts(1,1): error TS2322: Type mismatch.", None, "FAIL", "NONZERO"),
+    (2, "error TS18003: No inputs were found.", None, "INCOMPLETE_EVIDENCE", "NONZERO"),
+    (2, "error TS18002: The files list is empty.", None, "INCOMPLETE_EVIDENCE", "NONZERO"),
+])
+def test_oracle_native_outcome_is_independent_of_finding_count(code, output, error, status, outcome):
+    report, calls = _oracle_native_outcome_report(code=code, output=output, error=error)
+    assert report["status"] == status
+    native = report["native_validation"]
+    assert native["outcome"] == outcome
+    assert native["attempted"] is True
+    assert native["completed"] is (error is None and code != 124)
+    assert native["returncode"] == (code if error is None else None)
+    assert native["executes_target_code"] is False
+    assert native["input_scope"]["full_project_validation"] is False
+    assert native["input_scope"]["compiler_input_closure"] == "NOT_ESTABLISHED"
+    assert len(calls) == 1
+    assert calls[0].args[0][:2] == ["node", "owned-tsc-fixture"]
+    assert "--noEmit" in calls[0].args[0]
+    if "TS2322" in output:
+        assert report["broken_imports"][0]["code"] == "TS2322"
+    else:
+        assert report["broken_imports"] == []
+
+
+@pytest.mark.parametrize("include,scope", [([], "EMPTY"), ("src/**/*", "UNSUPPORTED"), ([42], "UNSUPPORTED")])
+def test_oracle_empty_or_unsupported_selection_never_launches_compiler(include, scope):
+    report, calls = _oracle_native_outcome_report(include=include)
+    assert report["status"] == "INCOMPLETE_EVIDENCE"
+    assert report["native_validation"]["input_scope"]["status"] == scope
+    assert not calls
+
+
+def test_oracle_unbound_success_does_not_claim_snapshot_validation():
+    report, calls = _oracle_native_outcome_report(binding=False)
+    assert report["native_validation"]["outcome"] == "PASSED"
+    assert report["status"] == "INCOMPLETE_EVIDENCE"
+    assert len(calls) == 1
+
+
+def test_oracle_static_failure_survives_unknown_native_outcome():
+    report, _ = _oracle_native_outcome_report(code=124, static_errors=[{
+        "file": "src/index.ts", "classification": "malformed_jsx_token",
+        "reason": "syntax", "severity": "high",
+    }])
+    assert report["status"] == "FAIL"
+    assert report["native_validation"]["outcome"] == "TIMED_OUT"
+    assert report["oracle_summary"]["syntax_errors"] == 1
+
+
+@pytest.mark.parametrize("field,value", [
+    ("contract", "unknown"), ("project", "OTHER"), ("returncode", 2),
+    ("returncode", False), ("attempted", False), ("completed", False),
+    ("outcome", "TIMED_OUT"), ("source_root", ""), ("analysis_binding", {}),
+])
+def test_oracle_report_rejects_contradictory_or_missing_native_evidence(field, value):
+    from tools.core.oracle_validation_result import normalize_oracle_report
+    report, _ = _oracle_native_outcome_report()
+    report["native_validation"][field] = value
+    assert normalize_oracle_report(report)["status"] == "INCOMPLETE_EVIDENCE"
+
+
+@pytest.mark.parametrize("legacy,expected", [("PASS", "INCOMPLETE_EVIDENCE"), ("WARN", "INCOMPLETE_EVIDENCE"),
+                                            ("FAIL", "FAIL"), ("NOT_APPLICABLE", "NOT_APPLICABLE")])
+def test_oracle_report_index_does_not_launder_legacy_pass(legacy, expected):
+    from tools.core import report_index
+    payload = {"project": "VARIANT", "status": legacy, "broken_imports": []}
+    with patch.object(report_index, "list_report_names", return_value=["oracle_variant.json"]), \
+            patch.object(report_index, "load_json_file", return_value=payload):
+        rows = report_index.load_oracle_reports()
+    assert rows[0]["status"] == expected
+    assert payload["status"] == legacy
+
+
+def test_oracle_incomplete_result_reaches_quality_and_formal_consumers():
+    from contextlib import ExitStack
+    from tools.core.oracle_validation_result import normalize_oracle_report
+    from tools.engines import quality_review_engine as quality
+    from tools.engines import proof_obligations_engine as proof
+    rows = [normalize_oracle_report({"project": "VARIANT", "status": "PASS"})]
+    with patch.object(quality, "load_oracle_reports", return_value=rows):
+        metrics = quality._load_oracle_reports()
+    assert metrics["pass"] == metrics["fail"] == 0
+    assert metrics["incomplete"] == 1
+    assert metrics["by_project"]["VARIANT"]["status"] == "INCOMPLETE_EVIDENCE"
+    with ExitStack() as stack:
+        for name in ["load_atlas_data", "load_genome_data", "load_json_file"]:
+            stack.enter_context(patch.object(proof, name, return_value={}))
+        stack.enter_context(patch.object(proof, "load_oracle_reports", return_value=rows))
+        writer = stack.enter_context(patch.object(proof, "save_json_atomic"))
+        stack.enter_context(patch.object(proof, "save_text_atomic"))
+        proof.run_proof_obligations()
+    payload = writer.call_args.args[1]
+    obligation = next(x for x in payload["obligations"] if x["id"] == "PO_004")
+    assert obligation["passed"] is False
+    assert obligation["status"] == "UNKNOWN"
+    assert obligation["evidence"]["oracle_incomplete"] == 1
+
+
+def test_oracle_filtered_diagnostics_do_not_erase_native_failure():
+    report, _ = _oracle_native_outcome_report(
+        code=2, output="node_modules/vendor/index.d.ts(1,1): error TS2304: Missing name.")
+    assert report["broken_imports"] == []
+    assert report["native_validation"]["outcome"] == "NONZERO"
+    assert report["status"] == "FAIL"
+
+
+@pytest.mark.parametrize("code,status,passed,formal", [
+    (0, "PASS", True, "VERIFIED"),
+    (2, "FAIL", False, "FAILED"),
+    (124, "INCOMPLETE_EVIDENCE", False, "UNKNOWN"),
+])
+def test_oracle_native_outcome_survives_consumer_chain(code, status, passed, formal):
+    from contextlib import ExitStack
+    from tools.core.oracle_validation_result import normalize_oracle_report
+    from tools.engines import quality_review_engine as quality
+    from tools.engines import proof_obligations_engine as proof
+    report, _ = _oracle_native_outcome_report(code=code)
+    rows = [normalize_oracle_report(report)]
+    with patch.object(quality, "load_oracle_reports", return_value=rows):
+        metrics = quality._load_oracle_reports()
+    assert metrics["by_project"]["VARIANT"]["status"] == status
+    assert metrics["by_project"]["VARIANT"]["native_validation"] == report["native_validation"]
+    assert metrics["pass"] == int(passed)
+    with ExitStack() as stack:
+        for name in ["load_atlas_data", "load_genome_data", "load_json_file"]:
+            stack.enter_context(patch.object(proof, name, return_value={}))
+        stack.enter_context(patch.object(proof, "load_oracle_reports", return_value=rows))
+        writer = stack.enter_context(patch.object(proof, "save_json_atomic"))
+        stack.enter_context(patch.object(proof, "save_text_atomic"))
+        proof.run_proof_obligations()
+    obligation = next(x for x in writer.call_args.args[1]["obligations"] if x["id"] == "PO_004")
+    assert obligation["passed"] is passed
+    assert obligation["status"] == formal
+    assert report["native_validation"]["analysis_binding"] == {
+        "snapshot_id": "fixture-snapshot", "scope_authority_id": "fixture-scope"}
+
+
+@pytest.mark.parametrize("incomplete", [0, 1])
+def test_oracle_incomplete_blocks_quality_safety_ladder(incomplete):
+    from tools.engines import quality_review_engine as quality
+    signals = {
+        "required_artifacts_ready": True, "health_score": 100,
+        "contract_file_ratio": 1, "contract_genome_ratio": 1,
+        "react_ratio": 1, "state_flow_ratio": 1, "oracle_critical": 0,
+        "oracle_fail": 0, "oracle_incomplete": incomplete, "dead_high_ratio": 0,
+        "cycle_count": 0, "quality_score": 1,
+    }
+    with patch.object(quality, "load_json_file", return_value={}):
+        _level, ladder = quality._build_ladder(signals, {})
+    assert ladder["L2_behavioral_safety"]["passed"] is (incomplete == 0)
+    assert ladder["L3_integration_confidence"]["passed"] is (incomplete == 0)
 
 
 class ReactProbeContractTests(unittest.TestCase):
@@ -8663,7 +8838,11 @@ class ReactFrontierIntelligenceTests(unittest.TestCase):
 
     def test_typescript_runtime_output_is_ingested_into_managed_truth(self):
         result = type("Result", (), {"returncode": 0, "stdout": "", "stderr": ""})()
-        payload = {"meta": {"kind": "ts_diagnostics", "collector_run_id": "fixture-run"}, "summary": {"total_diagnostics": 0}}
+        payload = {"meta": {"kind": "ts_diagnostics", "collector_run_id": "fixture-run",
+                            "collector_workload": react_frontier_engine._collector_workload_context(
+                                react_frontier_engine._collector_workload_policy(), semantic=False,
+                                timeout_seconds=react_frontier_engine.TS_DIAGNOSTICS_TIMEOUT_SECONDS)},
+                   "summary": {"total_diagnostics": 0}}
         with (
             patch.object(react_frontier_engine, "uuid4", return_value="fixture-run"),
             patch.object(react_frontier_engine, "TS_COLLECTOR", Path(__file__)),
@@ -8674,7 +8853,18 @@ class ReactFrontierIntelligenceTests(unittest.TestCase):
             collected = react_frontier_engine._collect_ts_diagnostics()
 
         load_payload.assert_called_once_with(react_frontier_engine.TS_DIAGNOSTICS_PATH, {}, bypass_proxy=True)
-        save_payload.assert_called_once_with(react_frontier_engine.TS_DIAGNOSTICS_PATH, collected)
+        writes = save_payload.call_args_list
+        if "_target_root_override" in react_frontier_engine.DYNAMIC_CONFIG:
+            self.assertEqual(len(writes), 2)
+            runtime_path, runtime_config = writes[0].args
+            self.assertEqual(runtime_path.name, "config.json")
+            self.assertEqual(runtime_config, {
+                "workspace_root": str(react_frontier_engine.ROOT),
+                "variations": react_frontier_engine.DYNAMIC_CONFIG["variations"],
+            })
+        else:
+            self.assertEqual(len(writes), 1)
+        self.assertEqual(writes[-1].args, (react_frontier_engine.TS_DIAGNOSTICS_PATH, collected))
         self.assertEqual(collected["collector_status"], "OK")
 
     def test_type_security_and_design_mining_findings_are_detected(self):
@@ -10222,6 +10412,62 @@ class NuclearFallbackContractTests(unittest.TestCase):
         self.assertTrue(required.issubset(blocks[0]))
 
 
+
+
+
+
+@pytest.mark.parametrize("case", ["primary", "full", "readiness", "display"])
+def test_optional_output_unknown_count_projection(case):
+    import json
+    from jsonschema import Draft7Validator
+    from tools.core.config import CODE_MAPS_DIR
+    from tools.core.typescript_collector_output import output_unavailable, projected_counts, display_count
+    from tools.engines import react_frontier_intelligence as frontier
+
+    missing=output_unavailable("OUTPUT_ARTIFACT_LIMIT")
+    if case=="display":
+        assert display_count(None)=="unavailable" and display_count(0)==0
+        readiness=frontier._evidence_readiness(["MAIN"],[],[],missing)
+        assert readiness["summary"]["typescript_diagnostics_total"] is None
+        assert projected_counts({"summary":{"total_diagnostics":0}})=={}
+        return
+    filename={"primary":"react_frontier_intelligence","full":"react_frontier_intelligence_full",
+              "readiness":"react_frontier_evidence_readiness"}[case]
+    schema=json.loads((CODE_MAPS_DIR/"config"/"schemas"/(filename+".schema.json")).read_text())["properties"]["summary"]
+    values={}
+    for key in schema["required"]:
+        kind=schema["properties"][key].get("type")
+        values[key]={} if kind=="object" else "" if kind=="string" else 0
+    check=Draft7Validator(schema)
+    assert not list(check.iter_errors(values))
+    null_key="typescript_diagnostics_total" if case=="readiness" else "ts_diagnostics_total"
+    values[null_key]=None
+    assert list(check.iter_errors(values)) # Legacy null never becomes permissible.
+    values.update(projected_counts(missing,readiness=case=="readiness"))
+    assert not list(check.iter_errors(values))
+    status="typescript_output_status" if case=="readiness" else "ts_output_status"
+    values.pop(status)
+    assert list(check.iter_errors(values))
+
+
+@pytest.mark.parametrize("flags,expected", [
+    ({"exported": True}, "exported"), ({"exported": False}, "local"),
+    ({"export": True}, "exported"), ({"export": False}, "local"),
+    ({"exported": False, "export": False}, "local"),
+    ({"exported": True, "export": True}, "exported"),
+    ({"exported": True, "export": False}, "unknown"),
+    ({}, "unknown"), ({"exported": 1}, "unknown"),
+    ({"exported": "false"}, "unknown"), ({"exported": None}, "unknown"),
+])
+@pytest.mark.parametrize("name", ["privateHelper", "default_export"])
+def test_symbol_export_status_requires_consistent_explicit_booleans(flags, expected, name):
+    import sqlite3
+    with sqlite3.connect(":memory:") as conn:
+        conn.execute("CREATE TABLE symbols(file_id,name,type,line,char,end_line,source_lines,export_status)")
+        ArtifactStore._insert_atlas_symbol(conn, 1, name, {"type": "Arrow", "line": 1, **flags})
+        row = conn.execute("SELECT name,export_status FROM symbols").fetchone()
+    assert row == (name, expected)
+
+
 if __name__ == "__main__":
     unittest.main()
-

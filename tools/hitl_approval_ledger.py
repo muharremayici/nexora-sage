@@ -134,6 +134,18 @@ def _native_primary_preimage_route() -> Path:
 
 
 def _observe_native_primary_preimage(expected: dict) -> dict:
+    return _observe_owned_primary(expected)
+
+
+def _observe_native_baseline_preimage(expected: dict, *, canonical_entries_sha256: str) -> dict:
+    from tools.core.native_ledger_baseline_observation import capture_expectation
+
+    wanted = capture_expectation(_ROOT / "config/schemas/native_approval_ledger_baseline.schema.json",
+                                 expected, canonical_entries_sha256)
+    return _observe_owned_primary(wanted.body, baseline=wanted)
+
+
+def _observe_owned_primary(expected: dict, *, baseline=None) -> dict:
     """Private bounded correspondence observation, never approval or a CAS lease.
 
     No caller path/manager/connection, STORE, shadow, key or schema initializer.
@@ -143,7 +155,7 @@ def _observe_native_primary_preimage(expected: dict) -> dict:
     import sqlite3
     import stat
     from tools.core.db import SQLiteManager
-    from tools.core.json_io import PrimarySnapshotRefusal, read_comparison_primary_snapshot_from_connection
+    from tools.core.native_ledger_baseline_observation import read_held_primary
 
     def result(state, *, error_type=None):
         value = {"state": state, "native_authority": False, "native_generation": None,
@@ -170,32 +182,20 @@ def _observe_native_primary_preimage(expected: dict) -> dict:
             raise ValueError("native_preimage_manager_binding_changed")
 
     check_binding()
-    observed, state, error_type = None, "SCHEMA_UNAVAILABLE", None
     try:
         with manager.get_read_only_connection() as connection:
             check_binding()
             connection.execute("BEGIN")
-            # Fixed main-table existence, not an unbounded schema/body inventory.
-            present = connection.execute(
-                "SELECT 1 FROM main.sqlite_schema WHERE type = 'table' AND name = 'state_payloads' LIMIT 1"
-            ).fetchone()
-            if present is not None:
-                try:
-                    observed = read_comparison_primary_snapshot_from_connection(connection, expected)
-                except PrimarySnapshotRefusal as error:
-                    state = "PRIMARY_ABSENT" if error.args == ("primary_snapshot_missing",) else "CONTENT_REFUSED"
-                except ValueError:
-                    state = "CONTENT_REFUSED"
-                except sqlite3.Error as error:
-                    state, error_type = "PRIMARY_QUERY_UNAVAILABLE", type(error).__name__
+            state, observed, error_type = read_held_primary(connection, expected, baseline)
             check_binding()
     except (sqlite3.Error, OSError) as error:
         return result("DATABASE_IO_UNAVAILABLE", error_type=type(error).__name__)
     if observed is None:
         return result(state, error_type=error_type)
-    # Drop the tree instead of publishing raw decisions or treating content as trust.
-    del observed["entries_projection"]
-    return {**result("PREIMAGE_OBSERVED_UNBOUND"), "snapshot_observation": observed}
+    value = result(state)
+    if baseline is not None:
+        value["native_baseline_status"] = "observed_unbound"
+    return {**value, "snapshot_observation": observed}
 
 
 class _NativeLedgerBaselineRefusal(ValueError):
