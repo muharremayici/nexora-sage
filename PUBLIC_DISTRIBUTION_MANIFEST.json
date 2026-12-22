@@ -1,30 +1,14 @@
 {
   "meta": {
-    "kind": "nexora_sage_public_release_manifest",
+    "kind": "nexora_sage_public_ci_candidate_manifest",
     "version": "1.10.0",
-    "authority": "human_authorized_public_release_projection"
+    "authority": "draft_ci_only"
   },
   "release": {
     "version": "1.10.0",
     "kind": "minor_release",
     "scope": "nexora-sage:v1.10.0:minor-release",
     "previous_version": "1.9.0"
-  },
-  "source": {
-    "role": "clean_install_delivery_repository",
-    "lineage_contract": "development_to_clean_install_to_public_candidate",
-    "canonical_source_git_commit": "8e18d5e95cbd902dd758b7eb9793073cf5aa09af",
-    "clean_delivery_identity": {
-      "authority": "generated_by_clean_distribution_sync",
-      "canonical_source_git_commit": "8e18d5e95cbd902dd758b7eb9793073cf5aa09af",
-      "projection_files": 1954,
-      "projection_sha256": "f75e4077ebaff05ab9620eceb94f40d513a09872ec87a94cc187653900ad78b7"
-    },
-    "source_files_considered": 1437,
-    "projection_input_files": 1437,
-    "projection_input_sha256": "01255bb88079250bb5e8247ef4d8f6f9a2dd4b68c4020cc51b241fbc5e0b86c0",
-    "git_commit": "7c82b96375bcbcd33a9b6d1a5e9e303adaf42a5c",
-    "git_dirty": false
   },
   "projection": {
     "destination_name": "Nexora SAGE - v1.10.0-public-candidate",
@@ -467,7 +451,7 @@
       "docs/FAILURE_MODE_RUNBOOK.md",
       "docs/SAGE_ACTOR_INTERACTION_CONTRACT.md"
     ],
-    "publication_status": "public_release"
+    "publication_status": "public_ci_candidate"
   },
   "files": {
     ".gitattributes": {
@@ -479,8 +463,8 @@
       "bytes": 836
     },
     ".github/workflows/quality-gate.yml": {
-      "sha256": "b18c3245c61ad2885f7998ef6e86e896240eebb60cfb6f6696e0ee87e56d4ed6",
-      "bytes": 8487
+      "sha256": "d19b9dc1138c3d3a8f2109d31eba647185d1371fdfe9b6bf4359f75f45fa628a",
+      "bytes": 8618
     },
     ".gitignore": {
       "sha256": "a1ef029d17b2e0be6d125f633968d4812852c5286b337dc50a4ee70fce916219",
@@ -935,11 +919,11 @@
       "bytes": 30853
     },
     "config/release_identity.json": {
-      "sha256": "eafa696c59b749b88258852e37ab6b2d8f9dfedcc5a22c3d469a53c0673be04b",
-      "bytes": 2619
+      "sha256": "95ddd3fd23b3d2a4dd3b09eea02ee0ca5d5ec9d6837b617a3c634ebc585d2cf4",
+      "bytes": 2477
     },
     "config/release_validation_dependency_contract.json": {
-      "sha256": "daf58cc201d8482562aabf3892dea82b7a8cfdcf2e0ba0f10dbd327692a73e61",
+      "sha256": "bab9662a6cce3cb5a8b9936de0e9f13ca13d8b1d65c62d0cf1a27e5530c98e34",
       "bytes": 193155
     },
     "config/resilience_error_handling_policy.json": {
@@ -2291,8 +2275,8 @@
       "bytes": 2310
     },
     "PUBLICATION_STATUS.md": {
-      "sha256": "bb38af54efded45e6ec02afd672ad72ff908a9394be178031c09061e31f44170",
-      "bytes": 578
+      "sha256": "b0a46b7ca28e4c3bf8834af1d8cbf2d3d6ae844878da4cf75e1e2f74cc9167a0",
+      "bytes": 147
     },
     "pyproject.toml": {
       "sha256": "47dfcf7618c85777888b7eaace30d52fb484f203190778178762468f3cd63041",
@@ -2451,8 +2435,8 @@
       "bytes": 18179
     },
     "tools/core/atlas_integrity.py": {
-      "sha256": "65542b6b8d9d6dff1395383258cf417ab01b1dbf15a33ed7b5eaa893d8863f62",
-      "bytes": 21830
+      "sha256": "dfb7e0283cf174c5ee2d5937dbd4797f78c99974ce4a963c7194cbf8817cdf26",
+      "bytes": 22019
     },
     "tools/core/atlas_io.py": {
       "sha256": "04070f5fad5a1421ff554d389bf5d7129b4a0554ce3eecafbfdd5473061f6717",
@@ -3339,8 +3323,8 @@
       "bytes": 13586
     },
     "tools/core/release_validation_dependencies.py": {
-      "sha256": "7fb7e130005a3f862b9f32f53985210bda4107aff471859139afeaa28dce1573",
-      "bytes": 85677
+      "sha256": "58f733efbf89233b3a3f67a2f482e2aa930ecc1a6e333c5c74e3735cac2da6eb",
+      "bytes": 86431
     },
     "tools/core/release_validation_source_recipe.py": {
       "sha256": "474d3278ed75835a29e53a3b291050cebf94fabbfba41fe60eb629c4b0dca083",
@@ -4319,8 +4303,8 @@
       "bytes": 9941
     },
     "tools/mcp/server.py": {
-      "sha256": "b6ae2d62765f2abf228d2f987ac321a420e11851ee576e27adb038b1d172715f",
-      "bytes": 844285
+      "sha256": "48b71636129ac0e162737f3e34b15257da0fd699c1e5ed3a1902cff872d918fd",
+      "bytes": 844494
     },
     "tools/nexora_agent_response_ledger.py": {
       "sha256": "b4a999df74adf5101acac95ffdf6fa5d0fd3edfd0a2d347453b22cae16cc163b",
@@ -6223,17 +6207,26 @@
       "bytes": 7585
     }
   },
-  "publication": {
-    "release_kind": "minor_release",
-    "previous_version": "1.9.0",
-    "release_date": "2026-12-21",
-    "scope": "nexora-sage:v1.10.0:minor-release",
-    "request_sha256": "773d2ef0dcfaae36fef45bd4305de79f91a90712d7a46b920a30f6feef479f75",
-    "authority_receipt_sha256": "2b6f2ffaf3d0bf8bd92c4caea5afba8fdc68583d052b353f12d1547052e16233",
-    "public_notice_identity": "Nexora SAGE Project",
-    "license_boundary": "PolyForm-Noncommercial-1.0.0 OR LicenseRef-PolyForm-Free-Trial-1.0.0",
-    "public_git_release_authorized": true,
-    "initial_public_git_history_authorized": false,
-    "private_authority_artifact_included": false
+  "source": {
+    "role": "public_ci_candidate",
+    "baseline_projection_source": {
+      "role": "clean_install_delivery_repository",
+      "lineage_contract": "development_to_clean_install_to_public_candidate",
+      "canonical_source_git_commit": "a5af34392939a07cb956e2739f2b7f6588a786a9",
+      "clean_delivery_identity": {
+        "authority": "generated_by_clean_distribution_sync",
+        "canonical_source_git_commit": "a5af34392939a07cb956e2739f2b7f6588a786a9",
+        "projection_files": 1954,
+        "projection_sha256": "99cc389cfdaba1e9ae6bc22b719212942c6b4ac400629b52534924c02ef0028a"
+      },
+      "source_files_considered": 1437,
+      "projection_input_files": 1437,
+      "projection_input_sha256": "4ec5e7473000267019b653f586e856e6d707d345f0773d0b17f201bc114c3199",
+      "git_commit": "65a8bbf4539553cb7e86e871e409340c008f7d70",
+      "git_dirty": false
+    },
+    "baseline_manifest_sha256": "50917ad76578cb05d40809cafc00981c3f8507b5efc1a92e7361403ff9c58e80",
+    "test_correction_commit": null,
+    "reviewed_test_changes": {}
   }
 }

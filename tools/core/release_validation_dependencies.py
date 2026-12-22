@@ -12,8 +12,9 @@ import json
 import os
 import re
 import stat
+from functools import cache
 from pathlib import Path, PureWindowsPath
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 from tools.core.config import CODE_MAPS_DIR
 from tools.core.source_layer_classifier import classify_source_layer
@@ -1212,14 +1213,16 @@ def _global_fallback(
     *,
     root: Path,
     contract_sha256: str,
+    fallback_fingerprint: Callable[[], str] | None = None,
 ) -> dict[str, Any]:
-    global_identity = source_state_identity(root)
+    fingerprint = (fallback_fingerprint() if fallback_fingerprint is not None
+                   else str(source_state_identity(root).get("fingerprint") or ""))
     return {
         "step_id": step_id,
         "disposition": disposition,
         "reuse_eligible": False,
         "identity_mode": "global_source_fingerprint_execute",
-        "source_dependency_sha256": str(global_identity.get("fingerprint") or ""),
+        "source_dependency_sha256": fingerprint,
         "semantic_dependency_contract_sha256": contract_sha256,
         "closure": {"paths": [], "layers": [], "file_count": 0},
         "reasons": sorted(set(reasons)) or ["global_source_fingerprint_required"],
@@ -1394,6 +1397,7 @@ def _resolve_reviewed_step_dependency_identity(
     disposition: str,
     contract_sha256: str,
     module_index: Mapping[str, Path],
+    fallback_fingerprint: Callable[[], str],
     completed_policy: Mapping[str, str] | None = None,
     import_nodes: dict[str, tuple[ast.AST, ...]] | None = None,
 ) -> dict[str, Any]:
@@ -1406,6 +1410,7 @@ def _resolve_reviewed_step_dependency_identity(
             ["semantic_closure_missing"],
             root=root,
             contract_sha256=contract_sha256,
+            fallback_fingerprint=fallback_fingerprint,
         )
     paths: set[Path] = set()
     reasons: list[str] = []
@@ -1495,13 +1500,15 @@ def _resolve_reviewed_step_dependency_identity(
             reasons,
             root=root,
             contract_sha256=contract_sha256,
+            fallback_fingerprint=fallback_fingerprint,
         )
 
     try:
         rows = _file_rows(paths, root=root, program=captured_program)
     except (OSError, ValueError) as exc:
         return _global_fallback(step_id, disposition, [f"closure_input_unavailable:{type(exc).__name__}"],
-                                root=root, contract_sha256=contract_sha256)
+                                root=root, contract_sha256=contract_sha256,
+                                fallback_fingerprint=fallback_fingerprint)
     semantic_payload = {
             "step_id": step_id,
             "disposition": disposition,
@@ -1556,6 +1563,12 @@ def build_release_validation_dependency_context(
     contract: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Compile all reviewed semantic closures once for one proof invocation."""
+    @cache
+    def fallback_fingerprint() -> str:
+        # A local refusal forces execution. Every refused step can bind the
+        # same whole-source observation during this one context compilation.
+        return str(source_state_identity(root).get("fingerprint") or "")
+
     payload = dict(contract or load_release_validation_dependency_contract())
     contract_sha256 = canonical_sha256(payload)
     errors = validate_dependency_contract(payload, root=root)
@@ -1619,6 +1632,7 @@ def build_release_validation_dependency_context(
                 disposition=disposition,
                 contract_sha256=contract_sha256,
                 module_index=module_index,
+                fallback_fingerprint=fallback_fingerprint,
                 import_nodes=import_nodes,
                 completed_policy=(
                     _reviewed_completed_policy_material(step_id, payload, engine_rows)

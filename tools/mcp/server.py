@@ -5275,11 +5275,17 @@ def _nearest_package_validation_commands(payload: dict[str, Any]) -> list[str]:
     command_limit = 3 if typescript_contract_target else 2
     while True:
         package_path = cursor / "package.json"
-        if package_path.exists():
+        try:
+            package_text = Path(native_filesystem_path(package_path)).read_text(encoding="utf-8")
+        except (FileNotFoundError, NotADirectoryError):
+            pass
+        except (OSError, UnicodeError):
+            return []
+        else:
             try:
-                package_data = json.loads(package_path.read_text(encoding="utf-8"))
-            except Exception:
-                package_data = {}
+                package_data = json.loads(package_text)
+            except (ValueError, RecursionError):
+                return []
             scripts = package_data.get("scripts") if isinstance(package_data, dict) else {}
             if isinstance(scripts, dict):
                 try:

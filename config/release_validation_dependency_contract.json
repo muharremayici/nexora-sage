@@ -535,7 +535,7 @@
       "reviewed_input_contract": {
         "schema": "nexora_reviewed_python_step_inputs_v2",
         "entrypoint": "tools/validate_manual_validator_execution_plan.py",
-        "program_sha256": "8110aea2b0a34343200c73a115d9ee81e035031d55f10ea96c7cdd6cc5600829",
+        "program_sha256": "4116c71cded3f0891ebd8df275ab77b232bd36402cddfbc96205ebf1720e70aa",
         "command_sha256": "2b3ac4d1adce504a90273332d37c31a407a0a6a8d4b699c7b86d3ffaa24997da",
         "input_shape_sha256": "53a35159fedb88bc9af8d3a4ec4d0a7df2c4ce68210201086ada6604069d4f4f"
       },
@@ -591,7 +591,7 @@
       "reviewed_input_contract": {
         "schema": "nexora_reviewed_python_step_inputs_v2",
         "entrypoint": "tools/validate_target_repo_lineage_contract.py",
-        "program_sha256": "6c825430cd225c6c8d82173891d68f8216f21cd2021951b081d6fdb589a731d0",
+        "program_sha256": "2e674416a04bd0e4aafce6e3dce6b5ac66c5a6c6986da6a8f4c72034baff497d",
         "command_sha256": "5d82b4b297b7685805dc4028cc60c5c0fdfd8bd0bcc78b990b0e909cd2855703",
         "input_shape_sha256": "3a09b9511a4a9ad7a0abc1daaeabe02cd31ae4bc57a835cb055abcd6978e2aa8"
       },
@@ -718,7 +718,7 @@
         "schema": "nexora_reviewed_python_step_inputs_v2",
         "entrypoint": "tools/validate_react_runtime_policy_core.py",
         "input_shape_sha256": "e4d12dbd38dfb2037f37677f3ddaa94839e77b6a89182368f2dbd137aa1aae2d",
-        "program_sha256": "4eed20ceb83273dd8608cd5eaf8952d45f2b9e806fb2199bed4d71ced6378a32",
+        "program_sha256": "791bac1c1396c4ee0fdcdb4a5f815bf37fc8cbb44a66bbe894b3075e885e7ecf",
         "command_sha256": "93aa3859fd1f9d59e68b52d26b601c964cac8e90cf83af31a0de85d65be913f4"
       },
       "expanded_path_role": "source_text"
@@ -761,7 +761,7 @@
         "schema": "nexora_reviewed_python_step_inputs_v2",
         "entrypoint": "tools/validate_react_frontier_policy_core.py",
         "input_shape_sha256": "1fa904127ffb91c49bdaad3adff0fb1edd426cf8c392866838e994c83db62aee",
-        "program_sha256": "f25e148bfbbc0311481a8fd27fd27191434f7026816bfcb12ab1105891e0953b",
+        "program_sha256": "97c6c14f420087e1885fd0a83591cbeb6ef238ea8d9ec753e3dc969e83d19372",
         "command_sha256": "7985303a77d39e9c562845161ad9696bb40d53eaa287f41a3ad1dc4803ebb7ac"
       },
       "expanded_path_role": "source_text"
@@ -810,7 +810,7 @@
       "reviewed_input_contract": {
         "schema": "nexora_reviewed_python_step_inputs_v2",
         "entrypoint": "tools/validate_runtime_output_retention.py",
-        "program_sha256": "ea1d1bc1c20d22ee6f4867a39848a1c778764a1fa09d6f5a289496e2d18fb630",
+        "program_sha256": "c258baf5389472ec28718fd316aa59c9192e63fdb9fe81010b9ab4b6a93e5874",
         "command_sha256": "c2d14c0470e3be2df373d9a3472d32bde975587d5340d4013d12f2b771c54c1a",
         "input_shape_sha256": "a6801c44a580d2b85c96664a5e20a722da5d9bca7462a495a4a8184e325cd982"
       },
@@ -860,7 +860,7 @@
       "reviewed_input_contract": {
         "schema": "nexora_reviewed_python_step_inputs_v2",
         "entrypoint": "tools/validate_governance_trace_contract.py",
-        "program_sha256": "36b7dea3938141648a2c9096d3002858fa6b7f09e7cd530bec8ca1ffb8328937",
+        "program_sha256": "db8baf62707d1fbb3188fd3e5c37813273e6e06566a819d17e039ae8532325ff",
         "command_sha256": "812045d376ea048a65eb4831e5bb67fa793cbe94e87b9b9cc9973138775490e1",
         "input_shape_sha256": "4925ff2c66a1f21f493ec2a2b703c641abe9b69a498e4dcf3957705bb69f8b4c"
       },
@@ -900,7 +900,7 @@
       "reviewed_input_contract": {
         "schema": "nexora_reviewed_python_step_inputs_v2",
         "entrypoint": "tools/validate_dead_code_language_agnostic_core.py",
-        "program_sha256": "af69b68521942e30e5f74c45c12315669b961503acec84afc72d831d954e0d46",
+        "program_sha256": "7022ab22ffcacbc493491580f6e52716f8a5d922754a973df8e81028ab8f0e0d",
         "command_sha256": "500c5e9fe68cd0ba247cd6762480d2b77580634fe084c878fe14b311789d2f07",
         "input_shape_sha256": "436f82ecf60588aca261bb8f3debae5fd6d74db301c4c158df4610be7e8dee7b"
       },
@@ -940,7 +940,7 @@
       "reviewed_input_contract": {
         "schema": "nexora_reviewed_python_step_inputs_v2",
         "entrypoint": "tools/validate_react_ecosystem_policy_core.py",
-        "program_sha256": "236a2dcc9f1750b2b4af08b969a4f1bb109ca14163b4dded2e6567020856f523",
+        "program_sha256": "7518707cf6d8a58e92bd551ff384d0a9e843a2dc9b33f2de7d26801bcf12abf9",
         "command_sha256": "48fa1045986843b529878c3347c437a2fde4bfb5c97e7a7b5e990e3bf04df712",
         "input_shape_sha256": "e2331e6df0dec3bbdd91c5768198e308d5760caa144377465a4566a0a7ef6d24"
       },
@@ -984,7 +984,7 @@
       "reviewed_input_contract": {
         "schema": "nexora_reviewed_python_step_inputs_v2",
         "entrypoint": "tools/validate_sage_self_audit_contract.py",
-        "program_sha256": "fa2930fb0b29af8a3e50717716d5e33a241b88aadba193ac3a60bb4e0f2785ba",
+        "program_sha256": "3d86cf6ee10ad7ef6d6e174dfc112976ee461745b0d84e817419662732144569",
         "command_sha256": "57f577316668ac831fdbf28eec6f84c3069faa39826c87af1f687d389a24b5db",
         "input_shape_sha256": "0f8cf7b6fed3c9b9ba734b6d5a84523d52b9a7da5b6df748309ac9e74b50223c"
       },
@@ -1018,7 +1018,7 @@
       "reviewed_input_contract": {
         "schema": "nexora_reviewed_python_step_inputs_v2",
         "entrypoint": "tools/generate_react_fixture_family_taxonomy_report.py",
-        "program_sha256": "c73a7a15dfefb12b98181327d6fdfd629b5a68532f0f2189e0cf8df932687ab5",
+        "program_sha256": "87f298e953e8cad298e7bfc5ccf6ec625adce6cf9e9f2e2be6496fc8f27d28be",
         "command_sha256": "20874169f84d95df17f108ed7c1877334fbd6df7ed337065e31ac09a7d47089e",
         "input_shape_sha256": "ef66ac6730c0c2edb1b6ef1b715efbe04082820d6227d1d9e9cd43be536d6bee"
       },
@@ -1057,7 +1057,7 @@
       "reviewed_input_contract": {
         "schema": "nexora_reviewed_python_step_inputs_v2",
         "entrypoint": "tools/validate_principle_packs.py",
-        "program_sha256": "6969442db98547cfffa20f31b11231dee8db9806ea84c6e2b1a14cf3ab8bb595",
+        "program_sha256": "fa40b0bc13e10e9322129fd324882f42b436b9753f205770aa8430a368c5f7fd",
         "command_sha256": "6827171fa369053cbf752dbac3913f796d0a22d43c38605fc873fc9d452b029c",
         "input_shape_sha256": "0ed4a211aa8524ec64191a8163d4e89bfc78901d2ecaa5d6ad92b7e2b4537105"
       },
@@ -1097,7 +1097,7 @@
       "reviewed_input_contract": {
         "schema": "nexora_reviewed_python_step_inputs_v2",
         "entrypoint": "tools/validate_test_impact_profiles.py",
-        "program_sha256": "fcf8c5b22d8a28b17fec9bca9b787bff251e63061d56e347ccc08eaa52459913",
+        "program_sha256": "60e2a9a6d9dffcf09e191c5c25874b08dcb50915d5cceebcba3cf8e410472674",
         "command_sha256": "3644028aa3924911372948b49d88e248a80714719680830d7493692b36b6f23a",
         "input_shape_sha256": "c029fedbaed345c342ce4bc6ff5a28b504c07ca09c30152289c6e798b0ad4ac1"
       },
@@ -1140,7 +1140,7 @@
       "reviewed_input_contract": {
         "schema": "nexora_reviewed_python_step_inputs_v2",
         "entrypoint": "tools/validate_roadmap_phase_registry.py",
-        "program_sha256": "0c36f9f61ca0236876d6ca7074734c9e7e1ee32132af11886a5c82348d3d713c",
+        "program_sha256": "ff9a55a4a18808606ea2d9adab0e0f59ab5b48b029615b7089cece1b48ef1e42",
         "command_sha256": "774d29dfb23988faa9d05f7407b0fe126a4592444da1fb2292dc36cce7c840c2",
         "input_shape_sha256": "9ae1dd9ce5e1e1c3cd73c773621949ecb33d6f283a8338e4421917a6bda7b030"
       },
@@ -1190,7 +1190,7 @@
       "reviewed_input_contract": {
         "schema": "nexora_reviewed_python_step_inputs_v2",
         "entrypoint": "tools/validate_external_repository_evaluation_contract.py",
-        "program_sha256": "9aa3372a83e474cf697e3994cd62174d34561dc7a6d0513b8331a9f35237ee69",
+        "program_sha256": "02a6106ad343c9f70b604cae568ab470d9a390f6ce188cb237668991fc0f5601",
         "command_sha256": "8b8cd0a5dd29b6f7defa07ad5a4ece0c009e24660a66f9a811ebbaf0bf577fce",
         "input_shape_sha256": "c35ed0ca48a3767272aa8885eb2f87c59bd3b2afc82f0843a7891d26b2270c21"
       },
@@ -1226,7 +1226,7 @@
       "reviewed_input_contract": {
         "schema": "nexora_reviewed_python_step_inputs_v2",
         "entrypoint": "tools/engines/adapter_registry_report.py",
-        "program_sha256": "447bc177da66f6338f9dee2214ae295501235e4d605d13ef4a5c926393e97908",
+        "program_sha256": "c1c2ccedf70e5574a0a222357e428bcf0a90d133d9404d88e4940477204fbbcf",
         "command_sha256": "a3798368429f69d82e83ec007a3eb5a6e5ec28ab4399bdb321912e56a8a0f634",
         "input_shape_sha256": "f1319c1781d0004565f1577a42688be11df4ffc405f106c7f81d6dc3d3885d55"
       },
@@ -1258,7 +1258,7 @@
       "reviewed_input_contract": {
         "schema": "nexora_reviewed_python_step_inputs_v2",
         "entrypoint": "tools/engines/capability_registry_report.py",
-        "program_sha256": "69ecbcb63859446a2a3d61aa9489f2df0d7245726258cb7a6e6affb11c2ea071",
+        "program_sha256": "8265b6f1e15b37e1ce9a59a4f33a3f471373d9d589a688926f613a66a6bdf959",
         "command_sha256": "08ad230accd19b34aede758a94c23c3fe660a7ddbba01c34d17dc6819c11edd2",
         "input_shape_sha256": "9706b3878705b644e18abe4c2af46a732b7b93b390ee5b86a3b90dcd3127c6bd"
       },
@@ -1294,7 +1294,7 @@
       "reviewed_input_contract": {
         "schema": "nexora_reviewed_python_step_inputs_v2",
         "entrypoint": "tools/engines/capability_roadmap_report.py",
-        "program_sha256": "43e03adba4dd6873cd45a9e14b91afe844efde588679248aaf970d188f94fbd7",
+        "program_sha256": "371553e3bc23af2302162ce4a0573b2f56b9db048c21e45c6b6e962c0d616398",
         "command_sha256": "8b03be14fba82dbfe716d6a16de7287bfa440400e181b523625dae9d39bc067e",
         "input_shape_sha256": "f1d30fc86eb6e842ef0f53eb89eb98a3036600f3baa4d71d1af95bbaee37c397"
       },
@@ -1329,7 +1329,7 @@
       "reviewed_input_contract": {
         "schema": "nexora_reviewed_python_step_inputs_v2",
         "entrypoint": "tools/validate_engine_signal_contracts.py",
-        "program_sha256": "d522f45ae08cd92934418b4dca2f1feb849077cda95dd2820c1e69270d3254f4",
+        "program_sha256": "d6541b4fd27567906dc306db8fe333aca5e7a37a782b39583a61d6110cde70cb",
         "command_sha256": "731f431e1a08ac57583a4d0e1b3296fae599de3a56127d8d02e9fb12e9a3cc07",
         "input_shape_sha256": "b7ebfbb44419b0a42b1d8dec1ec3892463d16eaf208e999433381c31acd10a50"
       },
@@ -1360,7 +1360,7 @@
       "reviewed_input_contract": {
         "schema": "nexora_reviewed_python_step_inputs_v2",
         "entrypoint": "tools/validate_react_immutability_purity_cage.py",
-        "program_sha256": "7609b5fcf64e7f18ffdec3b40d82b68a1880a98e4ee4997f4b8ee4b91929c9e7",
+        "program_sha256": "32998a700e197660f98fa8ef68cd70cd9757a37cc6446b9465e46841303a4cc7",
         "command_sha256": "a8b524c2adbf036314c79a67dc83d8daef0712eff4082dd73812bb481d1b90bb",
         "input_shape_sha256": "8038de158e28e66fc0b6665ab5e6a19fd4b2601be8bb683db4b8ab2fcab54ff4"
       },
@@ -1405,7 +1405,7 @@
       "reviewed_input_contract": {
         "schema": "nexora_reviewed_python_step_inputs_v2",
         "entrypoint": "tools/validate_engine_governance_input_lineage.py",
-        "program_sha256": "da350c1e2e2a64c43846e23806cff2939c6ca856fd5ece8fa4a37c1939e9bd47",
+        "program_sha256": "b27a6b43639b7275f4f278fa7bcc7e304c2ec20f8bc9653ac734ce8700cf7df3",
         "command_sha256": "115a1b0f1c3d27805e78f76cc3148ca7e00f25ccfb34b38e26edc7308b94b1fa",
         "input_shape_sha256": "ddfc1e4904878d7deb46d19b04a7873e375b4b3d9de425c70698ffa1db3f6f00"
       },
@@ -1455,7 +1455,7 @@
       "reviewed_input_contract": {
         "schema": "nexora_reviewed_python_step_inputs_v2",
         "entrypoint": "tools/validate_atlas_sqlite_first_access.py",
-        "program_sha256": "fc4e128f94fbe79d5a7ae0dded969488c0fd7211ca292d5cf9613da807cc6b87",
+        "program_sha256": "9543260926aed0086e3de70ee3180ff91c4abefe00abe94b0f7b0774263ba59b",
         "command_sha256": "ef2536cc50dd959f6af0d8e94d4666577c23fc9daf475b6ba27c9f46bc5cd471",
         "input_shape_sha256": "2c5c3a45d70fcf2f25fcc55da2fa210f5befe5369d2ba1affc19f892e95afd50"
       },
@@ -1510,7 +1510,7 @@
       "reviewed_input_contract": {
         "schema": "nexora_reviewed_python_step_inputs_v2",
         "entrypoint": "tools/validate_genome_sqlite_first_access.py",
-        "program_sha256": "694ba9cac90daab510a4b77fba8b253fad7a2178e71047510852f4944b9a19e3",
+        "program_sha256": "fa11870cd285366a68de816008361deaf482d5a3ea177629ec53a3917aaab5ae",
         "command_sha256": "f3190b9427524def752915d9f3938b5fb6f4c3fc9727af935d620f26c8e2a40d",
         "input_shape_sha256": "ff94df9b7c85ede0ee6e9c6ef5eab9bb16505bdff969bdbcd4d2bdfa50fe91c3"
       },
@@ -1565,7 +1565,7 @@
       "reviewed_input_contract": {
         "schema": "nexora_reviewed_python_step_inputs_v2",
         "entrypoint": "tools/validate_fractal_sqlite_first_access.py",
-        "program_sha256": "d549c18c05f732c0edf26b9bbc63c4147aeff565b8d04cd858795bd36866b2f5",
+        "program_sha256": "2b15b0efdb781241db69e9fff5215ff34796cddad1a67834af79ab36574b3f34",
         "command_sha256": "a852f6b6623e9842d8ad8d19595e171ccd101bfe060f5b344d7f410d3e408a50",
         "input_shape_sha256": "00d7f28d538affe45c8543dbbc3fdfeba47a60fa442a8a835c6ba904769ba5f5"
       },
@@ -1644,7 +1644,7 @@
       "reviewed_input_contract": {
         "schema": "nexora_reviewed_python_step_inputs_v2",
         "entrypoint": "tools/validate_sqlite_proxy_coverage.py",
-        "program_sha256": "b7f666656a2148a4fc9b4388aaf59e1e447de817822072afe7205fb19b28da9a",
+        "program_sha256": "39e22accff3f53a9cc88737d42ff873db046069e6e771148a9bcd7fcf03b4af6",
         "command_sha256": "0ece76194f3ee665e4284cb2aee09f5befa6cc965555454b0622e6845d1c0184",
         "input_shape_sha256": "8399b7b7c4c92b3f07cecc5184da12df7b4fe9b7b88a07cb01b83ff1e85c4609"
       },
@@ -1711,7 +1711,7 @@
       "reviewed_input_contract": {
         "schema": "nexora_reviewed_python_step_inputs_v2",
         "entrypoint": "tools/validate_doctrine_rule_lineage_contract.py",
-        "program_sha256": "156dcef94f044c2640e31bdd79c96709cbf93fa3514b208d4b8090bddc52870d",
+        "program_sha256": "db61efb60c44a2e5eace79a1484acc80d95bf86abcca33ba663867bc893033bd",
         "command_sha256": "ba9f74bfc096fd48bafebdb48c3d50e53e2b5c6e6c27e7d7028e386459b433c1",
         "input_shape_sha256": "111e67324a32d09b0ccc01adbd668afca3f694d8a13b513e2802730131084000"
       },
@@ -1749,7 +1749,7 @@
       "reviewed_input_contract": {
         "schema": "nexora_reviewed_python_step_inputs_v2",
         "entrypoint": "tools/validate_exception_honesty.py",
-        "program_sha256": "7d00719535cbb9450f78829f0fdc5380ecad40bdec094bba036db7aa056c407d",
+        "program_sha256": "b32e7fdcfc50c188ef30446ecf9ef258f16c600b507f48342d2ef234440ecf62",
         "command_sha256": "92f32b94acda19866f97fe34ecc9bcdfe42b59ea1f98bb59567e1cb3b6f24921",
         "input_shape_sha256": "aff9ff60a29901c50e5afa68df939faa28a334dc047102498adc21c9aa19cb60"
       },
@@ -1802,7 +1802,7 @@
       "reviewed_input_contract": {
         "schema": "nexora_reviewed_python_step_inputs_v2",
         "entrypoint": "tools/validate_security_boundary.py",
-        "program_sha256": "103f3c3a2983d2ae6d8dd343622747cd9d1e529934cf54c0ac501b957aa4e745",
+        "program_sha256": "3dd60bc59e2012068e81fbf413f6484131d3b7276f77cb98859153161a1c1b59",
         "command_sha256": "64009c3e548491da6f47698941707dcaa58806a69cca0520df95d5500634e191",
         "input_shape_sha256": "8d48c3f9a8c702d989b86f4b7d67d63d87c1827df6ddc549ef60c2613e674066"
       },
@@ -1848,7 +1848,7 @@
       "reviewed_input_contract": {
         "schema": "nexora_reviewed_python_step_inputs_v2",
         "entrypoint": "tools/validate_engine_source_content_boundaries.py",
-        "program_sha256": "781999b300648bfc21962fc2da83a44a3e324aa3f2ecbda1b9180738107f87fe",
+        "program_sha256": "0f6d713429fc085bcbd1bd29644154997b9c852b89a7e52a7f7bf8a89a313ba1",
         "command_sha256": "7ab7de58db330f6c2e28c2fed751fdd24d23c38137dd167f2ca96033ea2fcbef",
         "input_shape_sha256": "d1d09faa4dbcffc1a7cc160ed2a05fb38c7a76e983a07f0ef2d5cabd021c2281"
       },
@@ -1890,7 +1890,7 @@
       "reviewed_input_contract": {
         "schema": "nexora_reviewed_python_step_inputs_v2",
         "entrypoint": "tools/validate_engine_data_access.py",
-        "program_sha256": "fb3a49f95bda2c34917045aa8d6fe49a66cc0220df899df1f2185a2e6df37889",
+        "program_sha256": "07f5469ce72a6ea005909cfbf0d5bb40fa3e88df6a60477ddf0db4c3856f0c72",
         "command_sha256": "662904651f548ed1314f9600968a77c46a1006864ca48e99f293fce2e9c18a09",
         "input_shape_sha256": "0566ce0a9489c7c9b2dddab99ee6b0d88ccd2184b2d86741ccffb95ea3919dd4"
       },
@@ -1945,7 +1945,7 @@
       "reviewed_input_contract": {
         "schema": "nexora_reviewed_python_step_inputs_v2",
         "entrypoint": "tools/validate_layer_import_boundaries.py",
-        "program_sha256": "a93a1c52c43df439811ffa884218ea659428f701572aad36ecd9b1e3a2c55720",
+        "program_sha256": "8be35c188e5c78c2963a3e12cb8c00e884a7441230b8a83b967824d2a86b9f25",
         "command_sha256": "6c1992f4db421b890e7ccf81fa51976670e103ea1f518eff0a1163b5a6b0b241",
         "input_shape_sha256": "423c51d7139d07da6c54c802ae6b11ad1a1427b4c13e650947bf8d6e27835ffa"
       },
@@ -1989,7 +1989,7 @@
       "reviewed_input_contract": {
         "schema": "nexora_reviewed_python_step_inputs_v2",
         "entrypoint": "tools/validate_manual_adversarial_audit_checklist.py",
-        "program_sha256": "2f557475d32eede7df50da63e708526ca6d88a3c7a6df6451433cedbc35d20ab",
+        "program_sha256": "7f620c9870e1d0f28b92de95f914afed58d79955142dfd3f310337ff191f2a24",
         "command_sha256": "157b05941379f61eca1a5c67cd1ec39479d0d3566a59e86632d1e3859adcfb8c",
         "input_shape_sha256": "32e8e5b4e466a4d10a9a185dee7e4009d8924df8e7f6b4387e81e7954c6aaeba"
       },
@@ -2025,7 +2025,7 @@
       "reviewed_input_contract": {
         "schema": "nexora_reviewed_python_step_inputs_v2",
         "entrypoint": "tools/validate_registry_foundation.py",
-        "program_sha256": "b5dc662470f8ff0b33af677a1d165eeb26c537226fe1c8207504339b8d886b6a",
+        "program_sha256": "8db0e7754e579951a743637441503db06eaffb330309979fe246b84133e0aa72",
         "command_sha256": "cd8bfdd45b9c18167e98732d337ff2f15f22cbf0ee0dbb7b2bbde51d8947f6ee",
         "input_shape_sha256": "2bbc6d32d5ef88ee338e90bf882d64e8a58442476e29f145740ac468e7de5e3e"
       },

@@ -422,8 +422,11 @@ def carry_forward_producer_profile(policy):
     for role, name in (("python", sys.executable), ("node", shutil.which("node"))):
         if not name:
             raise ValueError("atlas_carry_runtime_unavailable")
-        _, info = read(str(Path(name).absolute()), runtime=True)
-        runtime[role] = {"path": Path(name).resolve().as_posix(), **info}
+        # Runtime launchers may be symlinks. Fingerprint the same resolved
+        # executable we report while retaining strict source-input validation.
+        executable = Path(name).resolve(strict=True)
+        _, info = read(str(executable), runtime=True)
+        runtime[role] = {"path": executable.as_posix(), **info}
     # Distribution records describe the supported ordinary installation model,
     # never loaded-code attestation or permission to execute target code.
     import tomllib
