@@ -1,14 +1,30 @@
 {
   "meta": {
-    "kind": "nexora_sage_public_ci_candidate_manifest",
+    "kind": "nexora_sage_public_release_manifest",
     "version": "1.10.0",
-    "authority": "draft_ci_only"
+    "authority": "human_authorized_public_release_projection"
   },
   "release": {
     "version": "1.10.0",
     "kind": "minor_release",
     "scope": "nexora-sage:v1.10.0:minor-release",
     "previous_version": "1.9.0"
+  },
+  "source": {
+    "role": "clean_install_delivery_repository",
+    "lineage_contract": "development_to_clean_install_to_public_candidate",
+    "canonical_source_git_commit": "a5af34392939a07cb956e2739f2b7f6588a786a9",
+    "clean_delivery_identity": {
+      "authority": "generated_by_clean_distribution_sync",
+      "canonical_source_git_commit": "a5af34392939a07cb956e2739f2b7f6588a786a9",
+      "projection_files": 1954,
+      "projection_sha256": "99cc389cfdaba1e9ae6bc22b719212942c6b4ac400629b52534924c02ef0028a"
+    },
+    "source_files_considered": 1437,
+    "projection_input_files": 1437,
+    "projection_input_sha256": "4ec5e7473000267019b653f586e856e6d707d345f0773d0b17f201bc114c3199",
+    "git_commit": "65a8bbf4539553cb7e86e871e409340c008f7d70",
+    "git_dirty": false
   },
   "projection": {
     "destination_name": "Nexora SAGE - v1.10.0-public-candidate",
@@ -451,7 +467,7 @@
       "docs/FAILURE_MODE_RUNBOOK.md",
       "docs/SAGE_ACTOR_INTERACTION_CONTRACT.md"
     ],
-    "publication_status": "public_ci_candidate"
+    "publication_status": "public_release"
   },
   "files": {
     ".gitattributes": {
@@ -919,8 +935,8 @@
       "bytes": 30853
     },
     "config/release_identity.json": {
-      "sha256": "95ddd3fd23b3d2a4dd3b09eea02ee0ca5d5ec9d6837b617a3c634ebc585d2cf4",
-      "bytes": 2477
+      "sha256": "2d6012a64681cec174967cf5c069e5749f90d1a537f56f5aecd03c4f30f63d79",
+      "bytes": 2619
     },
     "config/release_validation_dependency_contract.json": {
       "sha256": "bab9662a6cce3cb5a8b9936de0e9f13ca13d8b1d65c62d0cf1a27e5530c98e34",
@@ -2275,8 +2291,8 @@
       "bytes": 2310
     },
     "PUBLICATION_STATUS.md": {
-      "sha256": "b0a46b7ca28e4c3bf8834af1d8cbf2d3d6ae844878da4cf75e1e2f74cc9167a0",
-      "bytes": 147
+      "sha256": "be19a6daa19d5362b24120e6a2fa3877265e07ced04f39a329a5c9224c144d18",
+      "bytes": 578
     },
     "pyproject.toml": {
       "sha256": "47dfcf7618c85777888b7eaace30d52fb484f203190778178762468f3cd63041",
@@ -6207,26 +6223,17 @@
       "bytes": 7585
     }
   },
-  "source": {
-    "role": "public_ci_candidate",
-    "baseline_projection_source": {
-      "role": "clean_install_delivery_repository",
-      "lineage_contract": "development_to_clean_install_to_public_candidate",
-      "canonical_source_git_commit": "a5af34392939a07cb956e2739f2b7f6588a786a9",
-      "clean_delivery_identity": {
-        "authority": "generated_by_clean_distribution_sync",
-        "canonical_source_git_commit": "a5af34392939a07cb956e2739f2b7f6588a786a9",
-        "projection_files": 1954,
-        "projection_sha256": "99cc389cfdaba1e9ae6bc22b719212942c6b4ac400629b52534924c02ef0028a"
-      },
-      "source_files_considered": 1437,
-      "projection_input_files": 1437,
-      "projection_input_sha256": "4ec5e7473000267019b653f586e856e6d707d345f0773d0b17f201bc114c3199",
-      "git_commit": "65a8bbf4539553cb7e86e871e409340c008f7d70",
-      "git_dirty": false
-    },
-    "baseline_manifest_sha256": "50917ad76578cb05d40809cafc00981c3f8507b5efc1a92e7361403ff9c58e80",
-    "test_correction_commit": null,
-    "reviewed_test_changes": {}
+  "publication": {
+    "release_kind": "minor_release",
+    "previous_version": "1.9.0",
+    "release_date": "2026-12-22",
+    "scope": "nexora-sage:v1.10.0:minor-release",
+    "request_sha256": "86381f8e3fb7a70f86742f2ee3e9b1df3ade1c97e0382fd9f51a9d4fecc4a0dc",
+    "authority_receipt_sha256": "b44a0f76e78763787dbf1782bb9ff80a2cd63dd8faf6ffaf69d5c8947da9ccf2",
+    "public_notice_identity": "Nexora SAGE Project",
+    "license_boundary": "PolyForm-Noncommercial-1.0.0 OR LicenseRef-PolyForm-Free-Trial-1.0.0",
+    "public_git_release_authorized": true,
+    "initial_public_git_history_authorized": false,
+    "private_authority_artifact_included": false
   }
 }
